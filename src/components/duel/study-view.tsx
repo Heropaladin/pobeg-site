@@ -1,0 +1,545 @@
+'use client'
+
+import { useCallback, useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { api } from '@/lib/api'
+import { UnitView } from './unit-view'
+import type { CourseWithUnits } from '@/lib/types'
+import { useToast } from '@/hooks/use-toast'
+import { BookOpen, GraduationCap, HelpCircle, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+
+const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
+
+const SPEECH_LANGS = [
+  { value: 'es-ES', label: 'Испанский (es-ES)' },
+  { value: 'en-US', label: 'Английский (en-US)' },
+  { value: 'fr-FR', label: 'Французский (fr-FR)' },
+  { value: 'de-DE', label: 'Немецкий (de-DE)' },
+  { value: 'it-IT', label: 'Итальянский (it-IT)' },
+  { value: 'pt-PT', label: 'Португальский (pt-PT)' },
+  { value: 'ru-RU', label: 'Русский (ru-RU)' },
+  { value: 'ja-JP', label: 'Японский (ja-JP)' },
+  { value: 'ko-KR', label: 'Корейский (ko-KR)' },
+  { value: 'zh-CN', label: 'Китайский (zh-CN)' },
+]
+
+interface CourseFormState {
+  name: string
+  emoji: string
+  speechLang: string
+  description: string
+}
+
+const EMPTY_FORM: CourseFormState = { name: '', emoji: '🇪🇸', speechLang: 'es-ES', description: '' }
+
+interface StudyViewProps {
+  courseId: string | null
+  setCourseId: (id: string | null) => void
+  unitId: string | null
+  setUnitId: (id: string | null) => void
+  onStartPractice: (courseId: string, unitId: string) => void
+}
+
+export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPractice }: StudyViewProps) {
+  const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [courseDialogOpen, setCourseDialogOpen] = useState(false)
+  const [editingCourse, setEditingCourse] = useState<CourseWithUnits | null>(null)
+  const [form, setForm] = useState<CourseFormState>(EMPTY_FORM)
+  const [saving, setSaving] = useState(false)
+  const [unitDialogOpen, setUnitDialogOpen] = useState(false)
+  const [unitForm, setUnitForm] = useState({ title: '', subtitle: '' })
+  const [deleteCourseId, setDeleteCourseId] = useState<string | null>(null)
+  const [deleteUnitId, setDeleteUnitId] = useState<string | null>(null)
+  const { toast } = useToast()
+
+  const load = useCallback(() => {
+    api
+      .getCourses()
+      .then((res) => setCourses(res.courses))
+      .catch(() => setLoadError('Не удалось загрузить курсы. Обновите страницу.'))
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const openCreateCourse = () => {
+    setEditingCourse(null)
+    setForm(EMPTY_FORM)
+    setCourseDialogOpen(true)
+  }
+
+  const openEditCourse = (c: CourseWithUnits) => {
+    setEditingCourse(c)
+    setForm({ name: c.name, emoji: c.emoji, speechLang: c.speechLang, description: c.description })
+    setCourseDialogOpen(true)
+  }
+
+  const saveCourse = async () => {
+    if (!form.name.trim()) {
+      toast({ title: 'Укажите название курса' })
+      return
+    }
+    setSaving(true)
+    try {
+      if (editingCourse) {
+        await api.updateCourse(editingCourse.id, form)
+        toast({ title: 'Курс обновлён' })
+      } else {
+        const res = await api.createCourse(form)
+        setCourseId(res.course.id)
+        toast({ title: 'Курс создан! Добавьте первый юнит' })
+      }
+      setCourseDialogOpen(false)
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveUnit = async () => {
+    if (!courseId || !unitForm.title.trim()) return
+    setSaving(true)
+    try {
+      await api.createUnit(courseId, unitForm)
+      toast({ title: 'Юнит создан' })
+      setUnitDialogOpen(false)
+      setUnitForm({ title: '', subtitle: '' })
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const confirmDeleteCourse = async () => {
+    if (!deleteCourseId) return
+    try {
+      await api.deleteCourse(deleteCourseId)
+      if (courseId === deleteCourseId) setCourseId(null)
+      toast({ title: 'Курс удалён' })
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setDeleteCourseId(null)
+    }
+  }
+
+  const confirmDeleteUnit = async () => {
+    if (!deleteUnitId) return
+    try {
+      await api.deleteUnit(deleteUnitId)
+      if (unitId === deleteUnitId) setUnitId(null)
+      toast({ title: 'Юнит удалён' })
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setDeleteUnitId(null)
+    }
+  }
+
+  if (!courses && !loadError) {
+    return (
+      <div className="grid place-items-center py-20 text-teal-500">
+        <Loader2 className="h-8 w-8 animate-spin" />
+      </div>
+    )
+  }
+  if (loadError) {
+    return <div className="mx-auto max-w-md px-4 py-10 text-center font-semibold text-red-500">{loadError}</div>
+  }
+
+  // ─── Страница юнита рендерится отдельно (unit-view) ───
+  if (courseId && unitId) {
+    return (
+      <UnitPageWrapper
+        unitId={unitId}
+        onBack={() => setUnitId(null)}
+        onStartPractice={(cid, uid) => onStartPractice(cid, uid)}
+        onUnitDeleted={() => {
+          setUnitId(null)
+          load()
+        }}
+      />
+    )
+  }
+
+  // ─── Список курсов ───
+  if (!courseId) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 pb-6">
+        <div className="mb-4 text-center">
+          <h1 className="text-2xl font-black text-gray-900">🎓 Обучение</h1>
+          <p className="text-sm text-gray-500">Выберите курс: сначала урок со словами и грамматикой, затем практика</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {courses!.map((c) => {
+            const questions = c.units.reduce((acc, u) => acc + u.questionsCount, 0)
+            return (
+              <button
+                key={c.id}
+                onClick={() => setCourseId(c.id)}
+                className="group rounded-3xl border-2 border-orange-100 bg-white p-5 text-left shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)] transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg"
+              >
+                <div className="flex items-start justify-between">
+                  <span className="text-4xl" aria-hidden>
+                    {c.emoji}
+                  </span>
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openEditCourse(c)
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.stopPropagation()
+                        openEditCourse(c)
+                      }
+                    }}
+                    className="rounded-full p-1.5 text-gray-300 transition hover:bg-orange-50 hover:text-orange-400"
+                    aria-label={`Редактировать курс ${c.name}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </span>
+                </div>
+                <h2 className="mt-2 text-lg font-black text-gray-900 group-hover:text-teal-600">{c.name}</h2>
+                {c.description && <p className="mt-0.5 line-clamp-2 text-xs text-gray-500">{c.description}</p>}
+                <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                  <span className="rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">{c.units.length} юнитов</span>
+                  <span className="rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">{questions} вопросов</span>
+                </div>
+              </button>
+            )
+          })}
+          <button
+            onClick={openCreateCourse}
+            className="grid min-h-36 place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+          >
+            <span className="text-center">
+              <Plus className="mx-auto h-8 w-8" />
+              <span className="mt-1 block font-black">Новый курс</span>
+              <span className="text-xs font-semibold">язык или любой навык</span>
+            </span>
+          </button>
+        </div>
+
+        <CourseDialog
+          open={courseDialogOpen}
+          onOpenChange={setCourseDialogOpen}
+          form={form}
+          setForm={setForm}
+          isEdit={Boolean(editingCourse)}
+          saving={saving}
+          onSave={saveCourse}
+        />
+
+        <AlertDialog open={Boolean(deleteCourseId)} onOpenChange={(v) => !v && setDeleteCourseId(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Удалить курс?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Будут удалены все юниты, слова и вопросы этого курса. Действие необратимо.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Отмена</AlertDialogCancel>
+              <AlertDialogAction onClick={confirmDeleteCourse} className="bg-red-500 hover:bg-red-600">
+                Удалить
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
+    )
+  }
+
+  // ─── Юниты курса ───
+  const course = courses!.find((c) => c.id === courseId)
+  if (!course) {
+    setCourseId(null)
+    return null
+  }
+
+  return (
+    <div className="mx-auto max-w-2xl px-4 pb-6">
+      <button onClick={() => setCourseId(null)} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
+        ← Все курсы
+      </button>
+      <div className="mb-4 flex items-start gap-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <span className="text-4xl" aria-hidden>
+          {course.emoji}
+        </span>
+        <div className="min-w-0 flex-1">
+          <h1 className="text-xl font-black text-gray-900">{course.name}</h1>
+          {course.description && <p className="text-sm text-gray-500">{course.description}</p>}
+        </div>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => setDeleteCourseId(course.id)}
+          aria-label="Удалить курс"
+          className="text-gray-300 hover:bg-red-50 hover:text-red-500"
+        >
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      </div>
+
+      <div className="space-y-3">
+        {course.units.map((u, i) => (
+          <div
+            key={u.id}
+            className="rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]"
+          >
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-teal-500 text-sm font-black text-white">
+                {i + 1}
+              </span>
+              <div className="min-w-0 flex-1">
+                <h2 className="font-black text-gray-900">{u.title}</h2>
+                {u.subtitle && <p className="truncate text-xs italic text-gray-400">{u.subtitle}</p>}
+                <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">
+                    <BookOpen className="h-3 w-3" /> {u.wordsCount}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">
+                    <Puzzle className="h-3 w-3" /> {u.grammarCount}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-gray-500">
+                    <HelpCircle className="h-3 w-3" /> {u.questionsCount}
+                  </span>
+                </div>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => setDeleteUnitId(u.id)}
+                aria-label="Удалить юнит"
+                className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
+              >
+                <Trash2 className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="mt-3 flex gap-2">
+              <Button
+                onClick={() => setUnitId(u.id)}
+                variant="outline"
+                className="h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50"
+              >
+                <GraduationCap className="mr-1 h-4 w-4" /> Урок
+              </Button>
+              <Button
+                onClick={() => onStartPractice(course.id, u.id)}
+                disabled={u.questionsCount === 0}
+                className="h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
+              >
+                <Zap className="mr-1 h-4 w-4" /> Практика
+              </Button>
+            </div>
+          </div>
+        ))}
+
+        <button
+          onClick={() => setUnitDialogOpen(true)}
+          className="grid w-full place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 font-black text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+        >
+          <Plus className="mr-1 inline h-5 w-5" /> Добавить юнит
+        </button>
+        <p className="pb-2 text-center text-xs text-gray-400">
+          Юнит = раздел учебника. Слова и грамматика изучаются на «Уроке», вопросы добавляются в редакторе юнита.
+        </p>
+      </div>
+
+      {/* Диалог создания юнита */}
+      <Dialog open={unitDialogOpen} onOpenChange={setUnitDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Новый юнит</DialogTitle>
+            <DialogDescription>Например: «Юнит 4. Еда» с подзаголовком «La comida»</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label>Название</Label>
+              <Input
+                value={unitForm.title}
+                onChange={(e) => setUnitForm({ ...unitForm, title: e.target.value })}
+                placeholder="Юнит 4. Еда"
+                className="h-11 rounded-2xl"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>Подзаголовок (на изучаемом языке)</Label>
+              <Input
+                value={unitForm.subtitle}
+                onChange={(e) => setUnitForm({ ...unitForm, subtitle: e.target.value })}
+                placeholder="La comida"
+                className="h-11 rounded-2xl"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button onClick={saveUnit} disabled={saving || !unitForm.title.trim()} className="rounded-full bg-teal-500 font-black hover:bg-teal-600">
+              {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Создать
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <CourseDialog
+        open={courseDialogOpen}
+        onOpenChange={setCourseDialogOpen}
+        form={form}
+        setForm={setForm}
+        isEdit={Boolean(editingCourse)}
+        saving={saving}
+        onSave={saveCourse}
+      />
+
+      <AlertDialog open={Boolean(deleteUnitId)} onOpenChange={(v) => !v && setDeleteUnitId(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Удалить юнит?</AlertDialogTitle>
+            <AlertDialogDescription>Слова, грамматика и вопросы юнита будут удалены навсегда.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction onClick={confirmDeleteUnit} className="bg-red-500 hover:bg-red-600">
+              Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
+
+function CourseDialog({
+  open,
+  onOpenChange,
+  form,
+  setForm,
+  isEdit,
+  saving,
+  onSave,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  form: CourseFormState
+  setForm: (f: CourseFormState) => void
+  isEdit: boolean
+  saving: boolean
+  onSave: () => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{isEdit ? 'Настройки курса' : 'Новый курс'}</DialogTitle>
+          <DialogDescription>Курс — это язык (или любой навык), из юнитов которого собираются вопросы.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label>Название</Label>
+            <Input
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              placeholder="Например: Французский"
+              className="h-11 rounded-2xl"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Значок</Label>
+            <div className="flex flex-wrap gap-1">
+              {COURSE_EMOJIS.map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  onClick={() => setForm({ ...form, emoji: e })}
+                  className={`grid h-10 w-10 place-items-center rounded-xl text-xl transition ${
+                    form.emoji === e ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
+                  }`}
+                  aria-label={`Значок ${e}`}
+                >
+                  {e}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Язык озвучки (для аудирования)</Label>
+            <Select value={form.speechLang} onValueChange={(v) => setForm({ ...form, speechLang: v })}>
+              <SelectTrigger className="h-11 rounded-2xl">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SPEECH_LANGS.map((l) => (
+                  <SelectItem key={l.value} value={l.value}>
+                    {l.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Описание</Label>
+            <Textarea
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Например: по учебнику A1, юниты 1–10"
+              className="rounded-2xl"
+              rows={2}
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button onClick={onSave} disabled={saving || !form.name.trim()} className="rounded-full bg-teal-500 font-black hover:bg-teal-600">
+            {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} {isEdit ? 'Сохранить' : 'Создать курс'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+// Обёртка страницы юнита внутри вкладки «Обучение»
+function UnitPageWrapper({
+  unitId,
+  onBack,
+  onStartPractice,
+  onUnitDeleted,
+}: {
+  unitId: string
+  onBack: () => void
+  onStartPractice: (courseId: string, unitId: string) => void
+  onUnitDeleted: () => void
+}) {
+  return <UnitView unitId={unitId} onBack={onBack} onStartPractice={onStartPractice} onUnitDeleted={onUnitDeleted} />
+}

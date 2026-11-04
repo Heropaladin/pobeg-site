@@ -1,0 +1,109 @@
+import type {
+  CourseWithUnits,
+  GrammarItem,
+  QuestionItem,
+  GeneratedSet,
+  QuizConfig,
+  UnitDetail,
+  WordItem,
+  QuestionTopic,
+} from './types'
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    ...init,
+  })
+  let data: unknown = null
+  try {
+    data = await res.json()
+  } catch {
+    data = {}
+  }
+  if (!res.ok) {
+    const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
+    throw new Error(msg)
+  }
+  return data as T
+}
+
+export const api = {
+  getCourses: () => json<{ courses: CourseWithUnits[] }>('/api/courses'),
+
+  createCourse: (data: { name: string; emoji: string; speechLang: string; description?: string }) =>
+    json<{ course: { id: string } }>('/api/courses', { method: 'POST', body: JSON.stringify(data) }),
+
+  updateCourse: (id: string, data: { name?: string; emoji?: string; speechLang?: string; description?: string }) =>
+    json<{ course: { id: string } }>(`/api/courses/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  deleteCourse: (id: string) => json<{ ok: boolean }>(`/api/courses/${id}`, { method: 'DELETE' }),
+
+  createUnit: (courseId: string, data: { title: string; subtitle?: string }) =>
+    json<{ unit: { id: string } }>(`/api/courses/${courseId}/units`, { method: 'POST', body: JSON.stringify(data) }),
+
+  getUnit: (id: string) => json<{ unit: UnitDetail }>(`/api/units/${id}`),
+
+  updateUnit: (id: string, data: { title?: string; subtitle?: string }) =>
+    json<{ unit: { id: string } }>(`/api/units/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  deleteUnit: (id: string) => json<{ ok: boolean }>(`/api/units/${id}`, { method: 'DELETE' }),
+
+  addWords: (unitId: string, words: Partial<WordItem>[]) =>
+    json<{ added: number; total: number }>(`/api/units/${unitId}/words`, {
+      method: 'POST',
+      body: JSON.stringify({ words }),
+    }),
+
+  deleteWord: (id: string) => json<{ ok: boolean }>(`/api/words/${id}`, { method: 'DELETE' }),
+
+  addGrammar: (
+    unitId: string,
+    data: { title: string; explanation: string; examples: { text: string; translation: string }[] },
+  ) =>
+    json<{ rule: GrammarItem }>(`/api/units/${unitId}/grammar`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  deleteGrammar: (id: string) => json<{ ok: boolean }>(`/api/grammar/${id}`, { method: 'DELETE' }),
+
+  addQuestion: (
+    unitId: string,
+    data: {
+      type: string
+      topic: string
+      prompt: string
+      options?: string[]
+      correctAnswer: string
+      explanation?: string
+      audioText?: string
+    },
+  ) =>
+    json<{ question: QuestionItem }>(`/api/units/${unitId}/questions`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  deleteQuestion: (id: string) => json<{ ok: boolean }>(`/api/questions/${id}`, { method: 'DELETE' }),
+
+  generateQuestions: (config: QuizConfig) =>
+    json<GeneratedSet>('/api/questions/generate', { method: 'POST', body: JSON.stringify(config) }),
+
+  exportData: () => json<unknown>('/api/export'),
+
+  importData: (payload: unknown) =>
+    json<{ stats: { courses: number; units: number; words: number; grammar: number; questions: number } }>(
+      '/api/import',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+}
+
+export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {
+  const payload: Record<string, number> = {}
+  for (const [k, v] of Object.entries(distribution)) {
+    const n = Math.floor(Number(v) || 0)
+    if (n > 0) payload[k] = n
+  }
+  return payload
+}

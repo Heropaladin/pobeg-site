@@ -1,0 +1,80 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// Курс — язык или любой другой навык (Испанский, Английский, ...)
+model Course {
+  id          String   @id @default(cuid())
+  name        String // Отображаемое название, напр. "Испанский"
+  emoji       String   @default("🌍")
+  speechLang  String   @default("es-ES") // BCP-47 язык озвучки для аудирования
+  description String   @default("")
+  order       Int      @default(0)
+  createdAt   DateTime @default(now())
+  units       Unit[]
+}
+
+// Юнит — урок/раздел учебника
+model Unit {
+  id        String       @id @default(cuid())
+  courseId  String
+  course    Course       @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  title     String // напр. "Юнит 1: Приветствия"
+  subtitle  String       @default("") // напр. "Saludos y presentaciones"
+  order     Int          @default(0)
+  createdAt DateTime     @default(now())
+  words     Word[]
+  grammar   GrammarRule[]
+  questions Question[]
+
+  @@index([courseId])
+}
+
+// Слово из юнита
+model Word {
+  id            String @id @default(cuid())
+  unitId        String
+  unit          Unit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  term          String // слово на изучаемом языке
+  translation   String // перевод
+  transcription String @default("")
+  example       String @default("") // пример употребления
+  order         Int    @default(0)
+
+  @@index([unitId])
+}
+
+// Правило грамматики
+model GrammarRule {
+  id          String @id @default(cuid())
+  unitId      String
+  unit        Unit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  title       String
+  explanation String
+  examples    Json   @default("[]") // [{ text: string, translation: string }]
+  order       Int    @default(0)
+
+  @@index([unitId])
+}
+
+// Вопрос для практики и дуэлей
+model Question {
+  id            String   @id @default(cuid())
+  unitId        String
+  unit          Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  type          String // MULTIPLE_CHOICE | TEXT_INPUT | LISTENING
+  topic         String // VOCABULARY | GRAMMAR | LISTENING | TRANSLATION
+  prompt        String // текст вопроса
+  options       Json? // string[] — варианты для MULTIPLE_CHOICE / LISTENING
+  correctAnswer String // правильный ответ (для TEXT_INPUT — в нижнем регистре; варианты через |)
+  explanation   String   @default("")
+  audioText     String   @default("") // текст, который произносится для LISTENING
+  createdAt     DateTime @default(now())
+
+  @@index([unitId])
+}
