@@ -78,10 +78,13 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
       setLoading(true)
       setError('')
       try {
+        // Если задана раскладка по темам — итог равен сумме раскладки, а не общему лимиту
+        const distSum = Object.values(dist).reduce((acc, v) => acc + (Number(v) || 0), 0)
+        const effectiveTotal = distSum > 0 ? Math.min(120, distSum) : cfgTotal
         const res: GeneratedSet = await api.generateQuestions({
           courseId: cfgCourseId,
           unitIds: cfgUnitIds,
-          totalQuestions: cfgTotal,
+          totalQuestions: effectiveTotal,
           timePerQuestion: cfgTimer,
           distribution: distributionToPayload(dist),
         })

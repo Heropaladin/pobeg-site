@@ -361,11 +361,15 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     try {
       const course = courses?.find((c) => c.id === courseId)
       const selectedUnits = (course?.units ?? []).filter((u) => unitIds.includes(u.id))
+      // Если задана раскладка по темам — итоговое количество вопросов равно сумме раскладки
+      // (иначе, например, 10+10+10+10 обрезалось бы до общего лимита 20)
+      const distSum = Object.values(dist).reduce((acc, v) => acc + (Number(v) || 0), 0)
+      const effectiveTotal = distSum > 0 ? Math.min(120, distSum) : total
       const { code } = await clientRef.current!.create(
         {
           courseId,
           unitIds,
-          totalQuestions: total,
+          totalQuestions: effectiveTotal,
           timePerQuestion: time,
           distribution: distributionToPayload(dist),
           wager,
@@ -378,7 +382,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
         duelSetup: {
           courseId,
           unitIds: [...unitIds],
-          total,
+          total: effectiveTotal,
           time,
           dist: { ...dist },
           wager,
@@ -391,7 +395,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           courseName: course?.name ?? 'Курс',
           courseEmoji: course?.emoji ?? '🌍',
           unitTitles: selectedUnits.map((u) => u.title),
-          totalQuestions: total,
+          totalQuestions: effectiveTotal,
           timePerQuestion: time,
           wager,
         },
@@ -1131,22 +1135,22 @@ function ResultsScreen({
         </div>
 
         {/* Реванш + выход */}
-        <div className="mt-5 flex flex-col items-center gap-2 sm:flex-row sm:justify-center">
+        <div className="mt-5 flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
           <Button
             onClick={onRematch}
             disabled={rematchBusy}
-            className="h-12 w-full max-w-xs rounded-full bg-orange-500 px-4 font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+            className="h-12 w-full min-w-0 shrink rounded-full bg-orange-500 px-4 font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50 sm:w-auto sm:max-w-xs"
           >
             {rematchBusy ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <RefreshCw className="h-4 w-4 shrink-0" />}
             <span className="shrink-0">Реванш с</span>
-            <span className="min-w-0 truncate" title={opp?.name}>
+            <span className="min-w-0 flex-1 truncate text-left" title={opp?.name}>
               {opp?.name ?? 'соперником'}
             </span>
           </Button>
           <Button
             onClick={onExit}
             variant="outline"
-            className="h-12 w-full max-w-xs rounded-full font-black text-gray-500"
+            className="h-12 w-full shrink rounded-full font-black text-gray-500 sm:w-auto"
           >
             В меню дуэлей
           </Button>

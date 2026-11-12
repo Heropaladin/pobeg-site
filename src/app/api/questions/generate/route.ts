@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json()
     const courseId = String(body.courseId ?? '')
     const unitIds: string[] = Array.isArray(body.unitIds) ? body.unitIds.map(String).slice(0, 30) : []
-    const total = Math.min(50, Math.max(1, Math.floor(Number(body.totalQuestions) || 10)))
+    const total = Math.min(200, Math.max(1, Math.floor(Number(body.totalQuestions) || 10)))
     const distribution = body.distribution && typeof body.distribution === 'object' ? body.distribution : null
 
     if (!courseId || !unitIds.length) {

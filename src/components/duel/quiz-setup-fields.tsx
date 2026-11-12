@@ -8,6 +8,11 @@ import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } f
 
 const TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
 
+// Сумма раскладки по темам: если > 0, итоговое количество вопросов равно ей
+export function distributionSum(distribution: Partial<Record<QuestionTopic, number>>): number {
+  return Object.values(distribution).reduce((acc, v) => acc + (Number(v) || 0), 0)
+}
+
 interface QuizSetupFieldsProps {
   courses: CourseWithUnits[] | null
   courseId: string
@@ -41,6 +46,7 @@ export function QuizSetupFields({
   const course = courses?.find((c) => c.id === courseId)
   const units = course?.units ?? []
   const hasAnyQuestions = units.some((u) => u.questionsCount > 0)
+  const distSum = distributionSum(distribution)
 
   return (
     <div className="space-y-5">
@@ -117,22 +123,28 @@ export function QuizSetupFields({
       {/* Количество вопросов */}
       <div className="space-y-1.5">
         <Label className="font-bold text-gray-700">{totalLabel}</Label>
-        <div className="flex flex-wrap gap-2">
-          {totalOptions.map((n) => (
-            <button
-              key={n}
-              type="button"
-              onClick={() => onTotalChange(n)}
-              className={`h-11 min-w-14 rounded-full border-2 px-4 font-black transition ${
-                total === n
-                  ? 'border-teal-500 bg-teal-500 text-white'
-                  : 'border-orange-100 bg-white text-gray-700 hover:border-teal-300'
-              }`}
-            >
-              {n}
-            </button>
-          ))}
-        </div>
+        {distSum > 0 ? (
+          <div className="rounded-2xl border-2 border-teal-200 bg-teal-50 px-4 py-3 text-sm font-black text-teal-800">
+            🎯 Итого из раскладки: {distSum} вопросов — количество задаётся полями «по темам» выше
+          </div>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {totalOptions.map((n) => (
+              <button
+                key={n}
+                type="button"
+                onClick={() => onTotalChange(n)}
+                className={`h-11 min-w-14 rounded-full border-2 px-4 font-black transition ${
+                  total === n
+                    ? 'border-teal-500 bg-teal-500 text-white'
+                    : 'border-orange-100 bg-white text-gray-700 hover:border-teal-300'
+                }`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Раскладка по темам */}

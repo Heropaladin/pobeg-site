@@ -66,6 +66,7 @@ export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
   { emoji: '🦋', price: 100 },
   { emoji: '🐝', price: 100 },
   { emoji: '🐿️', price: 100 },
+  { emoji: '🤡', price: 100 },
   { emoji: '🐉', price: 150 },
   { emoji: '🦈', price: 150 },
   { emoji: '🐺', price: 150 },
@@ -77,7 +78,6 @@ export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
   { emoji: '🐍', price: 150 },
   { emoji: '👻', price: 200 },
   { emoji: '🎃', price: 200 },
-  { emoji: '🤡', price: 100 },
   { emoji: '🤖', price: 250 },
   { emoji: '👽', price: 250 },
   { emoji: '🐲', price: 250 },
@@ -86,15 +86,18 @@ export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
 ]
 
 export const SHOP_ITEMS: ShopItem[] = [
-  ...AVATAR_ITEMS.map(({ emoji, price }) => ({
-    id: `avatar-${emoji}`,
-    type: 'avatar' as const,
-    name: `Аватар ${emoji}`,
-    price,
-    desc: 'Аватар для профиля и дуэлей — можно менять в любой момент',
-    data: emoji,
-    preview: emoji,
-  })),
+  // Каталог всегда отсортирован по возрастанию цены — как бы ни менялся исходный список
+  ...AVATAR_ITEMS.slice()
+    .sort((a, b) => a.price - b.price)
+    .map(({ emoji, price }) => ({
+      id: `avatar-${emoji}`,
+      type: 'avatar' as const,
+      name: `Аватар ${emoji}`,
+      price,
+      desc: 'Аватар для профиля и дуэлей — можно менять в любой момент',
+      data: emoji,
+      preview: emoji,
+    })),
   ...IMAGE_AVATARS.map(({ id, path, name }) => ({
     id,
     type: 'avatar' as const,
