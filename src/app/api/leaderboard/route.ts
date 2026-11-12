@@ -13,6 +13,8 @@ export async function GET(req: NextRequest) {
     mode === 'weekly' ? { weeklyPoints: 'desc' as const } : mode === 'xp' ? { totalXp: 'desc' as const } : { rating: 'desc' as const }
 
   const players = await db.playerStats.findMany({
+    // Показываем только тех, кто уже проявил активность (иначе на доске шум из «пустых» профилей)
+    where: { OR: [{ rating: { gt: 0 } }, { totalXp: { gt: 0 } }, { weeklyPoints: { gt: 0 } }] },
     orderBy: [orderBy, { wins: 'desc' as const }],
     take: 50,
   })

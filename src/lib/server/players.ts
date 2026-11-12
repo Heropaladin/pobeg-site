@@ -217,7 +217,8 @@ export async function reportDuel(params: {
     const streak = outcome === 'win' ? s.streak + 1 : 0
     return {
       data: {
-        xp: Math.max(0, s.xp + wagerDelta),
+        // Кошелёк: награда за дуэль + расчёт ставки. totalXp — общий прогресс уровня.
+        xp: Math.max(0, s.xp + xpDelta + wagerDelta),
         totalXp: s.totalXp + xpDelta,
         rating: Math.max(
           0,

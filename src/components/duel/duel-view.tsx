@@ -173,11 +173,9 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       const state = usePlayer.getState()
       const me = { id: state.profile.id, name: state.profile.name, avatar: state.profile.avatar }
       if (code) {
-        console.log('[duel] auto-join emitting for', code)
         client
           .join(code, me)
           .then(() => {
-            console.log('[duel] auto-join ack ok for', code)
             pendingJoinRef.current = ''
             mySlotRef.current = 2
             setLobby((prev) =>
@@ -211,12 +209,10 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     }
 
     client.on('connect', () => {
-      console.log('[duel] socket connect · pending:', pendingJoinRef.current, '· room:', lobbyCodeRef.current)
       maybeAutoJoin()
     })
     // Если сокет уже успел подключиться до регистрации обработчика — запускаем сразу
     if (client.connected) {
-      console.log('[duel] socket already connected · pending:', pendingJoinRef.current)
       maybeAutoJoin()
     }
 
@@ -811,6 +807,10 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
             {tie ? `Ставка ${wager} XP возвращена обоим` : won ? `Вы забрали банк: +${wager} XP` : `Ставка проиграна: −${wager} XP`}
           </p>
         )}
+        {/* Награда XP за дуэль (начисляется в кошелёк всегда) */}
+        <p className={`mt-2 inline-block rounded-full px-4 py-1 text-sm font-black ${tie ? 'bg-gray-100 text-gray-600' : won ? 'bg-teal-100 text-teal-700' : 'bg-orange-100 text-orange-700'} ${wager > 0 ? 'ml-2' : ''}`}>
+          {tie ? 'Награда за дуэль: +60 XP' : won ? 'Награда за победу: +100 XP' : 'Награда за участие: +30 XP'}
+        </p>
 
         {/* Счёт: ник игрока рядом с очками — сразу видно, кто сколько набрал */}
         <div className="mt-4 flex items-center justify-center gap-4 sm:gap-8">
