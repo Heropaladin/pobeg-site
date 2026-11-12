@@ -136,16 +136,25 @@ export async function POST(req: NextRequest) {
     const questions: Picked[] = finalShuffled
       .map((id) => byId.get(id))
       .filter((q): q is NonNullable<typeof q> => Boolean(q))
-      .map((q) => ({
-        id: q.id,
-        type: q.type,
-        topic: q.topic,
-        prompt: q.prompt,
-        options: Array.isArray(q.options) ? (q.options as string[]) : null,
-        correctAnswer: q.correctAnswer,
-        explanation: q.explanation,
-        audioText: q.audioText,
-      }))
+      .map((q) => {
+        // Перемешиваем варианты ответа: правильный ответ не должен всегда стоять в слоте A.
+        // Сравнение ответов идёт по значению (текст варианта), поэтому порядок безопасно менять.
+        const rawOptions = Array.isArray(q.options) ? (q.options as string[]) : null
+        const options =
+          rawOptions && rawOptions.length > 1 && (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING')
+            ? shuffle(rawOptions)
+            : rawOptions
+        return {
+          id: q.id,
+          type: q.type,
+          topic: q.topic,
+          prompt: q.prompt,
+          options,
+          correctAnswer: q.correctAnswer,
+          explanation: q.explanation,
+          audioText: q.audioText,
+        }
+      })
 
     return NextResponse.json({
       course: {

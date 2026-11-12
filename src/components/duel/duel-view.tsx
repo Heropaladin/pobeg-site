@@ -13,7 +13,7 @@ import { usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { Copy, Loader2, LogOut, Swords, UserPlus, Users } from 'lucide-react'
+import { Copy, Loader2, LogOut, Save, Swords, UserPlus, Users } from 'lucide-react'
 
 type Stage = 'menu' | 'lobby' | 'match' | 'results'
 
@@ -25,6 +25,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const profile = usePlayer((s) => s.profile)
   const settings = usePlayer((s) => s.settings)
   const registerDuel = usePlayer((s) => s.registerDuel)
+  const updateProfile = usePlayer((s) => s.updateProfile)
   const { toast } = useToast()
 
   const clientRef = useRef<DuelClient | null>(null)
@@ -40,6 +41,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [joinCode, setJoinCode] = useState('')
   const [joinError, setJoinError] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
+  const [nick, setNick] = useState(profile.name)
 
   // Настройки новой дуэли
   const [courseId, setCourseId] = useState('')
@@ -363,6 +365,41 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
         </p>
       </div>
 
+      {/* Быстрое редактирование ника — соперник увидит его в лобби и результатах */}
+      <div className="mb-3 rounded-3xl border border-teal-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
+        <div className="flex items-center gap-3">
+          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-orange-100 text-3xl" aria-hidden>
+            {profile.avatar}
+          </span>
+          <div className="min-w-0 flex-1">
+            <Label htmlFor="duel-nick" className="font-bold text-gray-700">
+              Ваш ник
+            </Label>
+            <Input
+              id="duel-nick"
+              value={nick}
+              onChange={(e) => setNick(e.target.value)}
+              maxLength={24}
+              placeholder="Игрок"
+              className="h-11 rounded-2xl"
+            />
+          </div>
+          <Button
+            onClick={() => {
+              updateProfile({ name: nick.trim() || 'Игрок' })
+              toast({ title: 'Ник сохранён' })
+            }}
+            disabled={nick.trim() === profile.name || !nick.trim()}
+            className="h-11 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
+          >
+            <Save className="mr-1 h-4 w-4" /> Сохранить
+          </Button>
+        </div>
+        <p className="mt-2 text-[11px] font-semibold text-gray-400">
+          Этот ник увидит соперник в лобби, во время дуэли и в результатах. Сменить аватар можно во вкладке «Профиль».
+        </p>
+      </div>
+
       {!wizardOpen ? (
         <div className="space-y-3">
           <button
@@ -500,6 +537,7 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
   const opp = results.players.find((p) => p.slot !== mySlot)
   const tie = results.winnerSlot === 'tie'
   const won = results.winnerSlot === (mySlot === 1 ? 'p1' : 'p2')
+  const total = results.settings.totalQuestions || results.summary.length
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
@@ -512,61 +550,111 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
         </h1>
         {results.forfeit && <p className="mt-1 text-sm font-bold text-gray-400">Соперник покинул дуэль</p>}
 
-        <div className="mt-4 flex items-center justify-center gap-6">
-          <div className="text-center">
+        {/* Счёт: ник игрока рядом с очками — сразу видно, кто сколько набрал */}
+        <div className="mt-4 flex items-center justify-center gap-4 sm:gap-8">
+          <div className="w-32 sm:w-40">
             <div className="text-3xl" aria-hidden>
               {me?.avatar}
             </div>
-            <div className="mt-1 text-2xl font-black text-orange-500">{me?.score ?? 0}</div>
+            <div className="mt-1 truncate text-sm font-black text-gray-900" title={me?.name}>
+              {me?.name ?? '—'} <span className="text-xs font-bold text-orange-400">(вы)</span>
+            </div>
+            <div className="text-4xl font-black text-orange-500">{me?.score ?? 0}</div>
             <div className="text-xs font-bold text-gray-400">
-              {me?.name} · {me?.correctCount ?? 0}/{results.settings.totalQuestions}
+              {me?.correctCount ?? 0}/{total} верных
             </div>
           </div>
           <div className="text-xl font-black text-gray-300">vs</div>
-          <div className="text-center">
+          <div className="w-32 sm:w-40">
             <div className="text-3xl" aria-hidden>
               {opp?.avatar}
             </div>
-            <div className="mt-1 text-2xl font-black text-teal-500">{opp?.score ?? 0}</div>
+            <div className="mt-1 truncate text-sm font-black text-gray-900" title={opp?.name}>
+              {opp?.name ?? '—'}
+            </div>
+            <div className="text-4xl font-black text-teal-500">{opp?.score ?? 0}</div>
             <div className="text-xs font-bold text-gray-400">
-              {opp?.name} · {opp?.correctCount ?? 0}/{results.settings.totalQuestions}
+              {opp?.correctCount ?? 0}/{total} верных
             </div>
           </div>
         </div>
 
+        {/* Ход дуэли: что ответил каждый игрок */}
         <div className="mt-5 text-left">
-          <h3 className="mb-2 text-sm font-black uppercase tracking-wide text-gray-500">Ход дуэли</h3>
-          <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1">
+          <h3 className="mb-2 text-sm font-black uppercase tracking-wide text-gray-500">Ход дуэли — кто что ответил</h3>
+
+          {/* Шапка с никами над колонками ответов */}
+          <div className="grid grid-cols-2 gap-1.5 px-3 text-[11px] font-black text-gray-500">
+            <div className="truncate" title={me?.name}>
+              {me?.name ?? 'Игрок 1'} (вы)
+            </div>
+            <div className="truncate text-right" title={opp?.name}>
+              {opp?.name ?? 'Игрок 2'}
+            </div>
+          </div>
+
+          <div className="mt-1.5 max-h-96 space-y-1.5 overflow-y-auto pr-1">
             {results.summary.map((row) => {
               const mine = mySlot === 1 ? row.p1 : row.p2
               const theirs = mySlot === 1 ? row.p2 : row.p1
               const topic = row.topic as QuestionTopic
               return (
-                <div key={row.index} className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-2 text-sm">
-                  <span className="shrink-0" aria-hidden>
-                    {TOPIC_ICONS[topic] ?? '❓'}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-gray-700" title={row.prompt}>
-                    {row.prompt}
-                  </span>
-                  <span className="shrink-0 text-xs font-bold text-gray-400">{TOPIC_LABELS[topic] ?? row.topic}</span>
-                  <span className={`shrink-0 font-black ${mine?.correct ? 'text-teal-500' : 'text-red-400'}`}>
-                    {mine?.correct ? '✓' : '✗'}
-                  </span>
-                  <span className={`shrink-0 font-black ${theirs?.correct ? 'text-teal-500' : 'text-red-400'}`}>
-                    {theirs?.correct ? '✓' : '✗'}
-                  </span>
+                <div key={row.index} className="rounded-xl bg-gray-50 px-3 py-2">
+                  <div className="flex items-center gap-2 text-sm">
+                    <span className="shrink-0" aria-hidden>
+                      {TOPIC_ICONS[topic] ?? '❓'}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-semibold text-gray-700" title={row.prompt}>
+                      {row.prompt}
+                    </span>
+                    <span className="shrink-0 text-[11px] font-bold text-gray-400">{TOPIC_LABELS[topic] ?? row.topic}</span>
+                  </div>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                    <AnswerPill answer={mine?.answer ?? ''} correct={Boolean(mine?.correct)} align="left" correctAnswer={row.correctAnswer} />
+                    <AnswerPill answer={theirs?.answer ?? ''} correct={Boolean(theirs?.correct)} align="right" correctAnswer={row.correctAnswer} />
+                  </div>
                 </div>
               )
             })}
           </div>
-          <p className="mt-2 text-[11px] text-gray-400">✓ — верно. Первый значок — вы, второй — соперник.</p>
+          <p className="mt-2 text-[11px] text-gray-400">
+            ✓ — верно, ✗ — ошибка, «—» — нет ответа. Наведите на ответ, чтобы увидеть правильный.
+          </p>
         </div>
 
         <Button onClick={onExit} className="mt-5 h-12 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
           В меню дуэлей
         </Button>
       </div>
+    </div>
+  )
+}
+
+function AnswerPill({
+  answer,
+  correct,
+  align,
+  correctAnswer,
+}: {
+  answer: string
+  correct: boolean
+  align: 'left' | 'right'
+  correctAnswer: string
+}) {
+  const hasAnswer = answer.trim().length > 0
+  const text = hasAnswer ? answer : '—'
+  const color = !hasAnswer
+    ? 'bg-gray-100 text-gray-400'
+    : correct
+      ? 'bg-teal-50 text-teal-700'
+      : 'bg-red-50 text-red-500'
+  return (
+    <div
+      title={hasAnswer && !correct ? `Правильный ответ: ${correctAnswer}` : text}
+      className={`flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold ${color} ${align === 'right' ? 'justify-end' : ''}`}
+    >
+      {hasAnswer && <span className="shrink-0 font-black">{correct ? '✓' : '✗'}</span>}
+      <span className="min-w-0 truncate">{text}</span>
     </div>
   )
 }
