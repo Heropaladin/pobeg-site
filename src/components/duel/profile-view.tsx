@@ -18,9 +18,10 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { AVATARS, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
-import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, type ShopItemType } from '@/lib/shop'
+import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
+import { AvatarView } from './player-avatar'
 import { useToast } from '@/hooks/use-toast'
 import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
 
@@ -102,10 +103,10 @@ export function ProfileView() {
       {/* Аватар, лига, уровень */}
       <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div
-          className={`mx-auto grid h-24 w-24 place-items-center rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
+          className={`mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
           aria-hidden
         >
-          {profile.avatar}
+          <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
           <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
@@ -133,12 +134,13 @@ export function ProfileView() {
             <button
               key={a}
               onClick={() => updateProfile({ avatar: a })}
-              aria-label={`Выбрать аватар ${a}`}
-              className={`grid h-10 place-items-center rounded-xl text-2xl transition ${
+              aria-label="Выбрать аватар"
+              aria-pressed={profile.avatar === a}
+              className={`grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
                 profile.avatar === a ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
               }`}
             >
-              {a}
+              <AvatarView avatar={a} className={isImageAvatar(a) ? 'h-full w-full' : undefined} />
             </button>
           ))}
         </div>
@@ -206,12 +208,12 @@ export function ProfileView() {
                 }`}
               >
                 <span
-                  className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl text-3xl ${
+                  className={`grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl text-3xl ${
                     item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'
                   }`}
                   aria-hidden
                 >
-                  {item.preview}
+                  <AvatarView avatar={item.preview} className={isImageAvatar(item.preview) ? 'h-full w-full' : undefined} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{item.name}</div>
@@ -272,8 +274,8 @@ export function ProfileView() {
           <div className="grid gap-2 sm:grid-cols-2">
             {rivals.slice(0, 12).map((r) => (
               <div key={r.key} className="flex items-center gap-3 rounded-2xl border border-orange-100 bg-white p-3">
-                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-orange-50 text-2xl" aria-hidden>
-                  {r.opponentAvatar}
+                <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-orange-50 text-2xl" aria-hidden>
+                  <AvatarView avatar={r.opponentAvatar} className={isImageAvatar(r.opponentAvatar) ? 'h-full w-full' : undefined} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{r.opponentName}</div>
@@ -330,7 +332,16 @@ export function ProfileView() {
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-sm font-black text-gray-900">
-                        {h.won ? 'Победа' : h.tie ? 'Ничья' : 'Поражение'} против {h.opponentAvatar} {h.opponentName}
+                        {h.won ? 'Победа' : h.tie ? 'Ничья' : 'Поражение'} против{' '}
+                        <AvatarView
+                          avatar={h.opponentAvatar}
+                          className={
+                            isImageAvatar(h.opponentAvatar)
+                              ? 'inline-block h-6 w-6 shrink-0 rounded-full align-middle'
+                              : undefined
+                          }
+                        />{' '}
+                        {h.opponentName}
                         {h.forfeit && <span className="ml-1 text-[11px] font-bold text-gray-400">(соперник вышел)</span>}
                       </div>
                       <div className="mt-0.5 flex items-center gap-2 text-[11px] font-bold text-gray-400">

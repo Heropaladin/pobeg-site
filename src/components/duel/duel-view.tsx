@@ -7,12 +7,12 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { QuizSetupFields } from './quiz-setup-fields'
 import { DuelMatch } from './duel-match'
-import { PlayerAvatar } from './player-avatar'
+import { PlayerAvatar, AvatarView } from './player-avatar'
 import { api, distributionToPayload } from '@/lib/api'
 import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } from '@/lib/duel-client'
 import { applyServerStats, headToHead, pluralRu, usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
-import { emotesForPlayer, FX_STYLES, WAGER_OPTIONS } from '@/lib/shop'
+import { emotesForPlayer, FX_STYLES, isImageAvatar, WAGER_OPTIONS } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { Check, Copy, Link2, Loader2, LogOut, RefreshCw, Save, Swords, UserPlus, Users } from 'lucide-react'
@@ -731,8 +731,8 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       {/* Быстрое редактирование ника — соперник увидит его в лобби и результатах */}
       <div className="mb-3 rounded-3xl border border-teal-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div className="flex items-center gap-3">
-          <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-orange-100 text-3xl" aria-hidden>
-            {profile.avatar}
+          <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-100 text-3xl" aria-hidden>
+            <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
           </span>
           <div className="min-w-0 flex-1">
             <Label htmlFor="duel-nick" className="font-bold text-gray-700">

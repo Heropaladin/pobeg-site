@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
+import { isImageAvatar } from '@/lib/shop'
 import { leagueInfo } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
+import { AvatarView } from './player-avatar'
 import { Crown, Flame, Loader2, RefreshCw } from 'lucide-react'
 
 type Mode = 'rating' | 'weekly' | 'xp'
@@ -82,8 +84,8 @@ export function LeaderboardView() {
       {/* Моя лига и прогресс недели */}
       <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div className="flex items-center gap-3">
-          <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-orange-50 text-3xl" aria-hidden>
-            {profile.avatar}
+          <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-50 text-3xl" aria-hidden>
+            <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="truncate font-black text-gray-900">
@@ -157,8 +159,11 @@ export function LeaderboardView() {
                   <span className="w-8 shrink-0 text-center text-sm font-black text-gray-400" aria-label={`Место ${r.rank}`}>
                     {medal ?? r.rank}
                   </span>
-                  <span className="text-2xl" aria-hidden>
-                    {r.avatar}
+                  <span
+                    className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl"
+                    aria-hidden
+                  >
+                    <AvatarView avatar={r.avatar} className={isImageAvatar(r.avatar) ? 'h-full w-full' : undefined} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">

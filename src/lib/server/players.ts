@@ -92,7 +92,7 @@ export async function ensurePlayer(input: EnsureInput) {
   if (existing) {
     const patch: Record<string, unknown> = { lastSeen: new Date() }
     if (input.name && input.name !== existing.name) patch.name = input.name.slice(0, 24)
-    if (input.avatar && input.avatar !== existing.avatar) patch.avatar = input.avatar.slice(0, 8)
+    if (input.avatar && input.avatar !== existing.avatar) patch.avatar = input.avatar.slice(0, 64)
     const mutable = {
       weeklyPoints: existing.weeklyPoints,
       league: existing.league,
@@ -111,7 +111,7 @@ export async function ensurePlayer(input: EnsureInput) {
     data: {
       id,
       name: (input.name || 'Игрок').slice(0, 24),
-      avatar: (input.avatar || '🦙').slice(0, 8),
+      avatar: (input.avatar || '🦙').slice(0, 64),
       weekStart: new Date(),
     },
   })

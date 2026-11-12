@@ -44,6 +44,21 @@ export const MEME_EMOTES = ['😎', '🤡', '💀', '🫠', '😈', '🐢', '�
 // Возможные ставки на дуэль (XP с серверного кошелька, победитель забирает банк)
 export const WAGER_OPTIONS = [0, 25, 50, 100, 200]
 
+// Аватар-картинка? Эмодзи-аватары хранятся как символ, картинки — как путь к файлу в /public
+export function isImageAvatar(avatar: string): boolean {
+  return avatar.startsWith('/')
+}
+
+// Коллекционные аватары-картинки (memoji): единая цена 500 XP
+export const IMAGE_AVATARS: { id: string; path: string; name: string }[] = [
+  { id: 'img-duck-girl', path: '/avatars/duck-girl.png', name: 'Девочка с утёнком' },
+  { id: 'img-devil', path: '/avatars/devil.png', name: 'Демонёнок' },
+  { id: 'img-footman', path: '/avatars/footman.png', name: 'Большая нога' },
+  { id: 'img-rocker', path: '/avatars/rocker.png', name: 'На качалке' },
+]
+
+export const IMAGE_AVATAR_PRICE = 500
+
 // Каталог премиум-аватарок: разные цены — от доступных до коллекционных
 export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
   { emoji: '🦖', price: 100 },
@@ -77,6 +92,15 @@ export const SHOP_ITEMS: ShopItem[] = [
     desc: 'Аватар для профиля и дуэлей — можно менять в любой момент',
     data: emoji,
     preview: emoji,
+  })),
+  ...IMAGE_AVATARS.map(({ id, path, name }) => ({
+    id,
+    type: 'avatar' as const,
+    name,
+    price: IMAGE_AVATAR_PRICE,
+    desc: 'Коллекционный аватар-картинка для профиля и дуэлей — можно менять в любой момент',
+    data: path,
+    preview: path,
   })),
   {
     id: 'frame-gold',
