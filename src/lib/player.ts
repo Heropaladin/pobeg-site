@@ -47,6 +47,7 @@ export interface MistakeEntry {
 export interface MatchHistoryEntry {
   id: string
   at: number
+  opponentId: string // id соперника — по нему считаем личные встречи (для старых записей — пусто)
   opponentName: string
   opponentAvatar: string
   myScore: number
@@ -65,6 +66,66 @@ export interface MatchHistoryEntry {
     my: { answer: string; correct: boolean }
     opp: { answer: string; correct: boolean }
   }[]
+}
+
+// Личные встречи с одним соперником (head-to-head)
+export interface HeadToHead {
+  key: string
+  opponentId: string
+  opponentName: string
+  opponentAvatar: string
+  wins: number
+  losses: number
+  ties: number
+  lastAt: number
+}
+
+function h2hKey(entry: MatchHistoryEntry): string {
+  return entry.opponentId || `name:${entry.opponentName}`
+}
+
+// Группируем историю матчей по соперникам: сколько побед/поражений/ничьих с каждым
+export function rivalsSummary(history: MatchHistoryEntry[]): HeadToHead[] {
+  const map = new Map<string, HeadToHead>()
+  for (const h of history) {
+    const key = h2hKey(h)
+    let rec = map.get(key)
+    if (!rec) {
+      rec = {
+        key,
+        opponentId: h.opponentId,
+        opponentName: h.opponentName,
+        opponentAvatar: h.opponentAvatar,
+        wins: 0,
+        losses: 0,
+        ties: 0,
+        lastAt: h.at,
+      }
+      map.set(key, rec)
+    }
+    if (h.tie) rec.ties += 1
+    else if (h.won) rec.wins += 1
+    else rec.losses += 1
+    rec.lastAt = Math.max(rec.lastAt, h.at)
+    if (h.opponentAvatar) rec.opponentAvatar = h.opponentAvatar
+    if (h.opponentName) rec.opponentName = h.opponentName
+  }
+  return [...map.values()].sort((a, b) => b.lastAt - a.lastAt)
+}
+
+// Личные встречи с конкретным соперником
+export function headToHead(history: MatchHistoryEntry[], opponentId: string, opponentName: string): HeadToHead | null {
+  const key = opponentId || `name:${opponentName}`
+  return rivalsSummary(history).find((r) => r.key === key) ?? null
+}
+
+// Русские окончания: 1 победа, 2 победы, 5 побед
+export function pluralRu(n: number, forms: [string, string, string]): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return forms[0]
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1]
+  return forms[2]
 }
 
 interface PlayerState {

@@ -34,7 +34,18 @@ socket.on('connect', () => {
 })
 
 socket.on('duel:lobby', (data: unknown) => {
-  console.log('[bot] lobby:', JSON.stringify((data as { room: { players: unknown[] } }).room.players))
+  const room = (data as { room: { players: { playerId: string; ready: boolean }[] } }).room
+  console.log('[bot] lobby:', JSON.stringify(room.players))
+  // Новая логика лобби: бот тоже жмёт «Готов», когда присоединился
+  const me = room.players.find((p) => p.playerId === 'bot-test-1')
+  if (room.players.length === 2 && me && !me.ready) {
+    setTimeout(() => {
+      console.log('[bot] pressing ready')
+      socket.emit('duel:ready', { code, playerId: 'bot-test-1', ready: true }, (res: { ok: boolean; error?: string }) =>
+        console.log('[bot] ready ack:', JSON.stringify(res)),
+      )
+    }, 1500)
+  }
 })
 
 socket.on('duel:countdown', (d: unknown) => console.log('[bot] countdown', JSON.stringify(d)))

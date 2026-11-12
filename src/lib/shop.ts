@@ -14,8 +14,6 @@ export interface ShopItem {
   preview: string
 }
 
-export const PREMIUM_AVATARS = ['🐉', '🦈', '🐺', '🦅', '🐬', '🐐']
-
 export const FRAME_STYLES: Record<string, { className: string; label: string }> = {
   'frame-none': { className: '', label: 'Без рамки' },
   'frame-gold': {
@@ -46,13 +44,37 @@ export const MEME_EMOTES = ['😎', '🤡', '💀', '🫠', '😈', '🐢', '�
 // Возможные ставки на дуэль (XP с серверного кошелька, победитель забирает банк)
 export const WAGER_OPTIONS = [0, 25, 50, 100, 200]
 
+// Каталог премиум-аватарок: разные цены — от доступных до коллекционных
+export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
+  { emoji: '🦖', price: 100 },
+  { emoji: '🦋', price: 100 },
+  { emoji: '🐝', price: 100 },
+  { emoji: '🐿️', price: 100 },
+  { emoji: '🐉', price: 150 },
+  { emoji: '🦈', price: 150 },
+  { emoji: '🐺', price: 150 },
+  { emoji: '🦅', price: 150 },
+  { emoji: '🐬', price: 150 },
+  { emoji: '🐐', price: 150 },
+  { emoji: '🦚', price: 150 },
+  { emoji: '🦇', price: 150 },
+  { emoji: '🐍', price: 150 },
+  { emoji: '👻', price: 200 },
+  { emoji: '🎃', price: 200 },
+  { emoji: '🤖', price: 250 },
+  { emoji: '👽', price: 250 },
+  { emoji: '🐲', price: 250 },
+  { emoji: '🧙', price: 300 },
+  { emoji: '🧛', price: 300 },
+]
+
 export const SHOP_ITEMS: ShopItem[] = [
-  ...PREMIUM_AVATARS.map((emoji) => ({
+  ...AVATAR_ITEMS.map(({ emoji, price }) => ({
     id: `avatar-${emoji}`,
     type: 'avatar' as const,
     name: `Аватар ${emoji}`,
-    price: 150,
-    desc: 'Редкий аватар для профиля и дуэлей',
+    price,
+    desc: 'Аватар для профиля и дуэлей — можно менять в любой момент',
     data: emoji,
     preview: emoji,
   })),

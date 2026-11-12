@@ -10,12 +10,12 @@ import { DuelMatch } from './duel-match'
 import { PlayerAvatar } from './player-avatar'
 import { api, distributionToPayload } from '@/lib/api'
 import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } from '@/lib/duel-client'
-import { applyServerStats, usePlayer } from '@/lib/player'
+import { applyServerStats, headToHead, pluralRu, usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { emotesForPlayer, FX_STYLES, WAGER_OPTIONS } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { Copy, Link2, Loader2, LogOut, Save, Swords, UserPlus, Users } from 'lucide-react'
+import { Check, Copy, Link2, Loader2, LogOut, RefreshCw, Save, Swords, UserPlus, Users } from 'lucide-react'
 
 type Stage = 'menu' | 'lobby' | 'match' | 'results'
 
@@ -69,6 +69,8 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [matchQuestions, setMatchQuestions] = useState<{ q: import('@/lib/duel-client').DuelQuestion; startedAt: number } | null>(null)
   const [oppProgress, setOppProgress] = useState<OpponentProgress>({ index: 0, score: 0, correctCount: 0, finished: false })
   const [results, setResults] = useState<DuelResults | null>(null)
+  const [rematchBusy, setRematchBusy] = useState(false)
+  const [lobbyNick, setLobbyNick] = useState('')
 
   useEffect(() => {
     onBusyChange(stage === 'lobby' || stage === 'match')
@@ -119,6 +121,10 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       const d = data as { room: LobbyState }
       setLobby(d.room)
       setCountdown(null)
+      // Свой слот определяем по playerId — работает и для реванша, где слоты сохраняются
+      const myId = usePlayer.getState().profile.id
+      const mine = d.room.players.find((p) => p.playerId === myId)
+      if (mine) mySlotRef.current = mine.slot
       setStage((s) => (s === 'menu' ? 'lobby' : s))
     }
     const onCountdown = (data: unknown) => {
@@ -157,6 +163,28 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       const d = data as { emoji: string; from: string }
       setIncomingEmote({ emoji: d.emoji, from: d.from, at: Date.now() })
     }
+    // Соперник предложил реванш — автоматически попадаем в лобби новой дуэли
+    const onRematchWaiting = (data: unknown) => {
+      const d = data as { code: string; from: string }
+      const state = usePlayer.getState()
+      const me = { id: state.profile.id, name: state.profile.name, avatar: state.profile.avatar }
+      toast({ title: `${d.from} предлагает реванш!`, description: 'Подключаемся к новой дуэли…' })
+      clientRef.current!
+        .join(d.code, me)
+        .then(() => {
+          registeredResultsRef.current = null
+          setResults(null)
+          setMatchQuestions(null)
+          setCountdown(null)
+          setStage('lobby')
+        })
+        .catch((e) => {
+          toast({
+            title: e instanceof Error ? e.message : 'Не удалось присоединиться к реваншу',
+            variant: 'destructive',
+          })
+        })
+    }
 
     client.on('duel:lobby', onLobby)
     client.on('duel:countdown', onCountdown)
@@ -166,6 +194,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     client.on('duel:results', onResults)
     client.on('duel:opponentLeft', onOppLeft)
     client.on('duel:opponentEmote', onOppEmote)
+    client.on('duel:rematchWaiting', onRematchWaiting)
 
     // Автоподключение по ссылке-приглашению + возврат в комнату после обрыва связи
     const maybeAutoJoin = () => {
@@ -185,7 +214,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
                     code,
                     status: 'WAITING',
                     settings: { courseName: '…', courseEmoji: '🌍', unitTitles: [], totalQuestions: 0, timePerQuestion: state.settings.duelTime },
-                    players: [{ slot: 2, name: state.profile.name, avatar: state.profile.avatar }],
+                    players: [{ slot: 2, playerId: me.id, name: me.name, avatar: me.avatar, ready: false }],
                   },
             )
             setStage('lobby')
@@ -225,6 +254,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       client.off('duel:results', onResults)
       client.off('duel:opponentLeft', onOppLeft)
       client.off('duel:opponentEmote', onOppEmote)
+      client.off('duel:rematchWaiting', onRematchWaiting)
       client.disconnect()
     }
   }, [])
@@ -250,6 +280,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     addHistory({
       id: key,
       at: Date.now(),
+      opponentId: opponent?.playerId ?? '',
       opponentName: opponent?.name ?? 'Соперник',
       opponentAvatar: opponent?.avatar ?? '🎯',
       myScore: me?.score ?? 0,
@@ -293,6 +324,11 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     lobbyCodeRef.current = lobby?.code ?? ''
   }, [lobby])
 
+  // При входе в лобби подставляем текущий ник в поле редактирования
+  useEffect(() => {
+    if (lobby) setLobbyNick(profile.name)
+  }, [lobby?.code, profile.name])
+
   const player = { id: profile.id, name: profile.name, avatar: profile.avatar }
 
   const handleCreate = async () => {
@@ -327,7 +363,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           timePerQuestion: time,
           wager,
         },
-        players: [{ slot: 1, name: profile.name, avatar: profile.avatar }],
+        players: [{ slot: 1, playerId: profile.id, name: profile.name, avatar: profile.avatar, ready: false }],
       })
       setCountdown(null)
       setMatchQuestions(null)
@@ -359,7 +395,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
               code,
               status: 'WAITING',
               settings: { courseName: '…', courseEmoji: '🌍', unitTitles: [], totalQuestions: 0, timePerQuestion: settings.duelTime },
-              players: [{ slot: 2, name: profile.name, avatar: profile.avatar }],
+              players: [{ slot: 2, playerId: profile.id, name: profile.name, avatar: profile.avatar, ready: false }],
             },
       )
       setStage('lobby')
@@ -406,6 +442,63 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     [lobby, profile.id],
   )
 
+  // «Готов» в лобби: когда оба нажмут — сервер запустит отсчёт
+  const handleReady = useCallback(
+    (ready: boolean) => {
+      if (!lobby) return
+      void clientRef.current!
+        .ready(lobby.code, profile.id, ready)
+        .catch((e) => {
+          toast({ title: e instanceof Error ? e.message : 'Не удалось подтвердить готовность', variant: 'destructive' })
+        })
+    },
+    [lobby, profile.id, toast],
+  )
+
+  // Смена ника прямо в лобби — соперник увидит обновление мгновенно
+  const handleLobbyNickSave = useCallback(() => {
+    const name = lobbyNick.trim()
+    if (!lobby || !name) return
+    updateProfile({ name })
+    void clientRef.current!.updateSelf(lobby.code, profile.id, { name }).catch(() => undefined)
+    toast({ title: 'Ник обновлён — соперник уже видит его' })
+  }, [lobby, lobbyNick, profile.id, updateProfile, toast])
+
+  // Реванш: новая дуэль с тем же соперником и теми же настройками
+  const handleRematch = useCallback(async () => {
+    if (!results || rematchBusy) return
+    setRematchBusy(true)
+    try {
+      const { code } = await clientRef.current!.rematch(lobby?.code ?? '', profile.id)
+      registeredResultsRef.current = null
+      setResults(null)
+      setMatchQuestions(null)
+      setCountdown(null)
+      setLobby((prev) =>
+        prev && prev.code === code
+          ? prev
+          : {
+              code,
+              status: 'WAITING',
+              settings: {
+                courseName: results.settings.courseName,
+                courseEmoji: results.settings.courseEmoji,
+                unitTitles: results.settings.unitTitles,
+                totalQuestions: results.settings.totalQuestions,
+                timePerQuestion: results.settings.timePerQuestion,
+                wager: results.settings.wager,
+              },
+              players: [{ slot: mySlotRef.current, playerId: profile.id, name: profile.name, avatar: profile.avatar, ready: false }],
+            },
+      )
+      setStage('lobby')
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось создать реванш', variant: 'destructive' })
+    } finally {
+      setRematchBusy(false)
+    }
+  }, [results, rematchBusy, lobby, profile, toast])
+
   const leaveRoom = useCallback(() => {
     if (lobby) clientRef.current?.leave(lobby.code, profile.id)
     setLobby(null)
@@ -450,37 +543,55 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 
   // ═══ РЕЗУЛЬТАТЫ ═══
   if (stage === 'results' && results) {
-    return <ResultsScreen results={results} mySlot={mySlotRef.current} onExit={backToMenu} />
+    return (
+      <ResultsScreen
+        results={results}
+        mySlot={mySlotRef.current}
+        onExit={backToMenu}
+        onRematch={() => void handleRematch()}
+        rematchBusy={rematchBusy}
+      />
+    )
   }
   // ═══ ЛОББИ ═══
   if (stage === 'lobby' && lobby) {
-    const opponent = lobby.players.find((p) => p.slot !== mySlotRef.current)
+    const myPlayer =
+      lobby.players.find((p) => p.playerId === profile.id) ??
+      lobby.players.find((p) => p.slot === mySlotRef.current)
+    const opponent = lobby.players.find((p) => p.playerId !== profile.id && p.slot !== myPlayer?.slot)
+    const iAmReady = myPlayer?.ready ?? false
+    const oppReady = opponent?.ready ?? false
+    const starting = countdown !== null
+    const nickDirty = lobbyNick.trim() !== '' && lobbyNick.trim() !== (myPlayer?.name ?? profile.name)
+
     return (
       <div className="mx-auto max-w-md px-4 pb-6">
         <div className="rounded-3xl border border-orange-100 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
           <h1 className="text-lg font-black uppercase tracking-wide text-gray-500">Код дуэли</h1>
           <div className="mt-2 select-all text-5xl font-black tracking-[0.35em] text-teal-600">{lobby.code}</div>
-          <Button
-            variant="outline"
-            onClick={() => {
-              void navigator.clipboard?.writeText(lobby.code)
-              toast({ title: 'Код скопирован' })
-            }}
-            className="mt-3 rounded-full font-bold"
-          >
-            <Copy className="mr-1 h-4 w-4" /> Копировать код
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() => {
-              const url = `${window.location.origin}/?duel=${lobby.code}`
-              void navigator.clipboard?.writeText(url)
-              toast({ title: 'Ссылка-приглашение скопирована', description: 'Отправьте её другу — дуэль откроется сразу' })
-            }}
-            className="mt-2 w-full rounded-full font-bold"
-          >
-            <Link2 className="mr-1 h-4 w-4" /> Скопировать ссылку-приглашение
-          </Button>
+          <div className="mt-3 flex flex-col gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                const url = `${window.location.origin}/?duel=${lobby.code}`
+                void navigator.clipboard?.writeText(url)
+                toast({ title: 'Ссылка-приглашение скопирована', description: 'Отправьте её другу — дуэль откроется сразу' })
+              }}
+              className="w-full rounded-full font-bold"
+            >
+              <Link2 className="mr-1 h-4 w-4" /> Скопировать ссылку-приглашение
+            </Button>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                void navigator.clipboard?.writeText(lobby.code)
+                toast({ title: 'Код скопирован' })
+              }}
+              className="rounded-full text-xs font-bold text-gray-400"
+            >
+              <Copy className="mr-1 h-3.5 w-3.5" /> скопировать только код
+            </Button>
+          </div>
 
           {(lobby.settings.wager ?? 0) > 0 && (
             <p className="mt-3 rounded-2xl bg-orange-100 px-3 py-2 text-sm font-black text-orange-700">
@@ -496,19 +607,21 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
             </p>
           )}
 
+          {/* Игроки и готовность */}
           <div className="mt-5 space-y-3">
             <div className="flex items-center justify-center gap-3">
               <PlayerAvatar
-                avatar={lobby.players.find((p) => p.slot === mySlotRef.current)?.avatar ?? profile.avatar}
+                avatar={myPlayer?.avatar ?? profile.avatar}
                 frame={profile.frame}
                 size="h-12 w-12 text-3xl"
               />
-              <div className="text-left">
-                <div className="font-black text-gray-900">
-                  {lobby.players.find((p) => p.slot === mySlotRef.current)?.name ?? profile.name}{' '}
-                  <span className="text-xs font-bold text-orange-400">(вы)</span>
+              <div className="min-w-0 flex-1 text-left">
+                <div className="truncate font-black text-gray-900">
+                  {myPlayer?.name ?? profile.name} <span className="text-xs font-bold text-orange-400">(вы)</span>
                 </div>
-                <div className="text-xs text-gray-400">готов</div>
+                <div className={`text-xs font-bold ${iAmReady ? 'text-teal-500' : 'text-gray-400'}`}>
+                  {iAmReady ? '✓ готов' : 'ещё не готов'}
+                </div>
               </div>
             </div>
 
@@ -517,9 +630,11 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
             {opponent ? (
               <div className="flex items-center justify-center gap-3">
                 <PlayerAvatar avatar={opponent.avatar} size="h-12 w-12 text-3xl" />
-                <div className="text-left">
-                  <div className="font-black text-gray-900">{opponent.name}</div>
-                  <div className="text-xs text-teal-500">подключился!</div>
+                <div className="min-w-0 flex-1 text-left">
+                  <div className="truncate font-black text-gray-900">{opponent.name}</div>
+                  <div className={`text-xs font-bold ${oppReady ? 'text-teal-500' : 'text-gray-400'}`}>
+                    {oppReady ? '✓ готов' : 'ещё не готов'}
+                  </div>
                 </div>
               </div>
             ) : (
@@ -530,12 +645,62 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
             )}
           </div>
 
-          <p className="mt-4 rounded-2xl bg-orange-50 p-3 text-xs font-semibold text-gray-500">
-            Отправьте код другу. Как только он введёт код — дуэль начнётся автоматически с обратным отсчётом. Вопросы у обоих
-            игроков одинаковые!
-          </p>
+          {/* Смена ника прямо в лобби — успеете до начала дуэли */}
+          {!starting && (
+            <div className="mt-4 flex gap-2">
+              <Input
+                value={lobbyNick}
+                onChange={(e) => setLobbyNick(e.target.value)}
+                maxLength={24}
+                placeholder="Ваш ник в дуэли"
+                aria-label="Ваш ник в дуэли"
+                className="h-11 flex-1 rounded-2xl"
+              />
+              <Button
+                onClick={handleLobbyNickSave}
+                disabled={!nickDirty}
+                className="h-11 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
+              >
+                <Save className="mr-1 h-4 w-4" /> ОК
+              </Button>
+            </div>
+          )}
 
-          <Button onClick={leaveRoom} variant="ghost" className="mt-3 rounded-full font-bold text-gray-400">
+          {/* Кнопка готовности */}
+          {!opponent ? (
+            <p className="mt-4 rounded-2xl bg-orange-50 p-3 text-xs font-semibold text-gray-500">
+              Отправьте другу код или ссылку. Дуэль начнётся, когда соперник зайдёт и <b>оба нажмут «Готов»</b> —
+              никто не застанет вас врасплох.
+            </p>
+          ) : starting ? (
+            <p className="mt-4 rounded-2xl bg-teal-50 p-3 text-sm font-black text-teal-600">
+              Оба готовы! Начинаем…
+            </p>
+          ) : iAmReady ? (
+            <Button
+              onClick={() => handleReady(false)}
+              variant="outline"
+              className="mt-4 h-14 w-full rounded-2xl border-2 border-teal-200 font-black text-teal-600"
+            >
+              <Check className="mr-2 h-5 w-5" /> Вы готовы — ждём соперника…
+            </Button>
+          ) : (
+            <Button
+              onClick={() => handleReady(true)}
+              className="mt-4 h-14 w-full rounded-2xl bg-teal-500 text-lg font-black shadow-lg shadow-teal-100 hover:bg-teal-600"
+            >
+              <Check className="mr-2 h-5 w-5" />
+              {oppReady ? 'Соперник готов — жмём и начинаем!' : 'Я готов!'}
+            </Button>
+          )}
+
+          {!starting && opponent && (
+            <p className="mt-3 text-[11px] font-semibold text-gray-400">
+              Дуэль начнётся с отсчётом, когда оба игрока нажмут «Готов». Вопросы у обоих одинаковые.
+            </p>
+          )}
+
+          <Button onClick={leaveRoom} variant="ghost" className="mt-1 rounded-full font-bold text-gray-400">
             <LogOut className="mr-1 h-4 w-4" /> Отменить дуэль
           </Button>
         </div>
@@ -762,8 +927,21 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   )
 }
 
-function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySlot: 1 | 2; onExit: () => void }) {
+function ResultsScreen({
+  results,
+  mySlot,
+  onExit,
+  onRematch,
+  rematchBusy,
+}: {
+  results: DuelResults
+  mySlot: 1 | 2
+  onExit: () => void
+  onRematch: () => void
+  rematchBusy: boolean
+}) {
   const profile = usePlayer((s) => s.profile)
+  const history = usePlayer((s) => s.history)
   const me = results.players.find((p) => p.slot === mySlot)
   const opp = results.players.find((p) => p.slot !== mySlot)
   const tie = results.winnerSlot === 'tie'
@@ -772,6 +950,8 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
   const wager = results.settings.wager ?? 0
   const fx = won && profile.ownedItems.includes(profile.victoryFx) ? profile.victoryFx : ''
   const fxDef = fx ? FX_STYLES[fx] : null
+  // Личные встречи с этим соперником (история хранится локально)
+  const h2h = headToHead(history, opp?.playerId ?? '', opp?.name ?? '')
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
@@ -837,6 +1017,41 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
           </div>
         </div>
 
+        {/* Личные встречи с этим игроком */}
+        {opp && (
+          <div className="mt-4 rounded-2xl bg-gray-50 px-4 py-3">
+            <div className="text-[11px] font-black uppercase tracking-wide text-gray-400">
+              Личные встречи с {opp.name}
+            </div>
+            {h2h ? (
+              <>
+                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-sm font-black">
+                  <span className="text-teal-600">
+                    {h2h.wins} {pluralRu(h2h.wins, ['победа', 'победы', 'побед'])}
+                  </span>
+                  <span className="text-gray-300">·</span>
+                  <span className="text-orange-500">
+                    {h2h.losses} {pluralRu(h2h.losses, ['поражение', 'поражения', 'поражений'])}
+                  </span>
+                  {h2h.ties > 0 && (
+                    <>
+                      <span className="text-gray-300">·</span>
+                      <span className="text-gray-500">
+                        {h2h.ties} {pluralRu(h2h.ties, ['ничья', 'ничьих', 'ничьих'])}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="mt-0.5 text-[11px] font-semibold text-gray-400">
+                  всего дуэлей с этим игроком: {h2h.wins + h2h.losses + h2h.ties} — полная история во вкладке «Профиль»
+                </div>
+              </>
+            ) : (
+              <div className="mt-1 text-sm font-bold text-gray-500">Первая дуэль с этим игроком 🤝</div>
+            )}
+          </div>
+        )}
+
         {/* Ход дуэли: что ответил каждый игрок */}
         <div className="mt-5 text-left">
           <h3 className="mb-2 text-sm font-black uppercase tracking-wide text-gray-500">Ход дуэли — кто что ответил</h3>
@@ -880,9 +1095,27 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
           </p>
         </div>
 
-        <Button onClick={onExit} className="mt-5 h-12 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
-          В меню дуэлей
-        </Button>
+        {/* Реванш + выход */}
+        <div className="mt-5 flex flex-col items-center gap-2 sm:flex-row sm:justify-center">
+          <Button
+            onClick={onRematch}
+            disabled={rematchBusy}
+            className="h-12 w-full max-w-xs rounded-full bg-orange-500 font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+          >
+            {rematchBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+            Реванш с {opp?.name ?? 'соперником'}
+          </Button>
+          <Button
+            onClick={onExit}
+            variant="outline"
+            className="h-12 w-full max-w-xs rounded-full font-black text-gray-500"
+          >
+            В меню дуэлей
+          </Button>
+        </div>
+        <p className="mt-2 text-[11px] font-semibold text-gray-400">
+          Реванш создаст новую дуэль с теми же настройками — соперник попадёт в неё автоматически.
+        </p>
       </div>
     </div>
   )

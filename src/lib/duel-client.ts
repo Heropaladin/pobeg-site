@@ -19,6 +19,14 @@ export interface DuelSettings {
   wager?: number
 }
 
+export interface LobbyPlayer {
+  slot: 1 | 2
+  playerId: string
+  name: string
+  avatar: string
+  ready: boolean
+}
+
 export interface LobbyState {
   code: string
   status: 'WAITING' | 'ACTIVE' | 'FINISHED'
@@ -30,7 +38,7 @@ export interface LobbyState {
     timePerQuestion: number
     wager?: number
   }
-  players: { slot: 1 | 2; name: string; avatar: string }[]
+  players: LobbyPlayer[]
 }
 
 export interface DuelQuestion {
@@ -129,6 +137,22 @@ export class DuelClient {
 
   async join(code: string, player: DuelPlayerInfo): Promise<void> {
     await this.emitAck('duel:join', { code: code.trim().toUpperCase(), player })
+  }
+
+  // «Готов» в лобби: когда оба нажмут — сервер начнёт отсчёт
+  async ready(code: string, playerId: string, ready: boolean): Promise<void> {
+    await this.emitAck('duel:ready', { code, playerId, ready }, 5000)
+  }
+
+  // Смена ника/аватара прямо в лобби — соперник увидит обновление
+  async updateSelf(code: string, playerId: string, patch: { name?: string; avatar?: string }): Promise<void> {
+    await this.emitAck('duel:updatePlayer', { code, playerId, ...patch }, 5000)
+  }
+
+  // Реванш: новая комната с теми же настройками, соперника позовём автоматически
+  async rematch(code: string, playerId: string): Promise<{ code: string }> {
+    const res = await this.emitAck<{ ok: true; code: string }>('duel:rematch', { code, playerId })
+    return { code: res.code }
   }
 
   async emote(code: string, playerId: string, emoji: string): Promise<void> {

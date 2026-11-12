@@ -77,6 +77,7 @@ interface Player {
   finishedAt?: number
   questionStartAt: number
   answers: PlayerAnswer[]
+  ready: boolean // нажал ли «Готов» в лобби
 }
 
 interface SummaryEntry {
@@ -99,6 +100,8 @@ interface Room {
   finishedAt?: number
   epoch: number // incremented on leave/disconnect, invalidates scheduled auto-start
   summary: SummaryEntry[]
+  startScheduled: boolean // оба нажали «Готов» — отсчёт запущен
+  rematchCode?: string // комната-реванш, созданная из этой дуэли
 }
 
 type Ack = (response: Record<string, unknown>) => void
@@ -188,22 +191,30 @@ function sanitizeQuestions(room: Room) {
   }))
 }
 
-function emitLobby(room: Room): void {
-  io.to(room.code).emit('duel:lobby', {
-    room: {
-      code: room.code,
-      status: room.status,
-      settings: {
-        courseName: room.settings.courseName,
-        courseEmoji: room.settings.courseEmoji,
-        unitTitles: room.settings.unitTitles,
-        totalQuestions: room.settings.totalQuestions,
-        timePerQuestion: room.settings.timePerQuestion,
-        wager: room.settings.wager,
-      },
-      players: room.players.map((p) => ({ slot: p.slot, name: p.name, avatar: p.avatar })),
+function lobbyPayload(room: Room) {
+  return {
+    code: room.code,
+    status: room.status,
+    settings: {
+      courseName: room.settings.courseName,
+      courseEmoji: room.settings.courseEmoji,
+      unitTitles: room.settings.unitTitles,
+      totalQuestions: room.settings.totalQuestions,
+      timePerQuestion: room.settings.timePerQuestion,
+      wager: room.settings.wager,
     },
-  })
+    players: room.players.map((p) => ({
+      slot: p.slot,
+      playerId: p.playerId,
+      name: p.name,
+      avatar: p.avatar,
+      ready: p.ready,
+    })),
+  }
+}
+
+function emitLobby(room: Room): void {
+  io.to(room.code).emit('duel:lobby', { room: lobbyPayload(room) })
 }
 
 function pushSummaryEntry(room: Room, index: number, player: Player, answer: string, correct: boolean): void {
@@ -422,14 +433,19 @@ async function fetchQuestions(settings: CreateSettingsPayload): Promise<any> {
 // Auto-start scheduling (guarded by room epoch)
 // ---------------------------------------------------------------------------
 
-function scheduleAutoStart(room: Room): void {
+// Старт дуэли: оба игрока нажали «Готов» → отсчёт 3 секунды → вопросы
+function scheduleStart(room: Room): void {
+  if (room.startScheduled) return // уже считаем
+  room.startScheduled = true
   const epoch = room.epoch
+  io.to(room.code).emit('duel:countdown', { seconds: 3 })
   setTimeout(() => {
     const current = rooms.get(room.code)
     if (!current || current.epoch !== epoch) return // room cancelled/reset meanwhile
     if (current.status !== 'WAITING' || current.players.length !== 2) return
 
     current.status = 'ACTIVE'
+    current.startScheduled = false
     const startedAt = Date.now()
     current.startedAt = startedAt
     for (const p of current.players) p.questionStartAt = startedAt
@@ -460,6 +476,12 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
   player.socketId = ''
   console.log(`[duel] socket lost code=${room.code} playerId=${playerId} (grace ${DISCONNECT_GRACE_MS}ms)`)
 
+  // Если игрок ждал в лобби и отвалился — снимаем ожидание старта
+  if (room.status === 'WAITING') {
+    room.epoch += 1
+    room.startScheduled = false
+  }
+
   setTimeout(() => {
     const cur = rooms.get(code)
     if (!cur) return
@@ -469,7 +491,10 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
 
     if (cur.status === 'WAITING') {
       cur.epoch += 1
+      cur.startScheduled = false
       cur.players = cur.players.filter((x) => x.playerId !== playerId)
+      // Новый соперник — готовность оставшихся сбрасываем
+      for (const p of cur.players) p.ready = false
       console.log(`[duel] player left lobby code=${cur.code} playerId=${playerId}`)
       if (cur.players.length === 0) {
         rooms.delete(cur.code)
@@ -611,6 +636,7 @@ io.on('connection', (socket) => {
         createdAt: now,
         epoch: 0,
         summary: [],
+        startScheduled: false,
         questions,
         settings: {
           ...createSettings,
@@ -635,6 +661,7 @@ io.on('connection', (socket) => {
             finished: false,
             questionStartAt: now,
             answers: [],
+            ready: false,
           },
         ],
       }
@@ -675,21 +702,7 @@ io.on('connection', (socket) => {
         // Если матч уже идёт — отправляем состояние этому сокету
         if (room.status === 'ACTIVE') {
           safeAck(ack, true, undefined, { rejoined: true })
-          socket.emit('duel:lobby', {
-            room: {
-              code: room.code,
-              status: room.status,
-              settings: {
-                courseName: room.settings.courseName,
-                courseEmoji: room.settings.courseEmoji,
-                unitTitles: room.settings.unitTitles,
-                totalQuestions: room.settings.totalQuestions,
-                timePerQuestion: room.settings.timePerQuestion,
-                wager: room.settings.wager,
-              },
-              players: room.players.map((p) => ({ slot: p.slot, name: p.name, avatar: p.avatar })),
-            },
-          })
+          socket.emit('duel:lobby', { room: lobbyPayload(room) })
         } else {
           safeAck(ack, true)
           emitLobby(room)
@@ -729,7 +742,8 @@ io.on('connection', (socket) => {
         playerId: String(player.id),
         name: player.name.trim(),
         avatar: player.avatar,
-        slot: 2,
+        // Слот берём свободный: важно для реванша, где создатель мог быть слотом 2
+        slot: room.players.some((p) => p.slot === 1) ? 2 : 1,
         socketId: socket.id,
         index: 0,
         score: 0,
@@ -737,22 +751,195 @@ io.on('connection', (socket) => {
         finished: false,
         questionStartAt: Date.now(),
         answers: [],
+        ready: false,
       }
       room.players.push(newPlayer)
       registerSession(socket.id, room.code, newPlayer.playerId)
       socket.join(room.code)
 
       console.log(
-        `[duel] player joined code=${room.code} playerId=${newPlayer.playerId} name="${newPlayer.name}"`,
+        `[duel] player joined code=${room.code} playerId=${newPlayer.playerId} name="${newPlayer.name}" slot=${newPlayer.slot}`,
       )
 
+      // Дуэль НЕ стартует автоматически: оба игрока нажимают «Готов» в лобби.
       emitLobby(room)
-      io.to(room.code).emit('duel:countdown', { seconds: 3 })
-      scheduleAutoStart(room)
 
       safeAck(ack, true)
     } catch (err) {
       console.error('[duel] duel:join failed:', err)
+      safeAck(ack, false, 'Внутренняя ошибка сервера')
+    }
+  })
+
+  // --- duel:ready ----------------------------------------------------------
+  // Игрок нажимает «Готов» в лобби. Когда оба готовы — запускаем отсчёт.
+  socket.on('duel:ready', (payload: any, ack: Ack) => {
+    try {
+      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+      const room = code !== '' ? rooms.get(code) : undefined
+      if (!room) return safeAck(ack, false, 'Дуэль не найдена')
+      if (room.status !== 'WAITING') return safeAck(ack, false, 'Дуэль уже началась')
+
+      const player = room.players.find((p) => p.playerId === payload?.playerId)
+      if (!player) return safeAck(ack, false, 'Игрок не найден в дуэли')
+
+      if (room.startScheduled) {
+        return safeAck(ack, false, 'Дуэль уже начинается')
+      }
+
+      player.ready = Boolean(payload?.ready)
+      console.log(`[duel] ready code=${room.code} playerId=${player.playerId} ready=${player.ready}`)
+
+      emitLobby(room)
+
+      const bothReady =
+        room.players.length === 2 && room.players.every((p) => p.ready)
+      if (bothReady) {
+        scheduleStart(room)
+      }
+      safeAck(ack, true)
+    } catch (err) {
+      console.error('[duel] duel:ready failed:', err)
+      safeAck(ack, false, 'Внутренняя ошибка сервера')
+    }
+  })
+
+  // --- duel:updatePlayer ---------------------------------------------------
+  // Игрок успел сменить ник/аватар в лобби — обновляем и показываем сопернику
+  socket.on('duel:updatePlayer', (payload: any, ack: Ack) => {
+    try {
+      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+      const room = code !== '' ? rooms.get(code) : undefined
+      if (!room) return safeAck(ack, false, 'Дуэль не найдена')
+      if (room.status !== 'WAITING') return safeAck(ack, false, 'Дуэль уже началась')
+
+      const player = room.players.find((p) => p.playerId === payload?.playerId)
+      if (!player) return safeAck(ack, false, 'Игрок не найден в дуэли')
+
+      const name = typeof payload?.name === 'string' ? payload.name.trim() : ''
+      if (name.length >= 1 && name.length <= 24) {
+        player.name = name
+      }
+      if (typeof payload?.avatar === 'string' && payload.avatar.length <= 8) {
+        player.avatar = payload.avatar
+      }
+      console.log(`[duel] player updated code=${room.code} playerId=${player.playerId} name="${player.name}"`)
+
+      emitLobby(room)
+      safeAck(ack, true)
+    } catch (err) {
+      console.error('[duel] duel:updatePlayer failed:', err)
+      safeAck(ack, false, 'Внутренняя ошибка сервера')
+    }
+  })
+
+  // --- duel:rematch --------------------------------------------------------
+  // Реванш: создаём новую комнату с теми же настройками и вопросами,
+  // второй игрок получает событие duel:rematchWaiting и попадает в лобби автоматически.
+  socket.on('duel:rematch', async (payload: any, ack: Ack) => {
+    try {
+      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+      const room = code !== '' ? rooms.get(code) : undefined
+      if (!room) return safeAck(ack, false, 'Дуэль не найдена')
+      if (room.status !== 'FINISHED') return safeAck(ack, false, 'Дуэль ещё не завершена')
+
+      const player = room.players.find((p) => p.playerId === payload?.playerId)
+      if (!player) return safeAck(ack, false, 'Игрок не найден в дуэли')
+
+      // Реванш уже создавали — возвращаем ту же новую комнату
+      if (room.rematchCode) {
+        const existing = rooms.get(room.rematchCode)
+        if (existing && existing.status === 'WAITING') {
+          if (!existing.players.some((p) => p.playerId === player.playerId)) {
+            // Например, первый запрос не дошёл — добавляем как нового игрока
+            if (existing.players.length < 2) {
+              if (existing.settings.wager > 0) {
+                const check = await checkWager(player.playerId, existing.settings.wager)
+                if (!check.ok) return safeAck(ack, false, `Недостаточно XP для ставки: нужно ${existing.settings.wager} XP`)
+              }
+              existing.players.push({
+                playerId: player.playerId,
+                name: player.name,
+                avatar: player.avatar,
+                slot: existing.players.some((p) => p.slot === 1) ? 2 : 1,
+                socketId: socket.id,
+                index: 0,
+                score: 0,
+                correctCount: 0,
+                finished: false,
+                questionStartAt: Date.now(),
+                answers: [],
+                ready: false,
+              })
+              registerSession(socket.id, existing.code, player.playerId)
+              socket.join(existing.code)
+              emitLobby(existing)
+            }
+          } else {
+            const me = existing.players.find((p) => p.playerId === player.playerId)
+            if (me) me.socketId = socket.id
+            registerSession(socket.id, existing.code, player.playerId)
+            socket.join(existing.code)
+            emitLobby(existing)
+          }
+          return safeAck(ack, true, undefined, { code: existing.code })
+        }
+        room.rematchCode = undefined
+      }
+
+      // Ставка: у просителя реванша должно хватить XP (второй проверится при входе)
+      if (room.settings.wager > 0) {
+        const check = await checkWager(player.playerId, room.settings.wager)
+        if (!check.ok) {
+          return safeAck(ack, false, `Недостаточно XP для ставки: нужно ${room.settings.wager} XP`)
+        }
+      }
+
+      const newCode = generateRoomCode()
+      const now = Date.now()
+      const newRoom: Room = {
+        code: newCode,
+        status: 'WAITING',
+        createdAt: now,
+        epoch: 0,
+        summary: [],
+        startScheduled: false,
+        questions: room.questions, // те же вопросы — реванш на равных условиях
+        settings: { ...room.settings },
+        players: [
+          {
+            playerId: player.playerId,
+            name: player.name,
+            avatar: player.avatar,
+            slot: player.slot,
+            socketId: socket.id,
+            index: 0,
+            score: 0,
+            correctCount: 0,
+            finished: false,
+            questionStartAt: now,
+            answers: [],
+            ready: false,
+          },
+        ],
+      }
+      rooms.set(newCode, newRoom)
+      room.rematchCode = newCode
+      registerSession(socket.id, newCode, player.playerId)
+      socket.join(newCode)
+
+      console.log(`[duel] rematch created code=${newCode} from=${room.code} by=${player.playerId}`)
+
+      // Зовём соперника: его клиент сам присоединится к новой комнате
+      const other = room.players.find((p) => p.playerId !== player.playerId)
+      if (other && other.socketId) {
+        io.to(other.socketId).emit('duel:rematchWaiting', { code: newCode, from: player.name })
+      }
+
+      emitLobby(newRoom)
+      safeAck(ack, true, undefined, { code: newCode })
+    } catch (err) {
+      console.error('[duel] duel:rematch failed:', err)
       safeAck(ack, false, 'Внутренняя ошибка сервера')
     }
   })

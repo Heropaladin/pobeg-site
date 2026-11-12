@@ -17,12 +17,12 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
-import { AVATARS, applyServerStats, levelFromXp, usePlayer } from '@/lib/player'
+import { AVATARS, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
-import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Trophy } from 'lucide-react'
+import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -88,6 +88,7 @@ export function ProfileView() {
   const myLeague = leagueInfo(profile.league)
   const shopItems = SHOP_ITEMS.filter((i) => i.type === shopTab)
   const ownedSet = new Set(profile.ownedItems)
+  const rivals = rivalsSummary(history)
 
   const premiumAvatars = shopItems.filter((i) => i.type === 'avatar')
   const allAvatars = [...AVATARS, ...premiumAvatars.filter((i) => ownedSet.has(i.id)).map((i) => i.data)]
@@ -230,6 +231,15 @@ export function ProfileView() {
                     >
                       {equipped ? 'Снять' : 'Надеть'}
                     </Button>
+                  ) : item.type === 'avatar' ? (
+                    <Button
+                      size="sm"
+                      variant={equipped ? 'secondary' : 'outline'}
+                      onClick={() => updateProfile({ avatar: item.data })}
+                      className="shrink-0 rounded-full font-black"
+                    >
+                      {equipped ? '✓ надет' : 'Надеть'}
+                    </Button>
                   ) : (
                     <span className="shrink-0 text-xs font-black text-teal-500">✓ есть</span>
                   )
@@ -252,6 +262,40 @@ export function ProfileView() {
           дуэли. Эмодзи-набор добавляет реакции во время матча.
         </p>
       </section>
+
+      {/* Соперники: личные победы/поражения с каждым */}
+      {rivals.length > 0 && (
+        <section className="mt-6" aria-label="Соперники">
+          <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <Swords className="h-5 w-5 text-orange-500" /> Соперники
+          </h2>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {rivals.slice(0, 12).map((r) => (
+              <div key={r.key} className="flex items-center gap-3 rounded-2xl border border-orange-100 bg-white p-3">
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-orange-50 text-2xl" aria-hidden>
+                  {r.opponentAvatar}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-black text-gray-900">{r.opponentName}</div>
+                  <div className="text-[11px] font-bold text-gray-400">
+                    {r.wins + r.losses + r.ties}{' '}
+                    {pluralRu(r.wins + r.losses + r.ties, ['дуэль', 'дуэли', 'дуэлей'])}
+                  </div>
+                </div>
+                <div className="shrink-0 text-right text-sm font-black">
+                  <span className="text-teal-500">{r.wins}</span>
+                  <span className="mx-0.5 text-gray-300">:</span>
+                  <span className="text-orange-500">{r.losses}</span>
+                  {r.ties > 0 && <span className="ml-1 text-[11px] font-bold text-gray-400">= {r.ties}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] font-semibold text-gray-400">
+            Победы : поражения с каждым игроком (= ничьи). Счёт виден и сразу после дуэли в экране итогов.
+          </p>
+        </section>
+      )}
 
       {/* История матчей */}
       <section className="mt-6" aria-label="История матчей">
