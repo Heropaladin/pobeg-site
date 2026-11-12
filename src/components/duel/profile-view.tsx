@@ -103,10 +103,10 @@ export function ProfileView() {
       {/* Аватар, лига, уровень */}
       <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div
-          className={`mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
+          className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
           aria-hidden
         >
-          <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
+          <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
         </div>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
           <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
@@ -136,11 +136,11 @@ export function ProfileView() {
               onClick={() => updateProfile({ avatar: a })}
               aria-label="Выбрать аватар"
               aria-pressed={profile.avatar === a}
-              className={`grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
+              className={`relative grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
                 profile.avatar === a ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
               }`}
             >
-              <AvatarView avatar={a} className={isImageAvatar(a) ? 'h-full w-full' : undefined} />
+              <AvatarView avatar={a} fill={isImageAvatar(a)} />
             </button>
           ))}
         </div>
@@ -208,12 +208,12 @@ export function ProfileView() {
                 }`}
               >
                 <span
-                  className={`grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl text-3xl ${
+                  className={`relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl text-3xl ${
                     item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'
                   }`}
                   aria-hidden
                 >
-                  <AvatarView avatar={item.preview} className={isImageAvatar(item.preview) ? 'h-full w-full' : undefined} />
+                  <AvatarView avatar={item.preview} fill={isImageAvatar(item.preview)} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{item.name}</div>
@@ -274,8 +274,8 @@ export function ProfileView() {
           <div className="grid gap-2 sm:grid-cols-2">
             {rivals.slice(0, 12).map((r) => (
               <div key={r.key} className="flex items-center gap-3 rounded-2xl border border-orange-100 bg-white p-3">
-                <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-orange-50 text-2xl" aria-hidden>
-                  <AvatarView avatar={r.opponentAvatar} className={isImageAvatar(r.opponentAvatar) ? 'h-full w-full' : undefined} />
+                <span className="relative grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-orange-50 text-2xl" aria-hidden>
+                  <AvatarView avatar={r.opponentAvatar} fill={isImageAvatar(r.opponentAvatar)} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{r.opponentName}</div>

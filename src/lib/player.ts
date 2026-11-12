@@ -31,6 +31,17 @@ export interface Settings {
   soloTimer: number // 0 — без таймера
   duelQuestions: number
   duelTime: number
+  duelSetup: DuelSetup // последние настройки создания дуэли — не вводить заново
+}
+
+// Сохранённые настройки создания дуэли (курс, юниты, кол-во вопросов, время, раскладка, ставка)
+export interface DuelSetup {
+  courseId: string
+  unitIds: string[]
+  total: number
+  time: number
+  dist: Partial<Record<string, number>>
+  wager: number
 }
 
 // Запись об ошибке для режима «Работа над ошибками»
@@ -178,6 +189,7 @@ const DEFAULT_SETTINGS: Settings = {
   soloTimer: 25,
   duelQuestions: 20,
   duelTime: 20,
+  duelSetup: { courseId: '', unitIds: [], total: 20, time: 20, dist: {}, wager: 0 },
 }
 
 export const AVATARS = ['🦙', '🦜', '🐱', '🐶', '🐼', '🦊', '🐸', '🦁', '🐯', '🐨', '🐷', '🐵', '🦉', '🐙', '🦄', '🐢']
@@ -240,6 +252,12 @@ export const usePlayer = create<PlayerState>()(
         const merged = { ...current, ...(p ?? {}) } as PlayerState
         merged.profile = { ...DEFAULT_PROFILE, ...current.profile, ...(p?.profile ?? {}) }
         merged.settings = { ...DEFAULT_SETTINGS, ...current.settings, ...(p?.settings ?? {}) }
+        // вложенный duelSetup: объединяем с дефолтом, чтобы старые записи получили новые поля
+        merged.settings.duelSetup = {
+          ...DEFAULT_SETTINGS.duelSetup,
+          ...(current.settings?.duelSetup ?? {}),
+          ...(p?.settings?.duelSetup ?? {}),
+        }
         merged.history = p?.history ?? []
         merged.mistakes = p?.mistakes ?? []
         return merged

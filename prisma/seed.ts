@@ -7,6 +7,7 @@
 process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
 
 import { PrismaClient } from '@prisma/client';
+import { extraEnglishUnits } from './english-units';
 
 const prisma = new PrismaClient();
 
@@ -651,6 +652,8 @@ const english: CourseSeed = {
         },
       ],
     },
+    // Юниты 2-4 живут в prisma/english-units.ts — общий источник для seed и аддитивной вставки
+    ...extraEnglishUnits,
   ],
 };
 

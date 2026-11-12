@@ -55,6 +55,7 @@ export const IMAGE_AVATARS: { id: string; path: string; name: string }[] = [
   { id: 'img-devil', path: '/avatars/devil.png', name: 'Демонёнок' },
   { id: 'img-footman', path: '/avatars/footman.png', name: 'Большая нога' },
   { id: 'img-rocker', path: '/avatars/rocker.png', name: 'На качалке' },
+  { id: 'img-fluffy', path: '/avatars/fluffy.png', name: 'Пушистик' },
 ]
 
 export const IMAGE_AVATAR_PRICE = 500
@@ -76,6 +77,7 @@ export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
   { emoji: '🐍', price: 150 },
   { emoji: '👻', price: 200 },
   { emoji: '🎃', price: 200 },
+  { emoji: '🤡', price: 100 },
   { emoji: '🤖', price: 250 },
   { emoji: '👽', price: 250 },
   { emoji: '🐲', price: 250 },

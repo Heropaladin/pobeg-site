@@ -11,8 +11,17 @@ interface PlayerAvatarProps {
 }
 
 // Содержимое аватара: эмодзи-строка или картинка-аватар (путь в /public).
-// className применяется только к картинке (размер/вписывание).
-export function AvatarView({ avatar, className }: { avatar: string; className?: string }) {
+// fill — растянуть картинку на весь относительный контейнер (absolute inset-0);
+// иначе className задаёт размер явно (например, inline h-6 w-6 в тексте).
+export function AvatarView({
+  avatar,
+  className,
+  fill = false,
+}: {
+  avatar: string
+  className?: string
+  fill?: boolean
+}) {
   if (isImageAvatar(avatar)) {
     return (
       <NextImage
@@ -20,7 +29,11 @@ export function AvatarView({ avatar, className }: { avatar: string; className?: 
         alt=""
         width={96}
         height={96}
-        className={`object-contain ${className ?? ''}`}
+        className={
+          fill
+            ? `absolute inset-0 h-full w-full object-contain ${className ?? ''}`
+            : `object-contain ${className ?? ''}`
+        }
         aria-hidden
       />
     )
@@ -33,10 +46,10 @@ export function PlayerAvatar({ avatar, frame, size = 'h-12 w-12 text-3xl', title
   return (
     <span
       title={title}
-      className={`grid shrink-0 place-items-center overflow-hidden rounded-full bg-white/70 ${size} ${frameClassFor(frame)}`}
+      className={`relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-white/70 ${size} ${frameClassFor(frame)}`}
       aria-hidden
     >
-      <AvatarView avatar={avatar} className={isImageAvatar(avatar) ? 'h-full w-full' : undefined} />
+      <AvatarView avatar={avatar} fill={isImageAvatar(avatar)} />
     </span>
   )
 }

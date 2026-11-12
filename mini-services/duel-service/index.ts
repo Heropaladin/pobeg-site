@@ -433,13 +433,28 @@ async function fetchQuestions(settings: CreateSettingsPayload): Promise<any> {
 // Auto-start scheduling (guarded by room epoch)
 // ---------------------------------------------------------------------------
 
-// Старт дуэли: оба игрока нажали «Готов» → отсчёт 3 секунды → вопросы
+// Старт дуэли: оба игрока нажали «Готов» → отсчёт 3-2-1 → вопросы
 function scheduleStart(room: Room): void {
   if (room.startScheduled) return // уже считаем
   room.startScheduled = true
   const epoch = room.epoch
-  io.to(room.code).emit('duel:countdown', { seconds: 3 })
-  setTimeout(() => {
+
+  // Тикающий отсчёт: 3 → 2 → 1 → старт (каждую секунду новое событие)
+  const ticks = [3, 2, 1]
+  const timers: ReturnType<typeof setTimeout>[] = []
+  ticks.forEach((sec, i) => {
+    timers.push(
+      setTimeout(() => {
+        const current = rooms.get(room.code)
+        if (!current || current.epoch !== epoch) return // room cancelled/reset meanwhile
+        if (current.status !== 'WAITING' || current.players.length !== 2) return
+        io.to(current.code).emit('duel:countdown', { seconds: sec })
+      }, i * 1_000),
+    )
+  })
+
+  timers.push(
+    setTimeout(() => {
     const current = rooms.get(room.code)
     if (!current || current.epoch !== epoch) return // room cancelled/reset meanwhile
     if (current.status !== 'WAITING' || current.players.length !== 2) return
@@ -456,7 +471,7 @@ function scheduleStart(room: Room): void {
       startedAt,
     })
     console.log(`[duel] started code=${current.code} questions=${current.settings.totalQuestions}`)
-  }, COUNTDOWN_MS)
+  }, COUNTDOWN_MS))
 }
 
 // ---------------------------------------------------------------------------

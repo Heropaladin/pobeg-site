@@ -32,6 +32,7 @@ interface IncomingEmote {
 export function DuelView({ onBusyChange }: DuelViewProps) {
   const profile = usePlayer((s) => s.profile)
   const settings = usePlayer((s) => s.settings)
+  const updateSettings = usePlayer((s) => s.updateSettings)
   const registerDuel = usePlayer((s) => s.registerDuel)
   const addHistory = usePlayer((s) => s.addHistory)
   const addMistakes = usePlayer((s) => s.addMistakes)
@@ -53,15 +54,16 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [joinError, setJoinError] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [nick, setNick] = useState(profile.name)
-  const [wager, setWager] = useState(0)
   const [incomingEmote, setIncomingEmote] = useState<IncomingEmote | null>(null)
 
-  // Настройки новой дуэли
-  const [courseId, setCourseId] = useState('')
-  const [unitIds, setUnitIds] = useState<string[]>([])
-  const [total, setTotal] = useState(settings.duelQuestions)
-  const [time, setTime] = useState(settings.duelTime)
-  const [dist, setDist] = useState<Partial<Record<QuestionTopic, number>>>({})
+  // Настройки новой дуэли — восстанавливаем последний выбор (не вводить заново)
+  const savedSetup = settings.duelSetup
+  const [courseId, setCourseId] = useState(savedSetup.courseId)
+  const [unitIds, setUnitIds] = useState<string[]>(savedSetup.unitIds)
+  const [total, setTotal] = useState(savedSetup.total || settings.duelQuestions)
+  const [time, setTime] = useState(savedSetup.time || settings.duelTime)
+  const [dist, setDist] = useState<Partial<Record<QuestionTopic, number>>>(savedSetup.dist ?? {})
+  const [wager, setWager] = useState(savedSetup.wager ?? 0)
   const pendingJoinRef = useRef<string>('')
 
   const [lobby, setLobby] = useState<LobbyState | null>(null)
@@ -107,6 +109,25 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       alive = false
     }
   }, [])
+
+  // Курсы загрузились: проверяем сохранённые настройки на актуальность
+  // (курс могли удалить, в юнитах могли закончиться вопросы)
+  useEffect(() => {
+    if (!courses) return
+    const saved = usePlayer.getState().settings.duelSetup
+    if (!saved.courseId) return // ничего не сохранено — выберет сам
+    const course = courses.find((c) => c.id === saved.courseId)
+    if (!course) {
+      if (courses.length > 0) {
+        setCourseId(courses[0].id)
+        setUnitIds([])
+      }
+      return
+    }
+    const valid = new Set(course.units.filter((u) => u.questionsCount > 0).map((u) => u.id))
+    const kept = saved.unitIds.filter((id) => valid.has(id))
+    if (kept.length !== saved.unitIds.length) setUnitIds(kept)
+  }, [courses])
 
   // Инициализация socket-клиента и подписки
   useEffect(() => {
@@ -352,6 +373,17 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
         player,
       )
       mySlotRef.current = 1
+      // Запоминаем настройки — в следующий раз форма заполнится сама
+      updateSettings({
+        duelSetup: {
+          courseId,
+          unitIds: [...unitIds],
+          total,
+          time,
+          dist: { ...dist },
+          wager,
+        },
+      })
       setLobby({
         code,
         status: 'WAITING',
@@ -680,17 +712,20 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
             <Button
               onClick={() => handleReady(false)}
               variant="outline"
-              className="mt-4 h-14 w-full rounded-2xl border-2 border-teal-200 font-black text-teal-600"
+              className="mt-4 min-h-14 w-full rounded-2xl border-2 border-teal-200 px-4 py-2 font-black text-teal-600"
             >
-              <Check className="mr-2 h-5 w-5" /> Вы готовы — ждём соперника…
+              <Check className="mr-2 h-5 w-5 shrink-0" />
+              <span className="min-w-0 whitespace-normal leading-tight">Вы готовы — ждём соперника…</span>
             </Button>
           ) : (
             <Button
               onClick={() => handleReady(true)}
-              className="mt-4 h-14 w-full rounded-2xl bg-teal-500 text-lg font-black shadow-lg shadow-teal-100 hover:bg-teal-600"
+              className="mt-4 min-h-14 w-full rounded-2xl bg-teal-500 px-4 py-2 text-lg font-black shadow-lg shadow-teal-100 hover:bg-teal-600"
             >
-              <Check className="mr-2 h-5 w-5" />
-              {oppReady ? 'Соперник готов — жмём и начинаем!' : 'Я готов!'}
+              <Check className="mr-2 h-5 w-5 shrink-0" />
+              <span className="min-w-0 whitespace-normal leading-tight">
+                {oppReady ? 'Соперник готов — начинаем!' : 'Я готов!'}
+              </span>
             </Button>
           )}
 
@@ -731,8 +766,8 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       {/* Быстрое редактирование ника — соперник увидит его в лобби и результатах */}
       <div className="mb-3 rounded-3xl border border-teal-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div className="flex items-center gap-3">
-          <span className="grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-100 text-3xl" aria-hidden>
-            <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
+          <span className="relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-100 text-3xl" aria-hidden>
+            <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
           </span>
           <div className="min-w-0 flex-1">
             <Label htmlFor="duel-nick" className="font-bold text-gray-700">
@@ -1100,10 +1135,13 @@ function ResultsScreen({
           <Button
             onClick={onRematch}
             disabled={rematchBusy}
-            className="h-12 w-full max-w-xs rounded-full bg-orange-500 font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+            className="h-12 w-full max-w-xs rounded-full bg-orange-500 px-4 font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
           >
-            {rematchBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-            Реванш с {opp?.name ?? 'соперником'}
+            {rematchBusy ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <RefreshCw className="h-4 w-4 shrink-0" />}
+            <span className="shrink-0">Реванш с</span>
+            <span className="min-w-0 truncate" title={opp?.name}>
+              {opp?.name ?? 'соперником'}
+            </span>
           </Button>
           <Button
             onClick={onExit}

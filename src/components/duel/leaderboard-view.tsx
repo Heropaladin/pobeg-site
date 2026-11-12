@@ -84,8 +84,8 @@ export function LeaderboardView() {
       {/* Моя лига и прогресс недели */}
       <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div className="flex items-center gap-3">
-          <span className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-50 text-3xl" aria-hidden>
-            <AvatarView avatar={profile.avatar} className={isImageAvatar(profile.avatar) ? 'h-full w-full' : undefined} />
+          <span className="relative grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-50 text-3xl" aria-hidden>
+            <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
           </span>
           <div className="min-w-0 flex-1">
             <div className="truncate font-black text-gray-900">
@@ -160,10 +160,10 @@ export function LeaderboardView() {
                     {medal ?? r.rank}
                   </span>
                   <span
-                    className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl"
+                    className="relative grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl"
                     aria-hidden
                   >
-                    <AvatarView avatar={r.avatar} className={isImageAvatar(r.avatar) ? 'h-full w-full' : undefined} />
+                    <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
