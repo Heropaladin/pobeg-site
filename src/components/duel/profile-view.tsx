@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -16,19 +16,81 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { AVATARS, levelFromXp, usePlayer } from '@/lib/player'
+import { api } from '@/lib/api'
+import { AVATARS, applyServerStats, levelFromXp, usePlayer } from '@/lib/player'
+import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, type ShopItemType } from '@/lib/shop'
+import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
+import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
-import { Save, Trophy } from 'lucide-react'
+import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Trophy } from 'lucide-react'
+
+const SHOP_TABS: { id: ShopItemType; label: string }[] = [
+  { id: 'avatar', label: 'Аватары' },
+  { id: 'frame', label: 'Рамки' },
+  { id: 'fx', label: 'Анимации' },
+  { id: 'pack', label: 'Эмодзи' },
+]
 
 export function ProfileView() {
+  const mounted = useMounted()
   const profile = usePlayer((s) => s.profile)
+  const history = usePlayer((s) => s.history)
   const updateProfile = usePlayer((s) => s.updateProfile)
   const resetProgress = usePlayer((s) => s.resetProgress)
+  const clearHistory = usePlayer((s) => s.clearHistory)
   const [name, setName] = useState(profile.name)
+  const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
+  const [buying, setBuying] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<string | null>(null)
   const { toast } = useToast()
 
-  const { level, progress, inLevel, need } = levelFromXp(profile.xp)
+  useEffect(() => {
+    if (!mounted) return
+    api
+      .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
+      .then((res) => applyServerStats(res.stats))
+      .catch(() => undefined)
+     
+  }, [mounted])
+
+  const buy = useCallback(
+    async (itemId: string, cost: number) => {
+      setBuying(itemId)
+      try {
+        const res = await api.spendXp({
+          playerId: usePlayer.getState().profile.id,
+          name: usePlayer.getState().profile.name,
+          avatar: usePlayer.getState().profile.avatar,
+          itemId,
+          cost,
+        })
+        applyServerStats(res.stats)
+        // Авто-экипировка купленного
+        const item = SHOP_ITEMS.find((i) => i.id === itemId)
+        if (item?.type === 'frame') updateProfile({ frame: itemId })
+        if (item?.type === 'fx') updateProfile({ victoryFx: itemId })
+        if (item?.type === 'avatar') updateProfile({ avatar: item.data })
+        toast({ title: 'Покупка совершена!', description: `${item?.name} — теперь доступно` })
+      } catch (e) {
+        toast({
+          title: e instanceof Error ? e.message : 'Не удалось купить',
+          variant: 'destructive',
+        })
+      } finally {
+        setBuying(null)
+      }
+    },
+    [updateProfile, toast],
+  )
+
+  const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
   const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
+  const myLeague = leagueInfo(profile.league)
+  const shopItems = SHOP_ITEMS.filter((i) => i.type === shopTab)
+  const ownedSet = new Set(profile.ownedItems)
+
+  const premiumAvatars = shopItems.filter((i) => i.type === 'avatar')
+  const allAvatars = [...AVATARS, ...premiumAvatars.filter((i) => ownedSet.has(i.id)).map((i) => i.data)]
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
@@ -36,26 +98,37 @@ export function ProfileView() {
         <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
       </div>
 
-      {/* Аватар и уровень */}
+      {/* Аватар, лига, уровень */}
       <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div
-          className="mx-auto grid h-24 w-24 place-items-center rounded-full bg-orange-100 text-6xl ring-4 ring-orange-200"
+          className={`mx-auto grid h-24 w-24 place-items-center rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
           aria-hidden
         >
           {profile.avatar}
         </div>
-        <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-xs font-black text-teal-600">
-          <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.xp} XP
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
+          <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
+            <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.totalXp} XP
+          </span>
+          <span className={`rounded-full px-3 py-1 ${myLeague.badge}`}>
+            {myLeague.icon} {myLeague.name}
+          </span>
+          {profile.streak > 0 && (
+            <span className="rounded-full bg-orange-100 px-3 py-1 text-orange-600">🔥 серия: {profile.streak}</span>
+          )}
+          <span className="rounded-full bg-orange-50 px-3 py-1 text-orange-600">
+            💰 кошелёк: {profile.xp} XP
+          </span>
         </div>
         <div className="mx-auto mt-2 max-w-xs">
           <Progress value={progress * 100} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" />
           <div className="mt-1 text-[11px] font-bold text-gray-400">
-            до уровня {level + 1}: {need - inLevel} XP
+            до уровня {level + 1}: {need - inLevel} XP · до следующей лиги: {Math.max(0, 150 - profile.weeklyPoints)} очк./нед.
           </div>
         </div>
 
         <div className="mt-4 grid grid-cols-8 gap-1">
-          {AVATARS.map((a) => (
+          {allAvatars.map((a) => (
             <button
               key={a}
               onClick={() => updateProfile({ avatar: a })}
@@ -90,13 +163,200 @@ export function ProfileView() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <StatCard label="Дуэлей" value={profile.duelsPlayed} emoji="⚔️" />
         <StatCard label="Побед" value={profile.duelsWon} emoji="🏆" />
-        <StatCard label="Тренировок" value={profile.soloSessions} emoji="⚡" />
+        <StatCard label="Спринт-рекорд" value={profile.bestSpeedrun} emoji="⏱" />
         <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
       </div>
 
-      <div className="mt-4 rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">
-        XP начисляется за верные ответы в соло (+10) и за дуэли (+100 за победу, +30 за участие). Профиль хранится в этом
-        браузере.
+      {/* Магазин */}
+      <section className="mt-5" aria-label="Магазин">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <ShoppingBag className="h-5 w-5 text-orange-500" /> Магазин
+          </h2>
+          <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
+            💰 {profile.xp} XP
+          </span>
+        </div>
+        <div className="mb-3 flex gap-1.5">
+          {SHOP_TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setShopTab(t.id)}
+              className={`h-9 flex-1 rounded-xl text-xs font-black transition ${
+                shopTab === t.id ? 'bg-orange-500 text-white' : 'bg-white text-gray-500 hover:bg-orange-50'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {shopItems.map((item) => {
+            const owned = ownedSet.has(item.id)
+            const equipped =
+              (item.type === 'frame' && profile.frame === item.id) ||
+              (item.type === 'fx' && profile.victoryFx === item.id) ||
+              (item.type === 'avatar' && profile.avatar === item.data)
+            return (
+              <div
+                key={item.id}
+                className={`flex items-center gap-3 rounded-2xl border-2 p-3 ${
+                  owned ? 'border-teal-200 bg-teal-50/50' : 'border-orange-100 bg-white'
+                }`}
+              >
+                <span
+                  className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl text-3xl ${
+                    item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'
+                  }`}
+                  aria-hidden
+                >
+                  {item.preview}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-black text-gray-900">{item.name}</div>
+                  <div className="truncate text-[11px] text-gray-500">{item.desc}</div>
+                </div>
+                {owned ? (
+                  item.type === 'frame' || item.type === 'fx' ? (
+                    <Button
+                      size="sm"
+                      variant={equipped ? 'secondary' : 'outline'}
+                      onClick={() =>
+                        item.type === 'frame'
+                          ? updateProfile({ frame: equipped ? '' : item.id })
+                          : updateProfile({ victoryFx: equipped ? '' : item.id })
+                      }
+                      className="shrink-0 rounded-full font-black"
+                    >
+                      {equipped ? 'Снять' : 'Надеть'}
+                    </Button>
+                  ) : (
+                    <span className="shrink-0 text-xs font-black text-teal-500">✓ есть</span>
+                  )
+                ) : (
+                  <Button
+                    size="sm"
+                    disabled={buying === item.id || profile.xp < item.price}
+                    onClick={() => void buy(item.id, item.price)}
+                    className="shrink-0 rounded-full bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
+                  >
+                    {item.price} XP
+                  </Button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <p className="mt-2 text-[11px] font-semibold text-gray-400">
+          XP копится за верные ответы (+10 соло, +5 спринт) и дуэли (+100 победа). Рамки и анимации видит соперник в
+          дуэли. Эмодзи-набор добавляет реакции во время матча.
+        </p>
+      </section>
+
+      {/* История матчей */}
+      <section className="mt-6" aria-label="История матчей">
+        <div className="mb-2 flex items-center justify-between">
+          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <History className="h-5 w-5 text-teal-500" /> История дуэлей
+          </h2>
+          {history.length > 0 && (
+            <Button variant="ghost" size="sm" onClick={clearHistory} className="rounded-full text-xs font-bold text-gray-400">
+              Очистить
+            </Button>
+          )}
+        </div>
+        {history.length === 0 ? (
+          <div className="rounded-3xl border border-dashed border-orange-200 bg-white/60 p-6 text-center text-sm font-semibold text-gray-400">
+            Пока нет сыгранных дуэлей. Создайте вызов во вкладке «Дуэли»!
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {history.map((h) => {
+              const isOpen = expanded === h.id
+              return (
+                <div key={h.id} className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setExpanded(isOpen ? null : h.id)}
+                    aria-expanded={isOpen}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-orange-50/50"
+                  >
+                    <span className="text-2xl" aria-hidden>
+                      {h.tie ? '🤝' : h.won ? '🏆' : '😓'}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-black text-gray-900">
+                        {h.won ? 'Победа' : h.tie ? 'Ничья' : 'Поражение'} против {h.opponentAvatar} {h.opponentName}
+                        {h.forfeit && <span className="ml-1 text-[11px] font-bold text-gray-400">(соперник вышел)</span>}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 text-[11px] font-bold text-gray-400">
+                        <span className="inline-flex items-center gap-0.5">
+                          <Clock className="h-3 w-3" /> {Math.floor(h.durationSec / 60)}:{String(h.durationSec % 60).padStart(2, '0')}
+                        </span>
+                        <span>{h.totalQuestions} вопр.</span>
+                        {h.wager > 0 && <span className="text-orange-500">ставка {h.wager} XP</span>}
+                        <span>{new Date(h.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-lg font-black">
+                        <span className={h.won ? 'text-teal-500' : 'text-orange-500'}>{h.myScore}</span>
+                        <span className="mx-1 text-xs text-gray-300">:</span>
+                        <span className="text-teal-500">{h.oppScore}</span>
+                      </div>
+                    </div>
+                    {isOpen ? (
+                      <ChevronUp className="h-4 w-4 shrink-0 text-gray-400" />
+                    ) : (
+                      <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+                    )}
+                  </button>
+                  {isOpen && (
+                    <div className="border-t border-orange-50 bg-gray-50/60 px-4 py-3">
+                      <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                        {h.summary.map((row) => (
+                          <div key={row.index} className="rounded-xl bg-white px-3 py-2 text-xs">
+                            <div className="flex items-center gap-2">
+                              <span aria-hidden>{TOPIC_ICONS[row.topic as QuestionTopic] ?? '❓'}</span>
+                              <span className="min-w-0 flex-1 truncate font-semibold text-gray-700">{row.prompt}</span>
+                              <span className="shrink-0 text-[10px] font-bold text-gray-400">
+                                {TOPIC_LABELS[row.topic as QuestionTopic] ?? row.topic}
+                              </span>
+                            </div>
+                            <div className="mt-1 grid grid-cols-2 gap-1.5">
+                              <div
+                                className={`truncate rounded-lg px-2 py-1 font-bold ${row.my.correct ? 'bg-teal-50 text-teal-700' : 'bg-red-50 text-red-500'}`}
+                                title={row.my.answer || 'нет ответа'}
+                              >
+                                {row.my.correct ? '✓' : '✗'} {row.my.answer || '—'}
+                              </div>
+                              <div
+                                className={`truncate rounded-lg px-2 py-1 text-right font-bold ${row.opp.correct ? 'bg-teal-50 text-teal-700' : 'bg-red-50 text-red-500'}`}
+                                title={row.opp.answer || 'нет ответа'}
+                              >
+                                {row.opp.correct ? '✓' : '✗'} {row.opp.answer || '—'}
+                              </div>
+                            </div>
+                            {!row.my.correct && (
+                              <div className="mt-1 text-[11px] text-gray-500">
+                                правильный ответ: <b className="text-teal-600">{row.correctAnswer}</b>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <div className="mt-5 rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">
+        XP-кошелёк и рейтинг хранятся на сервере — ставьте XP на дуэли и покупайте предметы. История дуэлей и список
+        ошибок хранятся локально в этом браузере.
       </div>
 
       <div className="mt-4 text-center">
@@ -110,7 +370,7 @@ export function ProfileView() {
             <AlertDialogHeader>
               <AlertDialogTitle>Сбросить прогресс?</AlertDialogTitle>
               <AlertDialogDescription>
-                XP, статистика дуэлей и тренировок обнулятся. Имя и аватар останутся.
+                Локальная статистика, история дуэлей и список ошибок обнулятся. Имя, аватар и покупки останутся.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

@@ -6,6 +6,7 @@ import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
 import { DuelView } from './duel-view'
 import { ProfileView } from './profile-view'
+import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
@@ -13,10 +14,16 @@ import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2, Swords } from 'lucide-react'
 
-// Корневой SPA-компонент: вкладки Дуэли / Соло / Обучение / Профиль / Настройки
+// Корневой SPA-компонент: вкладки Дуэли / Соло / Обучение / Топ / Профиль / Настройки
 export default function App() {
   const mounted = useMounted()
-  const [tab, setTab] = useState<Tab>('study')
+  // Приглашение по ссылке (?duel=КОД): сразу открываем вкладку дуэлей
+  const [tab, setTab] = useState<Tab>(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('duel')) {
+      return 'duels'
+    }
+    return 'study'
+  })
   const [courseId, setCourseId] = useState<string | null>(null)
   const [unitId, setUnitId] = useState<string | null>(null)
   const [soloPreset, setSoloPreset] = useState<SoloPreset | null>(null)
@@ -76,6 +83,7 @@ export default function App() {
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onBusyChange} />}
             {tab === 'profile' && <ProfileView />}
+            {tab === 'top' && <LeaderboardView />}
             {tab === 'settings' && <SettingsView />}
           </>
         )}

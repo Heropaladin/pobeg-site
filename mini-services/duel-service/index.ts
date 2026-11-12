@@ -9,11 +9,15 @@ const PORT = 3003
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const QUESTIONS_API_URL = 'http://localhost:3000/api/questions/generate'
+const PLAYER_API_BASE = 'http://localhost:3000/api'
 const FETCH_TIMEOUT_MS = 15_000
 const COUNTDOWN_MS = 3_000
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000 // every 10 minutes
 const ROOM_MAX_AGE_MS = 3 * 60 * 60 * 1000 // rooms older than 3 hours
 const FINISHED_TTL_MS = 30 * 60 * 1000 // FINISHED rooms older than 30 minutes
+const EMOTE_COOLDOWN_MS = 1200
+const MAX_WAGER = 200
+const DISCONNECT_GRACE_MS = 15_000 // сколько ждём переподключения перед удалением/поражением
 const PUNCTUATION_RE = /[¡!¿?.,;:"«»()-]/g
 
 // ---------------------------------------------------------------------------
@@ -42,6 +46,7 @@ interface CreateSettingsPayload {
   totalQuestions: number
   timePerQuestion: number
   distribution: Record<string, number>
+  wager: number
 }
 
 interface RoomSettings extends CreateSettingsPayload {
@@ -90,6 +95,7 @@ interface Room {
   questions: RawQuestion[]
   players: Player[]
   createdAt: number
+  startedAt?: number
   finishedAt?: number
   epoch: number // incremented on leave/disconnect, invalidates scheduled auto-start
   summary: SummaryEntry[]
@@ -104,6 +110,8 @@ type Ack = (response: Record<string, unknown>) => void
 const rooms = new Map<string, Room>()
 // socketId -> session, used to resolve `disconnect` back to room/player
 const socketSessions = new Map<string, { code: string; playerId: string }>()
+// playerId -> timestamp of last emote (rate limit)
+const emoteCooldowns = new Map<string, number>()
 
 // ---------------------------------------------------------------------------
 // HTTP + socket.io server (path '/' is used by the gateway, DO NOT change)
@@ -191,6 +199,7 @@ function emitLobby(room: Room): void {
         unitTitles: room.settings.unitTitles,
         totalQuestions: room.settings.totalQuestions,
         timePerQuestion: room.settings.timePerQuestion,
+        wager: room.settings.wager,
       },
       players: room.players.map((p) => ({ slot: p.slot, name: p.name, avatar: p.avatar })),
     },
@@ -248,6 +257,9 @@ function buildResultsPayload(room: Room, winnerSlot: WinnerSlot, forfeit?: boole
       unitTitles: room.settings.unitTitles,
       totalQuestions: room.settings.totalQuestions,
       timePerQuestion: room.settings.timePerQuestion,
+      wager: room.settings.wager,
+      startedAt: room.startedAt,
+      finishedAt: room.finishedAt,
     },
   }
 }
@@ -269,6 +281,57 @@ function finishDuel(
   console.log(
     `[duel] results code=${room.code} winnerSlot=${winnerSlot}${opts.forfeit ? ' (forfeit)' : ''}`,
   )
+  // Отчёт о дуэли в основное приложение: XP, рейтинг, лиги, серии, расчёт ставки
+  void reportDuelToStats(room, winnerSlot)
+}
+
+// --- обмен с основным приложением (server-to-server) ------------------------
+async function apiPost(path: string, body: unknown, timeoutMs = 8000): Promise<{ ok: boolean; data: any }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${PLAYER_API_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    const data = await res.json().catch(() => ({}))
+    return { ok: res.ok, data }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function reportDuelToStats(room: Room, winnerSlot: WinnerSlot): Promise<void> {
+  if (room.players.length < 2) return
+  const p1 = room.players.find((p) => p.slot === 1)
+  const p2 = room.players.find((p) => p.slot === 2)
+  if (!p1 || !p2) return
+  try {
+    const res = await apiPost('/player/duel', {
+      p1: { id: p1.playerId, name: p1.name, avatar: p1.avatar },
+      p2: { id: p2.playerId, name: p2.name, avatar: p2.avatar },
+      winnerSlot,
+      wager: room.settings.wager,
+    })
+    if (!res.ok) console.error('[duel] stats report failed:', JSON.stringify(res.data))
+    else console.log(`[duel] stats reported code=${room.code} wager=${room.settings.wager}`)
+  } catch (err) {
+    console.error('[duel] stats report error:', err)
+  }
+}
+
+async function checkWager(playerId: string, amount: number): Promise<{ ok: boolean; xp?: number }> {
+  if (amount <= 0) return { ok: true }
+  try {
+    const res = await apiPost('/player/can-wager', { playerId, amount })
+    const data = res.data ?? {}
+    if (res.ok && data.ok) return { ok: true, xp: data.xp }
+    return { ok: false, xp: data.xp }
+  } catch {
+    return { ok: false }
+  }
 }
 
 /**
@@ -368,6 +431,7 @@ function scheduleAutoStart(room: Room): void {
 
     current.status = 'ACTIVE'
     const startedAt = Date.now()
+    current.startedAt = startedAt
     for (const p of current.players) p.questionStartAt = startedAt
     io.to(current.code).emit('duel:start', {
       questions: sanitizeQuestions(current),
@@ -389,47 +453,57 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
   const player = room.players.find((p) => p.playerId === playerId)
   if (!player) return
   // Stale session (player already rejoined from another socket) — ignore.
-  if (socketId && player.socketId !== socketId) return
+  if (socketId && player.socketId && player.socketId !== socketId) return
 
-  room.epoch += 1 // cancels any scheduled auto-start for this room
+  // Помечаем игрока отключённым и даём ему DISCONNECT_GRACE_MS на переподключение.
+  // Мобильные браузеры и фоновые вкладки рвут websocket — не выкидываем игрока сразу.
+  player.socketId = ''
+  console.log(`[duel] socket lost code=${room.code} playerId=${playerId} (grace ${DISCONNECT_GRACE_MS}ms)`)
 
-  if (room.status === 'WAITING') {
-    room.players = room.players.filter((p) => p.playerId !== playerId)
-    console.log(`[duel] player left lobby code=${room.code} playerId=${playerId}`)
-    if (room.players.length === 0) {
-      rooms.delete(room.code)
-      console.log(`[duel] room deleted (empty lobby) code=${room.code}`)
-    } else {
-      emitLobby(room)
+  setTimeout(() => {
+    const cur = rooms.get(code)
+    if (!cur) return
+    const p = cur.players.find((x) => x.playerId === playerId)
+    if (!p) return
+    if (p.socketId !== '') return // переподключился и снова в комнате
+
+    if (cur.status === 'WAITING') {
+      cur.epoch += 1
+      cur.players = cur.players.filter((x) => x.playerId !== playerId)
+      console.log(`[duel] player left lobby code=${cur.code} playerId=${playerId}`)
+      if (cur.players.length === 0) {
+        rooms.delete(cur.code)
+        console.log(`[duel] room deleted (empty lobby) code=${cur.code}`)
+      } else {
+        emitLobby(cur)
+      }
+      return
     }
-    return
-  }
 
-  if (room.status === 'ACTIVE' && !player.finished) {
-    // Finish by forfeit: leaver keeps current score but is marked finished.
-    player.finished = true
-    player.finishedAt = Date.now()
-    console.log(`[duel] forfeit code=${room.code} playerId=${playerId}`)
-    const remaining = room.players.find((p) => p.playerId !== playerId)
-    if (remaining) {
-      io.to(remaining.socketId).emit('duel:opponentLeft', {
-        reason: 'Соперник покинул дуэль',
-      })
-      const remainingWinnerSlot: WinnerSlot = remaining.slot === 1 ? 'p1' : 'p2'
-      finishDuel(room, {
-        forfeit: true,
-        winnerSlot: remainingWinnerSlot,
-        targetSocketId: remaining.socketId,
-      })
-    } else {
-      room.status = 'FINISHED'
-      room.finishedAt = Date.now()
-      console.log(`[duel] room closed (last player left) code=${room.code}`)
+    if (cur.status === 'ACTIVE' && !p.finished) {
+      // Поражение по покиданию: вышедший сохраняет счёт, соперник побеждает
+      cur.epoch += 1
+      p.finished = true
+      p.finishedAt = Date.now()
+      console.log(`[duel] forfeit code=${cur.code} playerId=${playerId}`)
+      const remaining = cur.players.find((x) => x.playerId !== playerId)
+      if (remaining) {
+        io.to(remaining.socketId).emit('duel:opponentLeft', {
+          reason: 'Соперник покинул дуэль',
+        })
+        const remainingWinnerSlot: WinnerSlot = remaining.slot === 1 ? 'p1' : 'p2'
+        finishDuel(cur, {
+          forfeit: true,
+          winnerSlot: remainingWinnerSlot,
+          targetSocketId: remaining.socketId,
+        })
+      } else {
+        cur.status = 'FINISHED'
+        cur.finishedAt = Date.now()
+        console.log(`[duel] room closed (last player left) code=${cur.code}`)
+      }
     }
-    return
-  }
-
-  // ACTIVE + already finished, or FINISHED — nothing else to do.
+  }, DISCONNECT_GRACE_MS)
 }
 
 function registerSession(socketId: string, code: string, playerId: string): void {
@@ -482,6 +556,14 @@ io.on('connection', (socket) => {
       if (typeof player.avatar !== 'string') {
         return safeAck(ack, false, 'Некорректные данные игрока')
       }
+      const wagerRaw = Number(settings.wager ?? 0)
+      const wager = Number.isFinite(wagerRaw) ? Math.max(0, Math.min(MAX_WAGER, Math.floor(wagerRaw))) : 0
+      if (wager > 0) {
+        const check = await checkWager(String(player.id), wager)
+        if (!check.ok) {
+          return safeAck(ack, false, `Недостаточно XP для ставки: нужно ${wager} XP`)
+        }
+      }
 
       const createSettings: CreateSettingsPayload = {
         courseId: String(settings.courseId ?? ''),
@@ -492,6 +574,7 @@ io.on('connection', (socket) => {
           settings.distribution && typeof settings.distribution === 'object'
             ? settings.distribution
             : {},
+        wager,
       }
 
       let generated: any
@@ -572,16 +655,16 @@ io.on('connection', (socket) => {
   })
 
   // --- duel:join -----------------------------------------------------------
-  socket.on('duel:join', (payload: any, ack: Ack) => {
+  socket.on('duel:join', async (payload: any, ack: Ack) => {
     try {
       const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
       const player = payload?.player
 
       const room = code !== '' ? rooms.get(code) : undefined
       if (!room) return safeAck(ack, false, 'Дуэль не найдена')
-      if (room.status !== 'WAITING') return safeAck(ack, false, 'Дуэль уже началась')
 
       // Rejoin (same playerId): refresh socket binding, no lobby reset.
+      // Работает и для ACTIVE-комнаты: реконнект после обрыва связи.
       const playerId = typeof player?.id === 'string' ? player.id : ''
       const existing = playerId !== '' ? room.players.find((p) => p.playerId === playerId) : undefined
       if (existing) {
@@ -589,7 +672,29 @@ io.on('connection', (socket) => {
         socket.join(room.code)
         registerSession(socket.id, room.code, existing.playerId)
         console.log(`[duel] player rejoined code=${room.code} playerId=${existing.playerId}`)
-        return safeAck(ack, true)
+        // Если матч уже идёт — отправляем состояние этому сокету
+        if (room.status === 'ACTIVE') {
+          safeAck(ack, true, undefined, { rejoined: true })
+          socket.emit('duel:lobby', {
+            room: {
+              code: room.code,
+              status: room.status,
+              settings: {
+                courseName: room.settings.courseName,
+                courseEmoji: room.settings.courseEmoji,
+                unitTitles: room.settings.unitTitles,
+                totalQuestions: room.settings.totalQuestions,
+                timePerQuestion: room.settings.timePerQuestion,
+                wager: room.settings.wager,
+              },
+              players: room.players.map((p) => ({ slot: p.slot, name: p.name, avatar: p.avatar })),
+            },
+          })
+        } else {
+          safeAck(ack, true)
+          emitLobby(room)
+        }
+        return
       }
 
       if (room.players.length >= 2) return safeAck(ack, false, 'В дуэли уже два игрока')
@@ -606,6 +711,18 @@ io.on('connection', (socket) => {
       }
       if (typeof player.avatar !== 'string') {
         return safeAck(ack, false, 'Некорректные данные игрока')
+      }
+
+      // Ставка: у присоединяющегося должно хватить XP
+      if (room.settings.wager > 0) {
+        const check = await checkWager(String(player.id), room.settings.wager)
+        if (!check.ok) {
+          return safeAck(
+            ack,
+            false,
+            `Для этой дуэли нужна ставка ${room.settings.wager} XP, а у вас недостаточно средств`,
+          )
+        }
       }
 
       const newPlayer: Player = {
@@ -722,6 +839,37 @@ io.on('connection', (socket) => {
       }
     } catch (err) {
       console.error('[duel] duel:timeout failed:', err)
+      safeAck(ack, false, 'Внутренняя ошибка сервера')
+    }
+  })
+
+  // --- duel:emote ----------------------------------------------------------
+  // Быстрые реакции: пересылаем эмодзи сопернику с ограничением частоты
+  socket.on('duel:emote', (payload: any, ack: Ack) => {
+    try {
+      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+      const room = code !== '' ? rooms.get(code) : undefined
+      if (!room) return safeAck(ack, false, 'Дуэль не найдена')
+      if (room.status === 'FINISHED') return safeAck(ack, false, 'Дуэль завершена')
+
+      const player = room.players.find((p) => p.playerId === payload?.playerId)
+      if (!player) return safeAck(ack, false, 'Игрок не найден в дуэли')
+
+      const emoji = String(payload?.emoji ?? '').slice(0, 8)
+      if (!emoji) return safeAck(ack, false, 'Пустая реакция')
+
+      const now = Date.now()
+      const last = emoteCooldowns.get(player.playerId) ?? 0
+      if (now - last < EMOTE_COOLDOWN_MS) return safeAck(ack, false, 'Слишком часто — подождите секунду')
+      emoteCooldowns.set(player.playerId, now)
+
+      safeAck(ack, true)
+      const other = room.players.find((p) => p.slot !== player.slot)
+      if (other) {
+        io.to(other.socketId).emit('duel:opponentEmote', { emoji, from: player.name })
+      }
+    } catch (err) {
+      console.error('[duel] duel:emote failed:', err)
       safeAck(ack, false, 'Внутренняя ошибка сервера')
     }
   })

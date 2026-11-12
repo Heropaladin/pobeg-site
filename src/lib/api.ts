@@ -8,6 +8,7 @@ import type {
   WordItem,
   QuestionTopic,
 } from './types'
+import type { ServerStats } from './player'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -97,6 +98,50 @@ export const api = {
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+
+  // --- игроки, лиги, магазин ---------------------------------------------
+
+  playerState: (player: { id: string; name?: string; avatar?: string }) =>
+    json<{ stats: ServerStats }>('/api/player/state', {
+      method: 'POST',
+      body: JSON.stringify({ playerId: player.id, name: player.name, avatar: player.avatar }),
+    }),
+
+  earnXp: (data: {
+    playerId: string
+    name?: string
+    avatar?: string
+    xp: number
+    source?: 'solo' | 'speedrun'
+    speedrunScore?: number
+  }) =>
+    json<{ stats: ServerStats; promoted?: boolean }>('/api/player/earn', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  spendXp: (data: { playerId: string; name?: string; avatar?: string; itemId: string; cost: number }) =>
+    json<{ stats: ServerStats }>('/api/player/spend', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  leaderboard: (mode: 'rating' | 'weekly' | 'xp') =>
+    json<{
+      mode: string
+      players: (ServerStats & {
+        rank: number
+        duels: number
+        bestSpeedrun: number
+        lastSeen: string
+      })[]
+    }>(`/api/leaderboard?mode=${mode}`),
+
+  getQuestionsByIds: (ids: string[]) =>
+    json<{ questions: QuestionItem[] }>('/api/questions/by-ids', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
 }
 
 export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {

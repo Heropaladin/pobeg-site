@@ -2,21 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { QuestionCard } from './question-card'
+import { PlayerAvatar } from './player-avatar'
 import type { AnswerAck, DuelQuestion, LobbyState, OpponentProgress } from '@/lib/duel-client'
 import { speak, stopSpeak } from '@/lib/speech'
 import { sfx } from '@/lib/sound'
 import { isTextAnswerCorrect } from './quiz-runner'
-import { Swords } from 'lucide-react'
+import { Smile, Swords } from 'lucide-react'
 
 interface DuelMatchProps {
   questions: DuelQuestion[]
   settings: LobbyState['settings']
   startedAt: number
-  me: { name: string; avatar: string }
+  me: { name: string; avatar: string; frame?: string }
   opponent: { name: string; avatar: string }
   oppProgress: OpponentProgress
   soundOn: boolean
   speechRate: number
+  emotes: string[]
+  incomingEmote: { emoji: string; from: string; at: number } | null
+  onSendEmote: (emoji: string) => void
   onAnswer: (index: number, answer: string) => Promise<AnswerAck>
   onTimeout: (index: number) => Promise<AnswerAck>
   onLeave: () => void
@@ -191,6 +195,9 @@ export function DuelMatch({
   oppProgress,
   soundOn,
   speechRate,
+  emotes,
+  incomingEmote,
+  onSendEmote,
   onAnswer,
   onTimeout,
   onLeave,
@@ -199,6 +206,8 @@ export function DuelMatch({
   const [myScore, setMyScore] = useState(0)
   const [myFinished, setMyFinished] = useState(false)
   const [elapsed, setElapsed] = useState(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)))
+  const [emoteBarOpen, setEmoteBarOpen] = useState(false)
+  const [myEmote, setMyEmote] = useState<{ emoji: string; at: number } | null>(null)
 
   const finishedRef = useRef(false)
 
@@ -220,6 +229,12 @@ export function DuelMatch({
     }
   }, [soundOn])
 
+  const sendEmote = (emoji: string) => {
+    setMyEmote({ emoji, at: Date.now() })
+    setEmoteBarOpen(false)
+    onSendEmote(emoji)
+  }
+
   if (!q) return null
 
   const unitLabel =
@@ -227,20 +242,13 @@ export function DuelMatch({
 
   const playerBadge = (
     side: 'left' | 'right',
-    p: { name: string; avatar: string },
+    p: { name: string; avatar: string; frame?: string },
     progress: number,
     score: number,
     mine: boolean,
   ) => (
     <div className={`flex min-w-0 flex-1 items-center gap-2 ${side === 'right' ? 'flex-row-reverse text-right' : ''}`}>
-      <div
-        className={`grid h-11 w-11 shrink-0 place-items-center rounded-full text-2xl ring-2 ${
-          mine ? 'bg-orange-100 ring-orange-300' : 'bg-teal-100 ring-teal-300'
-        }`}
-        aria-hidden
-      >
-        {p.avatar}
-      </div>
+      <PlayerAvatar avatar={p.avatar} frame={p.frame} size="h-11 w-11 text-2xl" />
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-black text-gray-900">{p.name}</div>
         <div className={`text-[11px] font-bold text-gray-400 ${side === 'right' ? 'text-right' : ''}`}>
@@ -332,7 +340,62 @@ export function DuelMatch({
             Соперник уже закончил — его счёт: {oppProgress.score}. Догоняйте!
           </div>
         )}
+
+        {/* Быстрые реакции: кнопка + набор эмодзи */}
+        {emotes.length > 0 && (
+          <div className="absolute bottom-3 right-3 z-20">
+            {emoteBarOpen && (
+              <div
+                role="toolbar"
+                aria-label="Быстрые реакции"
+                className="absolute bottom-14 right-0 grid grid-cols-4 gap-1 rounded-3xl border border-orange-100 bg-white p-2 shadow-xl"
+              >
+                {emotes.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => sendEmote(e)}
+                    aria-label={`Отправить реакцию ${e}`}
+                    className="grid h-11 w-11 place-items-center rounded-2xl text-2xl transition hover:scale-110 hover:bg-orange-50 active:scale-95"
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setEmoteBarOpen((v) => !v)}
+              aria-expanded={emoteBarOpen}
+              aria-label="Показать быстрые реакции"
+              className="grid h-12 w-12 place-items-center rounded-full bg-white text-orange-500 shadow-lg ring-2 ring-orange-200 transition hover:bg-orange-50 active:scale-95"
+            >
+              <Smile className="h-6 w-6" />
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Всплывающие эмодзи: свои и от соперника */}
+      {myEmote && (
+        <div key={`my-${myEmote.at}`} className="pointer-events-none fixed inset-x-0 bottom-28 z-50 grid place-items-center">
+          <div className="emote-pop flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 shadow-xl">
+            <span className="text-5xl">{myEmote.emoji}</span>
+          </div>
+        </div>
+      )}
+      {incomingEmote && (
+        <div key={`opp-${incomingEmote.at}`} className="pointer-events-none fixed inset-x-0 top-24 z-50 grid place-items-center">
+          <div className="emote-pop flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 shadow-xl">
+            <span className="text-5xl" aria-hidden>
+              {incomingEmote.emoji}
+            </span>
+            <span className="text-sm font-black text-gray-700">
+              {incomingEmote.from}: «{incomingEmote.emoji}»
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

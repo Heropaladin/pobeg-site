@@ -7,13 +7,15 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { QuizSetupFields } from './quiz-setup-fields'
 import { DuelMatch } from './duel-match'
+import { PlayerAvatar } from './player-avatar'
 import { api, distributionToPayload } from '@/lib/api'
 import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } from '@/lib/duel-client'
-import { usePlayer } from '@/lib/player'
+import { applyServerStats, usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
-import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
+import { emotesForPlayer, FX_STYLES, WAGER_OPTIONS } from '@/lib/shop'
+import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { Copy, Loader2, LogOut, Save, Swords, UserPlus, Users } from 'lucide-react'
+import { Copy, Link2, Loader2, LogOut, Save, Swords, UserPlus, Users } from 'lucide-react'
 
 type Stage = 'menu' | 'lobby' | 'match' | 'results'
 
@@ -21,16 +23,25 @@ interface DuelViewProps {
   onBusyChange: (busy: boolean) => void
 }
 
+interface IncomingEmote {
+  emoji: string
+  from: string
+  at: number
+}
+
 export function DuelView({ onBusyChange }: DuelViewProps) {
   const profile = usePlayer((s) => s.profile)
   const settings = usePlayer((s) => s.settings)
   const registerDuel = usePlayer((s) => s.registerDuel)
+  const addHistory = usePlayer((s) => s.addHistory)
+  const addMistakes = usePlayer((s) => s.addMistakes)
   const updateProfile = usePlayer((s) => s.updateProfile)
   const { toast } = useToast()
 
   const clientRef = useRef<DuelClient | null>(null)
   const mySlotRef = useRef<1 | 2>(1)
   const registeredResultsRef = useRef<string | null>(null)
+  const lobbyCodeRef = useRef<string>('')
   const soundRef = useRef(settings.sound)
   soundRef.current = settings.sound
 
@@ -42,6 +53,8 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [joinError, setJoinError] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const [nick, setNick] = useState(profile.name)
+  const [wager, setWager] = useState(0)
+  const [incomingEmote, setIncomingEmote] = useState<IncomingEmote | null>(null)
 
   // Настройки новой дуэли
   const [courseId, setCourseId] = useState('')
@@ -49,6 +62,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [total, setTotal] = useState(settings.duelQuestions)
   const [time, setTime] = useState(settings.duelTime)
   const [dist, setDist] = useState<Partial<Record<QuestionTopic, number>>>({})
+  const pendingJoinRef = useRef<string>('')
 
   const [lobby, setLobby] = useState<LobbyState | null>(null)
   const [countdown, setCountdown] = useState<number | null>(null)
@@ -59,6 +73,25 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   useEffect(() => {
     onBusyChange(stage === 'lobby' || stage === 'match')
   }, [stage, onBusyChange])
+
+  // Синхронизация кошелька с сервером при открытии вкладки дуэлей
+  useEffect(() => {
+    api
+      .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
+      .then((res) => applyServerStats(res.stats))
+      .catch(() => undefined)
+     
+  }, [])
+
+  // Приглашение по ссылке: /?duel=КОД — сразу открываем подключение к дуэли
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const code = new URLSearchParams(window.location.search).get('duel')
+    if (!code) return
+    pendingJoinRef.current = code.trim().toUpperCase().slice(0, 4)
+    setJoinCode(pendingJoinRef.current)
+    window.history.replaceState({}, '', window.location.pathname)
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -120,6 +153,10 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       const d = data as { reason: string }
       toast({ title: d.reason || 'Соперник покинул дуэль' })
     }
+    const onOppEmote = (data: unknown) => {
+      const d = data as { emoji: string; from: string }
+      setIncomingEmote({ emoji: d.emoji, from: d.from, at: Date.now() })
+    }
 
     client.on('duel:lobby', onLobby)
     client.on('duel:countdown', onCountdown)
@@ -128,6 +165,60 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     client.on('duel:opponentFinished', onOppFinished)
     client.on('duel:results', onResults)
     client.on('duel:opponentLeft', onOppLeft)
+    client.on('duel:opponentEmote', onOppEmote)
+
+    // Автоподключение по ссылке-приглашению + возврат в комнату после обрыва связи
+    const maybeAutoJoin = () => {
+      const code = pendingJoinRef.current
+      const state = usePlayer.getState()
+      const me = { id: state.profile.id, name: state.profile.name, avatar: state.profile.avatar }
+      if (code) {
+        console.log('[duel] auto-join emitting for', code)
+        client
+          .join(code, me)
+          .then(() => {
+            console.log('[duel] auto-join ack ok for', code)
+            pendingJoinRef.current = ''
+            mySlotRef.current = 2
+            setLobby((prev) =>
+              prev && prev.code === code
+                ? prev
+                : {
+                    code,
+                    status: 'WAITING',
+                    settings: { courseName: '…', courseEmoji: '🌍', unitTitles: [], totalQuestions: 0, timePerQuestion: state.settings.duelTime },
+                    players: [{ slot: 2, name: state.profile.name, avatar: state.profile.avatar }],
+                  },
+            )
+            setStage('lobby')
+          })
+          .catch((e) => {
+            const msg = e instanceof Error ? e.message : 'Не удалось присоединиться по ссылке'
+            // Мягкие ошибки (обрыв сети) — оставляем код и повторим при следующем реконнекте.
+            // Жёсткие (комната исчезла/ставка не по карману) — прекращаем попытки.
+            if (/не найдена|уже началась|уже два игрока|недостаточно|ставка/i.test(msg)) {
+              pendingJoinRef.current = ''
+              toast({ title: msg, variant: 'destructive' })
+            }
+          })
+        return
+      }
+      // Реконнект (обрыв websocket): возвращаемся в текущую комнату дуэли
+      const currentCode = lobbyCodeRef.current
+      if (currentCode) {
+        void client.join(currentCode, me).catch(() => undefined)
+      }
+    }
+
+    client.on('connect', () => {
+      console.log('[duel] socket connect · pending:', pendingJoinRef.current, '· room:', lobbyCodeRef.current)
+      maybeAutoJoin()
+    })
+    // Если сокет уже успел подключиться до регистрации обработчика — запускаем сразу
+    if (client.connected) {
+      console.log('[duel] socket already connected · pending:', pendingJoinRef.current)
+      maybeAutoJoin()
+    }
 
     return () => {
       client.off('duel:lobby', onLobby)
@@ -137,11 +228,12 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       client.off('duel:opponentFinished', onOppFinished)
       client.off('duel:results', onResults)
       client.off('duel:opponentLeft', onOppLeft)
+      client.off('duel:opponentEmote', onOppEmote)
       client.disconnect()
     }
   }, [])
 
-  // Регистрируем результат дуэли в профиле (один раз)
+  // Регистрируем результат дуэли в профиле (один раз): история, ошибки, синхронизация кошелька
   useEffect(() => {
     if (!results) return
     const key = `${results.players.map((p) => p.playerId).join('-')}-${results.winnerSlot}`
@@ -149,8 +241,61 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     registeredResultsRef.current = key
     const mySlot = mySlotRef.current
     const won = results.winnerSlot === (mySlot === 1 ? 'p1' : 'p2')
+    const tie = results.winnerSlot === 'tie'
     registerDuel(won)
+
+    // История матчей
+    const opponent = results.players.find((p) => p.slot !== mySlot)
+    const me = results.players.find((p) => p.slot === mySlot)
+    const durationSec =
+      results.settings.startedAt && results.settings.finishedAt
+        ? Math.max(0, Math.round((results.settings.finishedAt - results.settings.startedAt) / 1000))
+        : 0
+    addHistory({
+      id: key,
+      at: Date.now(),
+      opponentName: opponent?.name ?? 'Соперник',
+      opponentAvatar: opponent?.avatar ?? '🎯',
+      myScore: me?.score ?? 0,
+      oppScore: opponent?.score ?? 0,
+      won,
+      tie,
+      forfeit: Boolean(results.forfeit),
+      wager: results.settings.wager ?? 0,
+      durationSec,
+      totalQuestions: results.summary.length,
+      summary: results.summary.map((row) => ({
+        index: row.index,
+        prompt: row.prompt,
+        topic: row.topic,
+        correctAnswer: row.correctAnswer,
+        my: (mySlot === 1 ? row.p1 : row.p2) ?? { answer: '', correct: false },
+        opp: (mySlot === 1 ? row.p2 : row.p1) ?? { answer: '', correct: false },
+      })),
+    })
+
+    // Синхронизация кошелька/лиги с сервером (дуэль-сервис уже отправил отчёт)
+    const sync = () =>
+      api
+        .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
+        .then((res) => {
+          applyServerStats(res.stats)
+          if (res.stats.promoted) {
+            toast({
+              title: `${leagueInfo(res.stats.league).icon} Новая лига: ${leagueInfo(res.stats.league).name}!`,
+              description: 'Вы перешли в следующий дивизион по итогам недели',
+            })
+          }
+        })
+        .catch(() => undefined)
+    setTimeout(sync, 800)
+    setTimeout(sync, 2500)
   }, [results])
+
+  // Текущий код комнаты для автореконнекта
+  useEffect(() => {
+    lobbyCodeRef.current = lobby?.code ?? ''
+  }, [lobby])
 
   const player = { id: profile.id, name: profile.name, avatar: profile.avatar }
 
@@ -170,6 +315,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           totalQuestions: total,
           timePerQuestion: time,
           distribution: distributionToPayload(dist),
+          wager,
         },
         player,
       )
@@ -183,6 +329,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           unitTitles: selectedUnits.map((u) => u.title),
           totalQuestions: total,
           timePerQuestion: time,
+          wager,
         },
         players: [{ slot: 1, name: profile.name, avatar: profile.avatar }],
       })
@@ -227,6 +374,42 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     }
   }
 
+  // Ответы: фиксируем ошибки для режима «Работа над ошибками»
+  const handleAnswer = useCallback(
+    async (idx: number, answer: string) => {
+      const q = matchQuestions?.q[idx]
+      const ack = await clientRef.current!.answer(lobby!.code, profile.id, idx, answer)
+      if (q && !ack.correct) {
+        addMistakes([
+          { qid: q.id, prompt: q.prompt, correct: ack.correctAnswer, your: answer, topic: q.topic, at: Date.now() },
+        ])
+      }
+      return ack
+    },
+    [matchQuestions, lobby, profile.id, addMistakes],
+  )
+
+  const handleTimeout = useCallback(
+    async (idx: number) => {
+      const q = matchQuestions?.q[idx]
+      const ack = await clientRef.current!.timeout(lobby!.code, profile.id, idx)
+      if (q) {
+        addMistakes([
+          { qid: q.id, prompt: q.prompt, correct: ack.correctAnswer, your: '', topic: q.topic, at: Date.now() },
+        ])
+      }
+      return ack
+    },
+    [matchQuestions, lobby, profile.id, addMistakes],
+  )
+
+  const sendEmote = useCallback(
+    (emoji: string) => {
+      if (lobby) void clientRef.current!.emote(lobby.code, profile.id, emoji).catch(() => undefined)
+    },
+    [lobby, profile.id],
+  )
+
   const leaveRoom = useCallback(() => {
     if (lobby) clientRef.current?.leave(lobby.code, profile.id)
     setLobby(null)
@@ -254,13 +437,16 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
         questions={matchQuestions.q}
         settings={lobby.settings}
         startedAt={matchQuestions.startedAt}
-        me={{ name: profile.name, avatar: profile.avatar }}
+        me={{ name: profile.name, avatar: profile.avatar, frame: profile.frame }}
         opponent={{ name: opponentPlayer.name, avatar: opponentPlayer.avatar }}
         oppProgress={oppProgress}
         soundOn={settings.sound}
         speechRate={settings.speechRate}
-        onAnswer={(idx, answer) => clientRef.current!.answer(lobby.code, profile.id, idx, answer)}
-        onTimeout={(idx) => clientRef.current!.timeout(lobby.code, profile.id, idx)}
+        emotes={emotesForPlayer(profile.ownedItems)}
+        incomingEmote={incomingEmote}
+        onSendEmote={sendEmote}
+        onAnswer={handleAnswer}
+        onTimeout={handleTimeout}
         onLeave={leaveRoom}
       />
     )
@@ -270,7 +456,6 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   if (stage === 'results' && results) {
     return <ResultsScreen results={results} mySlot={mySlotRef.current} onExit={backToMenu} />
   }
-
   // ═══ ЛОББИ ═══
   if (stage === 'lobby' && lobby) {
     const opponent = lobby.players.find((p) => p.slot !== mySlotRef.current)
@@ -289,6 +474,23 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           >
             <Copy className="mr-1 h-4 w-4" /> Копировать код
           </Button>
+          <Button
+            variant="outline"
+            onClick={() => {
+              const url = `${window.location.origin}/?duel=${lobby.code}`
+              void navigator.clipboard?.writeText(url)
+              toast({ title: 'Ссылка-приглашение скопирована', description: 'Отправьте её другу — дуэль откроется сразу' })
+            }}
+            className="mt-2 w-full rounded-full font-bold"
+          >
+            <Link2 className="mr-1 h-4 w-4" /> Скопировать ссылку-приглашение
+          </Button>
+
+          {(lobby.settings.wager ?? 0) > 0 && (
+            <p className="mt-3 rounded-2xl bg-orange-100 px-3 py-2 text-sm font-black text-orange-700">
+              🎲 Ставка: {lobby.settings.wager} XP · победитель забирает {(lobby.settings.wager ?? 0) * 2} XP
+            </p>
+          )}
 
           {lobby.settings.totalQuestions > 0 && (
             <p className="mt-3 text-xs font-bold text-gray-400">
@@ -300,9 +502,11 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 
           <div className="mt-5 space-y-3">
             <div className="flex items-center justify-center gap-3">
-              <span className="text-3xl" aria-hidden>
-                {lobby.players.find((p) => p.slot === mySlotRef.current)?.avatar ?? profile.avatar}
-              </span>
+              <PlayerAvatar
+                avatar={lobby.players.find((p) => p.slot === mySlotRef.current)?.avatar ?? profile.avatar}
+                frame={profile.frame}
+                size="h-12 w-12 text-3xl"
+              />
               <div className="text-left">
                 <div className="font-black text-gray-900">
                   {lobby.players.find((p) => p.slot === mySlotRef.current)?.name ?? profile.name}{' '}
@@ -316,9 +520,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 
             {opponent ? (
               <div className="flex items-center justify-center gap-3">
-                <span className="text-3xl" aria-hidden>
-                  {opponent.avatar}
-                </span>
+                <PlayerAvatar avatar={opponent.avatar} size="h-12 w-12 text-3xl" />
                 <div className="text-left">
                   <div className="font-black text-gray-900">{opponent.name}</div>
                   <div className="text-xs text-teal-500">подключился!</div>
@@ -504,6 +706,38 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
             </div>
           </div>
 
+          <div className="mt-5 space-y-1.5">
+            <Label className="font-bold text-gray-700">
+              Ставка на XP <span className="text-xs font-semibold text-gray-400">(кошелёк: {profile.xp} XP)</span>
+            </Label>
+            <div className="flex flex-wrap gap-2">
+              {WAGER_OPTIONS.map((n) => {
+                const affordable = profile.xp >= n
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    disabled={!affordable}
+                    onClick={() => setWager(n)}
+                    title={affordable ? `Ставка ${n} XP` : 'Недостаточно XP на кошельке'}
+                    className={`h-11 min-w-16 rounded-full border-2 px-4 font-black transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      wager === n
+                        ? 'border-orange-500 bg-orange-500 text-white'
+                        : 'border-orange-100 bg-white text-gray-700 hover:border-orange-300'
+                    }`}
+                  >
+                    {n === 0 ? 'Без ставки' : `${n} XP`}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="text-[11px] font-semibold text-gray-400">
+              {wager > 0
+                ? `Победитель забирает банк: ${(wager * 2).toLocaleString('ru-RU')} XP. Сопернику тоже нужно ${wager} XP на счету.`
+                : 'XP — универсальная валюта: тратится в магазине и на ставки, копится за ответы.'}
+            </p>
+          </div>
+
           <Button
             onClick={() => void handleCreate()}
             disabled={actionBusy || !unitIds.length || !connected}
@@ -533,29 +767,55 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 }
 
 function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySlot: 1 | 2; onExit: () => void }) {
+  const profile = usePlayer((s) => s.profile)
   const me = results.players.find((p) => p.slot === mySlot)
   const opp = results.players.find((p) => p.slot !== mySlot)
   const tie = results.winnerSlot === 'tie'
   const won = results.winnerSlot === (mySlot === 1 ? 'p1' : 'p2')
   const total = results.settings.totalQuestions || results.summary.length
+  const wager = results.settings.wager ?? 0
+  const fx = won && profile.ownedItems.includes(profile.victoryFx) ? profile.victoryFx : ''
+  const fxDef = fx ? FX_STYLES[fx] : null
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
-      <div className="rounded-3xl border border-orange-100 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
-        <div className="text-6xl" aria-hidden>
+      <div className="relative rounded-3xl border border-orange-100 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+        {/* Победная анимация (из магазина) */}
+        {fxDef && fxDef.emojiRain.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl" aria-hidden>
+            {fxDef.emojiRain.concat(fxDef.emojiRain).map((e, i) => (
+              <span
+                key={i}
+                className="fx-piece absolute text-2xl"
+                style={{
+                  left: `${(i * 37) % 96}%`,
+                  animationDuration: `${1.6 + (i % 5) * 0.35}s`,
+                  animationDelay: `${(i % 7) * 0.18}s`,
+                }}
+              >
+                {e}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div className={`text-6xl ${won ? 'fx-trophy-zoom' : ''}`} aria-hidden>
           {tie ? '🤝' : won ? '🏆' : '😓'}
         </div>
         <h1 className={`mt-2 text-3xl font-black ${tie ? 'text-gray-700' : won ? 'text-teal-600' : 'text-orange-500'}`}>
           {tie ? 'Ничья!' : won ? 'Победа!' : 'Поражение'}
         </h1>
         {results.forfeit && <p className="mt-1 text-sm font-bold text-gray-400">Соперник покинул дуэль</p>}
+        {wager > 0 && (
+          <p className="mt-2 inline-block rounded-full bg-orange-100 px-4 py-1 text-sm font-black text-orange-700">
+            {tie ? `Ставка ${wager} XP возвращена обоим` : won ? `Вы забрали банк: +${wager} XP` : `Ставка проиграна: −${wager} XP`}
+          </p>
+        )}
 
         {/* Счёт: ник игрока рядом с очками — сразу видно, кто сколько набрал */}
         <div className="mt-4 flex items-center justify-center gap-4 sm:gap-8">
           <div className="w-32 sm:w-40">
-            <div className="text-3xl" aria-hidden>
-              {me?.avatar}
-            </div>
+            <PlayerAvatar avatar={me?.avatar ?? '❔'} frame={mySlot === 1 ? profile.frame : ''} size="mx-auto h-12 w-12 text-3xl" />
             <div className="mt-1 truncate text-sm font-black text-gray-900" title={me?.name}>
               {me?.name ?? '—'} <span className="text-xs font-bold text-orange-400">(вы)</span>
             </div>
@@ -566,9 +826,7 @@ function ResultsScreen({ results, mySlot, onExit }: { results: DuelResults; mySl
           </div>
           <div className="text-xl font-black text-gray-300">vs</div>
           <div className="w-32 sm:w-40">
-            <div className="text-3xl" aria-hidden>
-              {opp?.avatar}
-            </div>
+            <PlayerAvatar avatar={opp?.avatar ?? '❔'} frame={mySlot === 2 ? profile.frame : ''} size="mx-auto h-12 w-12 text-3xl" />
             <div className="mt-1 truncate text-sm font-black text-gray-900" title={opp?.name}>
               {opp?.name ?? '—'}
             </div>

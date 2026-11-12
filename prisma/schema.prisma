@@ -78,3 +78,29 @@ model Question {
 
   @@index([unitId])
 }
+
+// Серверный профиль игрока: XP-кошелёк (ставки/магазин), рейтинг, лига, серии
+model PlayerStats {
+  id           String   @id // playerId клиента (uuid из localStorage)
+  name         String   @default("Игрок")
+  avatar       String   @default("🦙")
+  xp           Int      @default(0) // расходуемый баланс: ставки и покупки
+  totalXp      Int      @default(0) // накопленный опыт за всё время (уровни, лидерборд)
+  rating       Int      @default(0) // рейтинг очков для лиг
+  wins         Int      @default(0)
+  losses       Int      @default(0)
+  ties         Int      @default(0)
+  streak       Int      @default(0) // текущая серия побед
+  bestStreak   Int      @default(0)
+  bestSpeedrun Int      @default(0) // лучший спринт (вопросов за 60с)
+  weeklyPoints Int      @default(0) // очки за текущую неделю (переход в лигу)
+  league       Int      @default(0) // 0=Бронза 1=Серебро 2=Золото 3=Магическая
+  owned        Json     @default("[]") // id купленных предметов магазина
+  weekStart    DateTime @default(now())
+  lastSeen     DateTime @default(now())
+  createdAt    DateTime @default(now())
+
+  @@index([rating])
+  @@index([totalXp])
+  @@index([weeklyPoints])
+}

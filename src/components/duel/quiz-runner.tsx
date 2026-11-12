@@ -7,7 +7,8 @@ import { QuestionCard } from './question-card'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic, type QuizQuestion } from '@/lib/types'
 import { speak, stopSpeak } from '@/lib/speech'
 import { sfx } from '@/lib/sound'
-import { usePlayer } from '@/lib/player'
+import { api } from '@/lib/api'
+import { applyServerStats, usePlayer } from '@/lib/player'
 import { X } from 'lucide-react'
 
 export function normalizeAnswer(v: string): string {
@@ -208,21 +209,42 @@ export function QuizRunner({
   const registeredRef = useRef(false)
 
   const registerSolo = usePlayer((s) => s.registerSolo)
+  const addMistakes = usePlayer((s) => s.addMistakes)
+  const clearMistake = usePlayer((s) => s.clearMistake)
   const settingsSound = usePlayer((s) => s.settings.sound)
   const playSound = soundOn && settingsSound
 
   const q = questions[index]
   const total = questions.length
 
-  const handleSettled = useCallback(({ correct, gained }: { correct: boolean; gained: number; answer: string }) => {
-    scoreRef.current += gained
-    if (correct) correctRef.current += 1
-    const st = topicStatsRef.current[q.topic] ?? { correct: 0, total: 0 }
-    topicStatsRef.current[q.topic] = { correct: st.correct + (correct ? 1 : 0), total: st.total + 1 }
-    if (!correct) mistakesRef.current.push({ prompt: q.prompt, answer: q.correctAnswer ?? '' })
-    setScore(scoreRef.current)
-    setCorrectCount(correctRef.current)
-  }, [q])
+  const handleSettled = useCallback(
+    ({ correct, gained, answer }: { correct: boolean; gained: number; answer: string }) => {
+      scoreRef.current += gained
+      if (correct) correctRef.current += 1
+      const st = topicStatsRef.current[q.topic] ?? { correct: 0, total: 0 }
+      topicStatsRef.current[q.topic] = { correct: st.correct + (correct ? 1 : 0), total: st.total + 1 }
+      if (!correct) {
+        mistakesRef.current.push({ prompt: q.prompt, answer: q.correctAnswer ?? '' })
+        // Сохраняем ошибку для режима «Работа над ошибками»
+        addMistakes([
+          {
+            qid: q.id,
+            prompt: q.prompt,
+            correct: q.correctAnswer ?? '',
+            your: answer,
+            topic: q.topic,
+            at: Date.now(),
+          },
+        ])
+      } else {
+        // Верный ответ убирает вопрос из списка ошибок
+        clearMistake(q.id)
+      }
+      setScore(scoreRef.current)
+      setCorrectCount(correctRef.current)
+    },
+    [q, addMistakes, clearMistake],
+  )
 
   const finish = useCallback(() => {
     setResults({
@@ -235,6 +257,17 @@ export function QuizRunner({
     if (!registeredRef.current) {
       registeredRef.current = true
       registerSolo(correctRef.current, total)
+      // XP на серверный кошелёк: +10 за каждый верный ответ
+      api
+        .earnXp({
+          playerId: usePlayer.getState().profile.id,
+          name: usePlayer.getState().profile.name,
+          avatar: usePlayer.getState().profile.avatar,
+          xp: correctRef.current * 10,
+          source: 'solo',
+        })
+        .then((res) => applyServerStats(res.stats))
+        .catch(() => undefined)
     }
   }, [playSound, registerSolo, total])
 

@@ -1,13 +1,14 @@
 'use client'
 
-import { GraduationCap, Settings, Swords, UserRound, Zap } from 'lucide-react'
+import { GraduationCap, Settings, Swords, Trophy, UserRound, Zap } from 'lucide-react'
 
-export type Tab = 'duels' | 'solo' | 'study' | 'profile' | 'settings'
+export type Tab = 'duels' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
 
 const ITEMS: { id: Tab; label: string; icon: typeof Swords }[] = [
   { id: 'duels', label: 'Дуэли', icon: Swords },
   { id: 'solo', label: 'Соло', icon: Zap },
   { id: 'study', label: 'Обучение', icon: GraduationCap },
+  { id: 'top', label: 'Топ', icon: Trophy },
   { id: 'profile', label: 'Профиль', icon: UserRound },
   { id: 'settings', label: 'Настройки', icon: Settings },
 ]
@@ -24,7 +25,7 @@ export function BottomNav({ active, onTabChange }: BottomNavProps) {
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
-      <div className="mx-auto grid max-w-3xl grid-cols-5">
+      <div className="mx-auto grid max-w-3xl grid-cols-6">
         {ITEMS.map(({ id, label, icon: Icon }) => {
           const isActive = active === id
           return (

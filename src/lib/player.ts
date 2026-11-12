@@ -7,7 +7,17 @@ export interface Profile {
   id: string
   name: string
   avatar: string
-  xp: number
+  frame: string // выбранный id рамки ('' — без рамки)
+  victoryFx: string // выбранная победная анимация ('' — без)
+  xp: number // XP-баланс (кошелёк: ставки и покупки) — зеркалируется с сервера
+  totalXp: number // накопленный опыт за всё время — с сервера
+  rating: number
+  league: number
+  streak: number
+  bestStreak: number
+  bestSpeedrun: number
+  weeklyPoints: number
+  ownedItems: string[] // купленные предметы (зеркало с сервера)
   duelsPlayed: number
   duelsWon: number
   soloSessions: number
@@ -23,15 +33,55 @@ export interface Settings {
   duelTime: number
 }
 
+// Запись об ошибке для режима «Работа над ошибками»
+export interface MistakeEntry {
+  qid: string
+  prompt: string
+  correct: string
+  your: string
+  topic: string
+  at: number
+}
+
+// Итог сыгранной дуэли (история матчей в профиле)
+export interface MatchHistoryEntry {
+  id: string
+  at: number
+  opponentName: string
+  opponentAvatar: string
+  myScore: number
+  oppScore: number
+  won: boolean
+  tie: boolean
+  forfeit: boolean
+  wager: number
+  durationSec: number
+  totalQuestions: number
+  summary: {
+    index: number
+    prompt: string
+    topic: string
+    correctAnswer: string
+    my: { answer: string; correct: boolean }
+    opp: { answer: string; correct: boolean }
+  }[]
+}
+
 interface PlayerState {
   profile: Profile
   settings: Settings
+  history: MatchHistoryEntry[]
+  mistakes: MistakeEntry[]
   updateProfile: (patch: Partial<Profile>) => void
   updateSettings: (patch: Partial<Settings>) => void
   addXp: (n: number) => void
   registerSolo: (correct: number, total: number) => void
   registerDuel: (won: boolean) => void
   resetProgress: () => void
+  addHistory: (entry: MatchHistoryEntry) => void
+  addMistakes: (entries: MistakeEntry[]) => void
+  clearMistake: (qid: string) => void
+  clearHistory: () => void
 }
 
 function makeId() {
@@ -43,7 +93,17 @@ const DEFAULT_PROFILE: Profile = {
   id: 'will-be-set-on-client',
   name: 'Игрок',
   avatar: '🦙',
+  frame: '',
+  victoryFx: '',
   xp: 0,
+  totalXp: 0,
+  rating: 0,
+  league: 0,
+  streak: 0,
+  bestStreak: 0,
+  bestSpeedrun: 0,
+  weeklyPoints: 0,
+  ownedItems: [],
   duelsPlayed: 0,
   duelsWon: 0,
   soloSessions: 0,
@@ -66,14 +126,15 @@ export const usePlayer = create<PlayerState>()(
     (set) => ({
       profile: { ...DEFAULT_PROFILE, id: makeId() },
       settings: { ...DEFAULT_SETTINGS },
+      history: [],
+      mistakes: [],
       updateProfile: (patch) => set((s) => ({ profile: { ...s.profile, ...patch } })),
       updateSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
-      addXp: (n) => set((s) => ({ profile: { ...s.profile, xp: Math.max(0, s.profile.xp + n) } })),
+      addXp: (n) => set((s) => ({ profile: { ...s.profile, xp: Math.max(0, s.profile.xp + n), totalXp: Math.max(0, s.profile.totalXp + n) } })),
       registerSolo: (correct, total) =>
         set((s) => ({
           profile: {
             ...s.profile,
-            xp: s.profile.xp + correct * 10,
             soloSessions: s.profile.soloSessions + 1,
             soloCorrect: s.profile.soloCorrect + correct,
             soloTotal: s.profile.soloTotal + total,
@@ -85,18 +146,87 @@ export const usePlayer = create<PlayerState>()(
             ...s.profile,
             duelsPlayed: s.profile.duelsPlayed + 1,
             duelsWon: s.profile.duelsWon + (won ? 1 : 0),
-            xp: s.profile.xp + (won ? 100 : 30),
           },
         })),
       resetProgress: () =>
-        set((s) => ({ profile: { ...DEFAULT_PROFILE, id: s.profile.id, name: s.profile.name, avatar: s.profile.avatar } })),
+        set((s) => ({
+          profile: {
+            ...DEFAULT_PROFILE,
+            id: s.profile.id,
+            name: s.profile.name,
+            avatar: s.profile.avatar,
+            frame: s.profile.frame,
+            victoryFx: s.profile.victoryFx,
+          },
+        })),
+      addHistory: (entry) =>
+        set((s) => ({ history: [entry, ...s.history.filter((h) => h.id !== entry.id)].slice(0, 20) })),
+      addMistakes: (entries) =>
+        set((s) => {
+          const byId = new Map(s.mistakes.map((m) => [m.qid, m]))
+          for (const e of entries) byId.set(e.qid, e)
+          const list = [...byId.values()].sort((a, b) => b.at - a.at).slice(0, 100)
+          return { mistakes: list }
+        }),
+      clearMistake: (qid) => set((s) => ({ mistakes: s.mistakes.filter((m) => m.qid !== qid) })),
+      clearHistory: () => set({ history: [] }),
     }),
-    { name: 'idioma-duels-player' },
+    {
+      name: 'idioma-duels-player',
+      // migracja: у старых профилей добавляем новые поля
+      merge: (persisted, current) => {
+        const p = persisted as Partial<PlayerState> | undefined
+        const merged = { ...current, ...(p ?? {}) } as PlayerState
+        merged.profile = { ...DEFAULT_PROFILE, ...current.profile, ...(p?.profile ?? {}) }
+        merged.settings = { ...DEFAULT_SETTINGS, ...current.settings, ...(p?.settings ?? {}) }
+        merged.history = p?.history ?? []
+        merged.mistakes = p?.mistakes ?? []
+        return merged
+      },
+    },
   ),
 )
 
-export function levelFromXp(xp: number) {
-  const level = Math.floor(xp / 500) + 1
-  const inLevel = xp % 500
+// Синхронизация локального профиля с серверным состоянием (XP-кошелёк, лига, серии)
+export interface ServerStats {
+  id: string
+  name: string
+  avatar: string
+  xp: number
+  totalXp: number
+  rating: number
+  wins: number
+  losses: number
+  ties: number
+  streak: number
+  bestStreak: number
+  bestSpeedrun: number
+  weeklyPoints: number
+  league: number
+  owned: string[]
+  promoted?: boolean
+}
+
+export function applyServerStats(stats: ServerStats) {
+  const s = usePlayer.getState()
+  s.updateProfile({
+    xp: stats.xp,
+    totalXp: stats.totalXp,
+    rating: stats.rating,
+    league: stats.league,
+    streak: stats.streak,
+    bestStreak: stats.bestStreak,
+    bestSpeedrun: stats.bestSpeedrun,
+    weeklyPoints: stats.weeklyPoints,
+    ownedItems: stats.owned ?? [],
+  })
+  if (stats.promoted) {
+    s.updateProfile({ league: stats.league })
+  }
+}
+
+export function levelFromXp(totalXp: number) {
+  const level = Math.floor(totalXp / 500) + 1
+  const inLevel = totalXp % 500
   return { level, inLevel, need: 500, progress: inLevel / 500 }
 }

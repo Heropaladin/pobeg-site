@@ -16,6 +16,7 @@ export interface DuelSettings {
   totalQuestions: number
   timePerQuestion: number
   distribution: Record<string, number>
+  wager?: number
 }
 
 export interface LobbyState {
@@ -27,6 +28,7 @@ export interface LobbyState {
     unitTitles: string[]
     totalQuestions: number
     timePerQuestion: number
+    wager?: number
   }
   players: { slot: 1 | 2; name: string; avatar: string }[]
 }
@@ -73,7 +75,16 @@ export interface DuelResults {
   forfeit?: boolean
   players: { slot: 1 | 2; playerId: string; name: string; avatar: string; score: number; correctCount: number; finished: boolean }[]
   summary: SummaryRow[]
-  settings: { courseName: string; courseEmoji: string; unitTitles: string[]; totalQuestions: number; timePerQuestion: number }
+  settings: {
+    courseName: string
+    courseEmoji: string
+    unitTitles: string[]
+    totalQuestions: number
+    timePerQuestion: number
+    wager?: number
+    startedAt?: number
+    finishedAt?: number
+  }
 }
 
 type Ack = { ok: boolean; error?: string } & Record<string, unknown>
@@ -118,6 +129,10 @@ export class DuelClient {
 
   async join(code: string, player: DuelPlayerInfo): Promise<void> {
     await this.emitAck('duel:join', { code: code.trim().toUpperCase(), player })
+  }
+
+  async emote(code: string, playerId: string, emoji: string): Promise<void> {
+    await this.emitAck('duel:emote', { code, playerId, emoji }, 5000)
   }
 
   async answer(code: string, playerId: string, index: number, answer: string): Promise<AnswerAck> {

@@ -1,0 +1,22 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { earnXp } from '@/lib/server/players'
+
+// POST /api/player/earn — начисление XP (соло, спринт)
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json()
+    const { stats, promoted } = await earnXp({
+      playerId: String(body.playerId ?? ''),
+      name: body.name ? String(body.name) : undefined,
+      avatar: body.avatar ? String(body.avatar) : undefined,
+      xp: Number(body.xp ?? 0),
+      speedrunScore: body.speedrunScore !== undefined ? Number(body.speedrunScore) : undefined,
+    })
+    return NextResponse.json({ stats, promoted })
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Не удалось начислить XP' },
+      { status: 400 },
+    )
+  }
+}

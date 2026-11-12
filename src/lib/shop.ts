@@ -1,0 +1,122 @@
+// Каталог магазина: премиум-аватары, рамки ника, победные анимации, наборы эмодзи.
+// Покупается за XP (серверный кошелёк), владение хранится на сервере.
+
+export type ShopItemType = 'avatar' | 'frame' | 'fx' | 'pack'
+
+export interface ShopItem {
+  id: string
+  type: ShopItemType
+  name: string
+  price: number
+  desc: string
+  // avatar — сам эмодзи; frame — css-классы кольца; fx — css-класс анимации; pack — эмодзи-набор
+  data: string
+  preview: string
+}
+
+export const PREMIUM_AVATARS = ['🐉', '🦈', '🐺', '🦅', '🐬', '🐐']
+
+export const FRAME_STYLES: Record<string, { className: string; label: string }> = {
+  'frame-none': { className: '', label: 'Без рамки' },
+  'frame-gold': {
+    className: 'ring-[3px] ring-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.55)]',
+    label: 'Золотая',
+  },
+  'frame-fire': {
+    className:
+      'ring-[3px] ring-orange-500 shadow-[0_0_12px_rgba(249,115,22,0.6)] bg-gradient-to-r from-orange-100 to-red-100',
+    label: 'Огненная',
+  },
+  'frame-neon': {
+    className:
+      'ring-[3px] ring-teal-400 shadow-[0_0_14px_rgba(45,212,191,0.75)] animate-pulse-soft',
+    label: 'Неон',
+  },
+}
+
+export const FX_STYLES: Record<string, { label: string; emojiRain: string[] }> = {
+  'fx-none': { label: 'Без анимации', emojiRain: [] },
+  'fx-confetti': { label: 'Конфетти', emojiRain: ['🎉', '🎊', '✨', '🥳', '⭐', '🎈'] },
+  'fx-fireworks': { label: 'Салют', emojiRain: ['🎆', '🎇', '💥', '✨', '🌟', '⚡'] },
+}
+
+export const BASE_EMOTES = ['👍', '🔥', '😅', '😱', '🤣', '😭', '💪', '🤝']
+export const MEME_EMOTES = ['😎', '🤡', '💀', '🫠', '😈', '🐢', '🚀', '🧠']
+
+// Возможные ставки на дуэль (XP с серверного кошелька, победитель забирает банк)
+export const WAGER_OPTIONS = [0, 25, 50, 100, 200]
+
+export const SHOP_ITEMS: ShopItem[] = [
+  ...PREMIUM_AVATARS.map((emoji) => ({
+    id: `avatar-${emoji}`,
+    type: 'avatar' as const,
+    name: `Аватар ${emoji}`,
+    price: 150,
+    desc: 'Редкий аватар для профиля и дуэлей',
+    data: emoji,
+    preview: emoji,
+  })),
+  {
+    id: 'frame-gold',
+    type: 'frame',
+    name: 'Золотая рамка',
+    price: 150,
+    desc: 'Сияющая золотая рамка вокруг аватара',
+    data: 'frame-gold',
+    preview: '🖼️',
+  },
+  {
+    id: 'frame-fire',
+    type: 'frame',
+    name: 'Огненная рамка',
+    price: 250,
+    desc: 'Аватар в языках пламени',
+    data: 'frame-fire',
+    preview: '🔥',
+  },
+  {
+    id: 'frame-neon',
+    type: 'frame',
+    name: 'Неоновая рамка',
+    price: 400,
+    desc: 'Пульсирующий неон для самых стильных',
+    data: 'frame-neon',
+    preview: '💎',
+  },
+  {
+    id: 'fx-confetti',
+    type: 'fx',
+    name: 'Конфетти',
+    price: 200,
+    desc: 'Победная анимация с конфетти на экране итогов',
+    data: 'fx-confetti',
+    preview: '🎊',
+  },
+  {
+    id: 'fx-fireworks',
+    type: 'fx',
+    name: 'Салют',
+    price: 350,
+    desc: 'Грандиозный салют в честь победы',
+    data: 'fx-fireworks',
+    preview: '🎆',
+  },
+  {
+    id: 'pack-meme',
+    type: 'pack',
+    name: 'Мем-набор',
+    price: 100,
+    desc: 'Дополнительные эмодзи для реакций в дуэли',
+    data: 'pack-meme',
+    preview: '🎭',
+  },
+]
+
+export function frameClassFor(frameId: string | undefined): string {
+  if (!frameId) return ''
+  return FRAME_STYLES[frameId]?.className ?? ''
+}
+
+export function emotesForPlayer(ownedItems: string[]): string[] {
+  return ownedItems.includes('pack-meme') ? [...BASE_EMOTES, ...MEME_EMOTES] : BASE_EMOTES
+}

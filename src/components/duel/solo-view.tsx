@@ -1,15 +1,16 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Label } from '@/components/ui/label'
 import { QuizSetupFields } from './quiz-setup-fields'
 import { QuizRunner } from './quiz-runner'
+import { SpeedrunRunner } from './speedrun-runner'
 import { api, distributionToPayload } from '@/lib/api'
 import { usePlayer } from '@/lib/player'
-import type { CourseWithUnits, GeneratedSet, QuestionTopic } from '@/lib/types'
-import { Loader2, Zap } from 'lucide-react'
+import type { CourseWithUnits, GeneratedSet, QuestionTopic, QuizQuestion } from '@/lib/types'
+import { BookX, Loader2, Timer, Zap } from 'lucide-react'
 
 export interface SoloPreset {
   courseId: string
@@ -17,22 +18,29 @@ export interface SoloPreset {
   key: number
 }
 
+type SoloMode = 'classic' | 'sprint' | 'mistakes'
+
 interface SoloViewProps {
   preset: SoloPreset | null
   onPresetConsumed: () => void
 }
 
-// Вкладка «Соло»: настройка тренировки → вопросы → результаты
+const SPRINT_TOTAL = 50 // подбираем с запасом: за 60 секунд столько не решить
+
+// Вкладка «Соло»: режимы (классика / спринт / ошибки) → вопросы → результаты
 export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
   const settings = usePlayer((s) => s.settings)
+  const mistakes = usePlayer((s) => s.mistakes)
+  const profile = usePlayer((s) => s.profile)
 
+  const [mode, setMode] = useState<SoloMode>('classic')
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
   const [courseId, setCourseId] = useState('')
   const [unitIds, setUnitIds] = useState<string[]>([])
   const [total, setTotal] = useState(10)
   const [timer, setTimer] = useState(settings.soloTimer)
   const [dist, setDist] = useState<Partial<Record<QuestionTopic, number>>>({})
-  const [genSet, setGenSet] = useState<GeneratedSet | null>(null)
+  const [runSet, setRunSet] = useState<{ questions: QuizQuestion[]; title: string; subtitle: string; key: string } | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -53,145 +61,308 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
     }
   }, [])
 
-  // Пресет со страницы юнита: выбрать и сразу начать
+  // Пресет со страницы юнита: выбрать и сразу начать классику
   useEffect(() => {
     if (!preset) return
     autoStartRef.current = true
+    setMode('classic')
     setCourseId(preset.courseId)
     setUnitIds(preset.unitIds)
-    setGenSet(null)
+    setRunSet(null)
     setError('')
   }, [preset])
 
   const generate = useCallback(
-    async (cfgCourseId: string, cfgUnitIds: string[]) => {
+    async (cfgCourseId: string, cfgUnitIds: string[], cfgTotal: number, cfgTimer: number) => {
       if (!cfgCourseId || !cfgUnitIds.length) return
       setLoading(true)
       setError('')
       try {
-        const res = await api.generateQuestions({
+        const res: GeneratedSet = await api.generateQuestions({
           courseId: cfgCourseId,
           unitIds: cfgUnitIds,
-          totalQuestions: total,
-          timePerQuestion: timer,
+          totalQuestions: cfgTotal,
+          timePerQuestion: cfgTimer,
           distribution: distributionToPayload(dist),
         })
-        setGenSet(res)
+        setRunSet({
+          questions: res.questions.map((q) => ({ ...q, speechLang: q.speechLang || res.course.speechLang })),
+          title: mode === 'sprint' ? `⏱ Спринт 60с: ${res.course.name}` : `⚡ Соло: ${res.course.name}`,
+          subtitle: res.units.map((u) => u.title).join(' · '),
+          key: res.questions.map((q) => q.id).join('-'),
+        })
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Не удалось собрать вопросы')
       } finally {
         setLoading(false)
       }
     },
-    [total, timer, dist],
+    [dist, mode],
   )
+
+  // Спринт: случайные юниты текущего курса, с запасом вопросов
+  const startSprint = useCallback(() => {
+    if (!courseId) {
+      setError('Выберите курс')
+      return
+    }
+    const course = courses?.find((c) => c.id === courseId)
+    const ids = course?.units.map((u) => u.id) ?? []
+    if (!ids.length) {
+      setError('В курсе пока нет юнитов с вопросами')
+      return
+    }
+    void generate(courseId, ids, SPRINT_TOTAL, 10)
+  }, [courseId, courses, generate])
+
+  // Работа над ошибками: вопросы по сохранённым id
+  const startMistakes = useCallback(async () => {
+    if (!mistakes.length) return
+    setLoading(true)
+    setError('')
+    try {
+      const res = await api.getQuestionsByIds(mistakes.map((m) => m.qid))
+      if (!res.questions.length) {
+        setError('Вопросы из списка ошибок больше не существуют. Список очищен.')
+        usePlayer.getState().mistakes.forEach((m) => usePlayer.getState().clearMistake(m.qid))
+        return
+      }
+      const valid = new Set(res.questions.map((q) => q.id))
+      // вычищаем несуществующие вопросы из списка
+      for (const m of mistakes) if (!valid.has(m.qid)) usePlayer.getState().clearMistake(m.qid)
+      setRunSet({
+        questions: res.questions.map((q) => ({ ...q, speechLang: q.speechLang || 'es-ES' })),
+        title: '🩹 Работа над ошибками',
+        subtitle: `${res.questions.length} вопросов, в которых вы ошибались`,
+        key: `mistakes-${Date.now()}`,
+      })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось загрузить вопросы')
+    } finally {
+      setLoading(false)
+    }
+  }, [mistakes])
 
   // Автостарт после применения пресета (когда курсы уже загружены)
   useEffect(() => {
-    if (!preset || !courses || loading || genSet) return
+    if (!preset || !courses || loading || runSet) return
     if (!autoStartRef.current) return
     const course = courses.find((c) => c.id === preset.courseId)
     if (!course) return
     autoStartRef.current = false
     onPresetConsumed()
-    void generate(preset.courseId, preset.unitIds)
+    void generate(preset.courseId, preset.unitIds, total, timer)
+     
   }, [preset, courses])
 
-  const course = courses?.find((c) => c.id === courseId)
-
-  const toggleUnit = (id: string) =>
-    setUnitIds((prev) => (prev.includes(id) ? prev.filter((u) => u !== id) : [...prev, id]))
-
   const restart = () => {
-    setGenSet(null)
-    void generate(courseId, unitIds)
+    setRunSet(null)
+    if (mode === 'mistakes') void startMistakes()
+    else if (mode === 'sprint') startSprint()
+    else void generate(courseId, unitIds, total, timer)
   }
 
-  if (genSet) {
+  const modes: { id: SoloMode; label: string; icon: typeof Zap; hint: string; disabled?: boolean }[] = useMemo(
+    () => [
+      { id: 'classic', label: 'Классика', icon: Zap, hint: 'обычная тренировка по выбранным юнитам' },
+      { id: 'sprint', label: 'Спринт 60с', icon: Timer, hint: 'максимум ответов за 60 секунд, без права на ошибку' },
+      {
+        id: 'mistakes',
+        label: `Ошибки${mistakes.length ? ` (${mistakes.length})` : ''}`,
+        icon: BookX,
+        hint: 'ваши ошибки из дуэлей и тренировок',
+        disabled: !mistakes.length,
+      },
+    ],
+    [mistakes.length],
+  )
+
+  if (runSet) {
+    if (mode === 'sprint') {
+      return (
+        <SpeedrunRunner
+          key={runSet.key}
+          questions={runSet.questions}
+          soundOn={settings.sound}
+          speechRate={settings.speechRate}
+          onExit={() => setRunSet(null)}
+          onRestart={restart}
+        />
+      )
+    }
     return (
       <QuizRunner
-        key={genSet.questions.map((q) => q.id).join('-')}
-        title={`⚡ Соло: ${genSet.course.name}`}
-        subtitle={genSet.units.map((u) => u.title).join(' · ')}
-        questions={genSet.questions.map((q) => ({ ...q, speechLang: q.speechLang || genSet.course.speechLang }))}
-        timePerQuestion={timer}
+        key={runSet.key}
+        title={runSet.title}
+        subtitle={runSet.subtitle}
+        questions={runSet.questions}
+        timePerQuestion={mode === 'mistakes' ? timer : timer}
         soundOn
         speechRate={settings.speechRate}
-        onExit={() => setGenSet(null)}
+        onExit={() => setRunSet(null)}
         onRestart={restart}
       />
     )
   }
 
+  const course = courses?.find((c) => c.id === courseId)
+
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">⚡ Соло-практика</h1>
-        <p className="text-sm text-gray-500">Тренируйтесь в своём темпе: лексика, грамматика, аудирование и перевод</p>
+        <p className="text-sm text-gray-500">Тренировка в своём темпе, спринт и работа над ошибками</p>
       </div>
 
-      <div className="rounded-3xl border border-orange-100 bg-white p-4 sm:p-6 shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
-        <QuizSetupFields
-          courses={courses}
-          courseId={courseId}
-          onCourseChange={(id) => {
-            setCourseId(id)
-            setUnitIds([])
-          }}
-          unitIds={unitIds}
-          onToggleUnit={toggleUnit}
-          onSelectAllUnits={(ids) => setUnitIds(ids)}
-          total={total}
-          onTotalChange={setTotal}
-          totalOptions={[5, 10, 15, 20, 30]}
-          distribution={dist}
-          onDistributionChange={setDist}
-        />
-
-        {/* Таймер */}
-        <div className="mt-5 space-y-1.5">
-          <Label className="font-bold text-gray-700">Таймер на вопрос</Label>
-          <Select
-            value={String(timer)}
-            onValueChange={(v) => {
-              setTimer(Number(v))
-              usePlayer.getState().updateSettings({ soloTimer: Number(v) })
+      {/* Режимы */}
+      <div className="mb-4 grid grid-cols-3 gap-2">
+        {modes.map((m) => (
+          <button
+            key={m.id}
+            type="button"
+            disabled={m.disabled}
+            onClick={() => {
+              setMode(m.id)
+              setError('')
             }}
+            title={m.disabled ? 'Пока нет сохранённых ошибок' : m.hint}
+            className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-2xl border-2 p-2 text-center transition disabled:cursor-not-allowed disabled:opacity-40 ${
+              mode === m.id
+                ? 'border-teal-500 bg-teal-50 text-teal-700 shadow-sm'
+                : 'border-orange-100 bg-white text-gray-600 hover:border-teal-300'
+            }`}
           >
-            <SelectTrigger className="h-12 rounded-2xl border-2 border-orange-100 bg-white font-bold">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="0">Без таймера</SelectItem>
-              <SelectItem value="15">15 секунд (+бонус за скорость)</SelectItem>
-              <SelectItem value="25">25 секунд (+бонус за скорость)</SelectItem>
-              <SelectItem value="40">40 секунд (+бонус за скорость)</SelectItem>
-              <SelectItem value="60">60 секунд (+бонус за скорость)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        {error && (
-          <div className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-600">
-            {error}
-          </div>
-        )}
-
-        <Button
-          onClick={() => void generate(courseId, unitIds)}
-          disabled={loading || !unitIds.length}
-          className="mt-5 h-14 w-full rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
-        >
-          {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Zap className="mr-2 h-5 w-5" />}
-          {loading ? 'Собираем вопросы…' : unitIds.length ? `Начать тренировку (${unitIds.length} ${unitIds.length === 1 ? 'юнит' : 'юн.'})` : 'Выберите юниты'}
-        </Button>
-
-        <p className="mt-3 text-center text-xs text-gray-400">
-          ⭐ 100 очков за верный ответ + до 50 бонусом за скорость. За каждый верный ответ — 10 XP в профиль.
-        </p>
+            <m.icon className="h-5 w-5" />
+            <span className="text-xs font-black leading-tight">{m.label}</span>
+          </button>
+        ))}
       </div>
+      <p className="mb-4 text-center text-[11px] font-semibold text-gray-400">
+        {modes.find((m) => m.id === mode)?.hint}
+        {profile.bestSpeedrun > 0 && mode === 'sprint' && ` · ваш рекорд: ${profile.bestSpeedrun}`}
+      </p>
 
-      {course && (
+      {mode !== 'mistakes' && (
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 sm:p-6 shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+          <QuizSetupFields
+            courses={courses}
+            courseId={courseId}
+            onCourseChange={(id) => {
+              setCourseId(id)
+              setUnitIds([])
+            }}
+            unitIds={unitIds}
+            onToggleUnit={(id) => setUnitIds((prev) => (prev.includes(id) ? prev.filter((u) => u !== id) : [...prev, id]))}
+            onSelectAllUnits={(ids) => setUnitIds(ids)}
+            total={total}
+            onTotalChange={setTotal}
+            totalOptions={[5, 10, 15, 20, 30]}
+            distribution={mode === 'sprint' ? {} : dist}
+            onDistributionChange={setDist}
+          />
+
+          {mode === 'classic' && (
+            <div className="mt-5 space-y-1.5">
+              <Label className="font-bold text-gray-700">Таймер на вопрос</Label>
+              <Select
+                value={String(timer)}
+                onValueChange={(v) => {
+                  setTimer(Number(v))
+                  usePlayer.getState().updateSettings({ soloTimer: Number(v) })
+                }}
+              >
+                <SelectTrigger className="h-12 rounded-2xl border-2 border-orange-100 bg-white font-bold">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">Без таймера</SelectItem>
+                  <SelectItem value="15">15 секунд (+бонус за скорость)</SelectItem>
+                  <SelectItem value="25">25 секунд (+бонус за скорость)</SelectItem>
+                  <SelectItem value="40">40 секунд (+бонус за скорость)</SelectItem>
+                  <SelectItem value="60">60 секунд (+бонус за скорость)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-600">
+              {error}
+            </div>
+          )}
+
+          {mode === 'classic' && (
+            <Button
+              onClick={() => void generate(courseId, unitIds, total, timer)}
+              disabled={loading || !unitIds.length}
+              className="mt-5 h-14 w-full rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+            >
+              {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Zap className="mr-2 h-5 w-5" />}
+              {loading ? 'Собираем вопросы…' : unitIds.length ? `Начать тренировку (${unitIds.length} ${unitIds.length === 1 ? 'юнит' : 'юн.'})` : 'Выберите юниты'}
+            </Button>
+          )}
+
+          {mode === 'sprint' && (
+            <>
+              <div className="mt-4 rounded-2xl bg-orange-50 p-3 text-xs font-semibold text-orange-800">
+                ⏱ 60 секунд на всё. Ошибка или таймаут (10с на вопрос) — спринт сразу заканчивается. +5 XP за каждый
+                верный ответ. Вопросы берутся из всех юнитов курса.
+              </div>
+              <Button
+                onClick={startSprint}
+                disabled={loading || !courseId}
+                className="mt-4 h-14 w-full rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+              >
+                {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Timer className="mr-2 h-5 w-5" />}
+                {loading ? 'Собираем вопросы…' : 'Старт спринта!'}
+              </Button>
+            </>
+          )}
+
+          {mode === 'classic' && (
+            <p className="mt-3 text-center text-xs text-gray-400">
+              ⭐ 100 очков за верный ответ + до 50 бонусом за скорость. За каждый верный ответ — 10 XP на кошелёк.
+            </p>
+          )}
+        </div>
+      )}
+
+      {mode === 'mistakes' && (
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 sm:p-6 shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+          <p className="text-sm font-semibold text-gray-600">
+            Здесь собираются все вопросы, в которых вы ошиблись в дуэлях и тренировках. Верный ответ убирает вопрос из
+            списка. Ошибок сейчас: <b>{mistakes.length}</b>
+          </p>
+          {mistakes.length > 0 && (
+            <div className="mt-3 max-h-64 space-y-1.5 overflow-y-auto pr-1">
+              {mistakes.slice(0, 30).map((m) => (
+                <div key={m.qid} className="rounded-xl bg-gray-50 px-3 py-2 text-xs">
+                  <div className="truncate font-bold text-gray-700">{m.prompt}</div>
+                  <div className="mt-0.5 text-teal-600">
+                    верно: <b>{m.correct}</b>
+                    {m.your && <span className="ml-2 text-red-400">вы: {m.your}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {error && (
+            <div className="mt-4 rounded-2xl border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-600">
+              {error}
+            </div>
+          )}
+          <Button
+            onClick={() => void startMistakes()}
+            disabled={loading || !mistakes.length}
+            className="mt-4 h-14 w-full rounded-2xl bg-teal-500 text-lg font-black shadow-lg shadow-teal-200 hover:bg-teal-600 disabled:opacity-50"
+          >
+            {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <BookX className="mr-2 h-5 w-5" />}
+            {loading ? 'Загружаем…' : `Отработать ошибки (${mistakes.length})`}
+          </Button>
+        </div>
+      )}
+
+      {course && mode !== 'mistakes' && (
         <p className="mt-3 text-center text-xs text-gray-400">
           Озвучка аудирования: {course.speechLang} · синтез речи браузера
         </p>
