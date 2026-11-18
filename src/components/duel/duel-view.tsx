@@ -68,7 +68,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 
   const [lobby, setLobby] = useState<LobbyState | null>(null)
   const [countdown, setCountdown] = useState<number | null>(null)
-  const [matchQuestions, setMatchQuestions] = useState<{ q: import('@/lib/duel-client').DuelQuestion; startedAt: number } | null>(null)
+  const [matchQuestions, setMatchQuestions] = useState<{ q: import('@/lib/duel-client').DuelQuestion[]; startedAt: number } | null>(null)
   const [oppProgress, setOppProgress] = useState<OpponentProgress>({ index: 0, score: 0, correctCount: 0, finished: false })
   const [results, setResults] = useState<DuelResults | null>(null)
   const [rematchBusy, setRematchBusy] = useState(false)

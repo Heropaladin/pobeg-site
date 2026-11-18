@@ -97,7 +97,8 @@ export interface DuelResults {
   }
 }
 
-type Ack = { ok: boolean; error?: string } & Record<string, unknown>
+// Базовая форма ack-ответа socket.io (без index-сигнатуры, чтобы подходили интерфейсы)
+type Ack = { ok: boolean; error?: string }
 
 export class DuelClient {
   private socket: Socket | null = null

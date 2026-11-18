@@ -18,7 +18,10 @@ export async function POST(req: NextRequest) {
     const ids: string[] = Array.isArray(body.ids) ? body.ids.map(String).slice(0, 100) : []
     if (!ids.length) return NextResponse.json({ questions: [] })
 
-    const rows = await db.question.findMany({ where: { id: { in: ids } } })
+    const rows = await db.question.findMany({
+      where: { id: { in: ids } },
+      include: { unit: { include: { course: true } } },
+    })
     const byId = new Map(rows.map((q) => [q.id, q]))
     const ordered = ids.map((id) => byId.get(id)).filter((q): q is NonNullable<typeof q> => Boolean(q))
 
@@ -38,6 +41,7 @@ export async function POST(req: NextRequest) {
         explanation: q.explanation,
         audioText: q.audioText,
         audioUrl: q.audioUrl,
+        speechLang: q.unit?.course?.speechLang || 'es-ES',
       }
     })
 

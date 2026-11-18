@@ -57,6 +57,8 @@ export interface QuestionItem {
   audioText: string
   audioUrl: string
   imageUrl: string
+  /** Язык озвучки курса — приходит из /api/questions/by-ids */
+  speechLang?: string
 }
 
 export interface UnitDetail {
@@ -79,7 +81,7 @@ export interface QuizQuestion {
   prompt: string
   options: string[] | null
   audioText: string
-  audioUrl?: string
+  audioUrl?: string | null
   speechLang: string
   imageUrl?: string | null
   correctAnswer?: string
