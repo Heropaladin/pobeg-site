@@ -31,6 +31,7 @@ export interface WordItem {
   translation: string
   transcription: string
   example: string
+  audioUrl: string
 }
 
 export interface GrammarExample {
@@ -54,6 +55,7 @@ export interface QuestionItem {
   correctAnswer: string
   explanation: string
   audioText: string
+  audioUrl: string
   imageUrl: string
 }
 
@@ -77,6 +79,7 @@ export interface QuizQuestion {
   prompt: string
   options: string[] | null
   audioText: string
+  audioUrl?: string
   speechLang: string
   imageUrl?: string | null
   correctAnswer?: string

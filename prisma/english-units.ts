@@ -12,6 +12,8 @@ export type WordSeed = {
   translation: string;
   transcription: string;
   example: string;
+  /** Путь к своему аудиофайлу слова (иначе TTS по term) */
+  audioUrl?: string;
 };
 
 export type GrammarSeed = {
@@ -28,6 +30,8 @@ export type QuestionSeed = {
   correctAnswer: string;
   explanation: string;
   audioText?: string;
+  /** Путь к своему аудиофайлу (иначе TTS по audioText) */
+  audioUrl?: string;
 };
 
 export type UnitSeed = {

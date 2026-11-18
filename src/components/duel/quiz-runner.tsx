@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { QuestionCard } from './question-card'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic, type QuizQuestion } from '@/lib/types'
-import { speak, stopSpeak } from '@/lib/speech'
+import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
 import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
@@ -90,7 +90,7 @@ function QuizStep({
       })
       setPhase('revealed')
       if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
-      stopSpeak()
+      stopQuestionAudio()
       onSettled({ correct: isCorrect, gained, answer })
     },
     [q, soundOn, timePerQuestion, onSettled],
@@ -113,7 +113,7 @@ function QuizStep({
   // Озвучка аудирования
   useEffect(() => {
     if (q.type !== 'LISTENING') return
-    const t = setTimeout(() => speak(q.audioText, q.speechLang, speechRate), 350)
+    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, speechRate), 350)
     return () => clearTimeout(t)
   }, [])
 
@@ -136,7 +136,7 @@ function QuizStep({
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
-          onReplay={() => q.type === 'LISTENING' && speak(q.audioText, q.speechLang, speechRate)}
+          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, speechRate)}
         />
 
         {phase === 'revealed' && reveal && (

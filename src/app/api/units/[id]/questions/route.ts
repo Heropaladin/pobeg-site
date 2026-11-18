@@ -15,6 +15,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const correctAnswer = String(body.correctAnswer ?? '').trim()
     const explanation = String(body.explanation ?? '').trim()
     const audioText = String(body.audioText ?? '').trim()
+    const audioUrl = String(body.audioUrl ?? '').trim()
     const imageUrl = String(body.imageUrl ?? '').trim()
     const options: string[] = Array.isArray(body.options)
       ? body.options.map((o: unknown) => String(o).trim()).filter(Boolean)
@@ -32,8 +33,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         return NextResponse.json({ error: 'Правильный ответ должен совпадать с одним из вариантов' }, { status: 400 })
       }
     }
-    if (type === 'LISTENING' && !audioText) {
-      return NextResponse.json({ error: 'Для аудирования укажите текст, который нужно произнести' }, { status: 400 })
+    if (type === 'LISTENING' && !audioText && !audioUrl) {
+      return NextResponse.json({ error: 'Для аудирования укажите аудиофайл (URL) или текст для озвучки' }, { status: 400 })
     }
 
     const unit = await db.unit.findUnique({ where: { id } })
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         correctAnswer,
         explanation,
         audioText,
+        audioUrl,
         imageUrl,
       },
     })

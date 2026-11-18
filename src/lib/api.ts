@@ -79,6 +79,7 @@ export const api = {
       correctAnswer: string
       explanation?: string
       audioText?: string
+      audioUrl?: string
       imageUrl?: string
     },
   ) =>

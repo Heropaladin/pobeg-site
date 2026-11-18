@@ -7,7 +7,7 @@ import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
 import { isTextAnswerCorrect } from './quiz-runner'
 import { sfx } from '@/lib/sound'
-import { speak, stopSpeak } from '@/lib/speech'
+import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { X } from 'lucide-react'
 
 const SPRINT_SECONDS = 60
@@ -40,7 +40,7 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
   const finish = useCallback(() => {
     if (finishedRef.current) return
     finishedRef.current = true
-    stopSpeak()
+    stopQuestionAudio()
     setFinished(true)
     if (soundOn) sfx.finish()
     // Начисляем XP на серверный кошелёк (один раз)
@@ -108,7 +108,7 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
   // Озвучка аудирования
   useEffect(() => {
     if (q?.type === 'LISTENING') {
-      const t = setTimeout(() => speak(q.audioText, q.speechLang, speechRate), 250)
+      const t = setTimeout(() => playQuestionAudio(q, q.speechLang, speechRate), 250)
       return () => clearTimeout(t)
     }
   }, [q, speechRate])
@@ -185,7 +185,7 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
           onSelect={(opt) => settle(opt === q.correctAnswer)}
           onTypedChange={setTyped}
           onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''))}
-          onReplay={() => q.type === 'LISTENING' && speak(q.audioText, q.speechLang, speechRate)}
+          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, speechRate)}
         />
       </div>
 

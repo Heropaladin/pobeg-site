@@ -44,6 +44,7 @@ model Word {
   translation   String // перевод
   transcription String @default("")
   example       String @default("") // пример употребления
+  audioUrl      String @default("") // путь к своему аудиофайлу слова (иначе TTS)
   order         Int    @default(0)
 
   @@index([unitId])
@@ -74,6 +75,7 @@ model Question {
   correctAnswer String // правильный ответ (для TEXT_INPUT — в нижнем регистре; варианты через |)
   explanation   String   @default("")
   audioText     String   @default("") // текст, который произносится для LISTENING
+  audioUrl      String   @default("") // путь к своему аудиофайлу (иначе TTS по audioText)
   imageUrl      String   @default("") // картинка к вопросу (например, лого булочной «Галлины»)
   createdAt     DateTime @default(now())
 

@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
+import { playWordAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionTopic, type QuestionType, type UnitDetail } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
@@ -99,8 +100,8 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
                 {unit.words.map((w) => (
                   <div key={w.id} className="flex items-start gap-3 rounded-2xl p-2 transition hover:bg-orange-50/50">
                     <button
-                      onClick={() => speak(w.term, unit.course.speechLang, settings.speechRate)}
-                      aria-label={`Произнести ${w.term}`}
+                      onClick={() => playWordAudio(w, unit.course.speechLang, settings.speechRate)}
+                      aria-label={`Прослушать ${w.term}`}
                       className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
                     >
                       <Volume2 className="h-4 w-4" />
@@ -108,6 +109,14 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-2">
                         <span className="font-black text-gray-900">{w.term}</span>
+                        {w.audioUrl && (
+                          <span
+                            className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-600"
+                            title="Озвучено голосом автора курса"
+                          >
+                            🎧 голос
+                          </span>
+                        )}
                         {w.transcription && <span className="text-xs text-gray-400">{w.transcription}</span>}
                       </div>
                       <div className="text-sm font-bold text-teal-700">{w.translation}</div>
@@ -215,6 +224,7 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
     correctAnswer: '',
     explanation: '',
     audioText: '',
+    audioUrl: '',
     imageUrl: '',
   })
 
@@ -299,8 +309,8 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
       toast({ title: 'Правильный ответ должен совпадать с одним из вариантов' })
       return
     }
-    if (qForm.type === 'LISTENING' && !qForm.audioText.trim()) {
-      toast({ title: 'Укажите текст, который произнесёт робот' })
+    if (qForm.type === 'LISTENING' && !qForm.audioText.trim() && !qForm.audioUrl.trim()) {
+      toast({ title: 'Укажите аудиофайл (URL) или текст, который произнесёт робот' })
       return
     }
     const ok = await run(
@@ -313,11 +323,12 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
           correctAnswer: qForm.correctAnswer,
           explanation: qForm.explanation,
           audioText: qForm.audioText,
+          audioUrl: qForm.audioUrl,
           imageUrl: qForm.imageUrl,
         }),
       'Вопрос добавлен',
     )
-    if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '', imageUrl: '' })
+    if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '', audioUrl: '', imageUrl: '' })
   }
 
   const inputCls = 'h-11 rounded-2xl'
@@ -483,12 +494,20 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
             />
           )}
           {qForm.type === 'LISTENING' && (
-            <Input
-              value={qForm.audioText}
-              onChange={(e) => setQForm({ ...qForm, audioText: e.target.value })}
-              placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
-              className={inputCls}
-            />
+            <>
+              <Input
+                value={qForm.audioText}
+                onChange={(e) => setQForm({ ...qForm, audioText: e.target.value })}
+                placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
+                className={inputCls}
+              />
+              <Input
+                value={qForm.audioUrl}
+                onChange={(e) => setQForm({ ...qForm, audioUrl: e.target.value })}
+                placeholder="Свой аудиофайл вместо робота (необязательно): /audio/unit1/01.mp3 или https://…"
+                className={inputCls}
+              />
+            </>
           )}
           <Input
             value={qForm.correctAnswer}

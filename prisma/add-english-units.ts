@@ -16,7 +16,9 @@ const prisma = new PrismaClient();
 function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
   const prompts = new Set<string>();
   for (const q of questions) {
-    if (prompts.has(q.prompt)) {
+    // LISTENING-вопросы сознательно используют один общий prompt («Прослушай фразу…»),
+    // поэтому дубликаты разрешены для аудирования
+    if (prompts.has(q.prompt) && q.type !== 'LISTENING') {
       throw new Error(`[${unitTitle}] Дублирующийся prompt: «${q.prompt}»`);
     }
     prompts.add(q.prompt);
@@ -32,16 +34,14 @@ function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
       if (!q.options.includes(q.correctAnswer)) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer не совпадает ни с одним вариантом`);
       }
-      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0)) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText`);
+      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0) && !q.audioUrl) {
+        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText или audioUrl`);
       }
     } else if (q.type === 'TEXT_INPUT') {
       if (q.options) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть options`);
       }
-      if (q.correctAnswer !== q.correctAnswer.toLowerCase()) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer у TEXT_INPUT должен быть в нижнем регистре`);
-      }
+      // Регистр не важен — сравнение ответов регистронезависимо (answer-match)
       if (q.audioText) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioText`);
       }
@@ -87,6 +87,7 @@ async function main(): Promise<void> {
             translation: w.translation,
             transcription: w.transcription,
             example: w.example,
+            audioUrl: w.audioUrl ?? '',
             order: wi,
           })),
         },
@@ -107,6 +108,7 @@ async function main(): Promise<void> {
             correctAnswer: q.correctAnswer,
             explanation: q.explanation,
             audioText: q.audioText ?? '',
+            audioUrl: q.audioUrl ?? '',
           })),
         },
       },

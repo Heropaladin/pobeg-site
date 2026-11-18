@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { QuestionCard } from './question-card'
 import { PlayerAvatar } from './player-avatar'
 import type { AnswerAck, DuelQuestion, LobbyState, OpponentProgress } from '@/lib/duel-client'
-import { speak, stopSpeak } from '@/lib/speech'
+import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
 import { isTextAnswerCorrect } from './quiz-runner'
 import { Smile, Swords } from 'lucide-react'
@@ -74,7 +74,7 @@ function DuelStep({
   useEffect(() => {
     return () => {
       if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
-      stopSpeak()
+      stopQuestionAudio()
     }
   }, [])
 
@@ -94,7 +94,7 @@ function DuelStep({
         })
         setPhase('revealed')
         if (soundOn) (ack.correct ? sfx.correct : sfx.wrong)()
-        stopSpeak()
+        stopQuestionAudio()
         onAcked(ack)
         if (!ack.finished) {
           if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current)
@@ -126,7 +126,7 @@ function DuelStep({
   // Озвучка аудирования
   useEffect(() => {
     if (q.type !== 'LISTENING') return
-    const t = setTimeout(() => speak(q.audioText, q.speechLang, speechRate), 300)
+    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, speechRate), 300)
     return () => clearTimeout(t)
   }, [])
 
@@ -149,7 +149,7 @@ function DuelStep({
         }}
         onTypedChange={setTyped}
         onSubmitTyped={() => void submit(typed)}
-        onReplay={() => q.type === 'LISTENING' && speak(q.audioText, q.speechLang, speechRate)}
+        onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, speechRate)}
       />
 
       {phase === 'revealed' && reveal && (

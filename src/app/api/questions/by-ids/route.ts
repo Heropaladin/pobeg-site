@@ -37,6 +37,7 @@ export async function POST(req: NextRequest) {
         correctAnswer: q.correctAnswer,
         explanation: q.explanation,
         audioText: q.audioText,
+        audioUrl: q.audioUrl,
       }
     })
 

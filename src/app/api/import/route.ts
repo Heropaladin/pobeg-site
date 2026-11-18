@@ -24,6 +24,7 @@ interface ImportedQuestion {
   correctAnswer?: unknown
   explanation?: unknown
   audioText?: unknown
+  audioUrl?: unknown
 }
 interface ImportedUnit {
   title?: unknown
@@ -128,6 +129,7 @@ export async function POST(req: NextRequest) {
               correctAnswer,
               explanation: String(q.explanation ?? '').trim(),
               audioText: String(q.audioText ?? '').trim(),
+              audioUrl: String(q.audioUrl ?? '').trim(),
             },
           })
           stats.questions++

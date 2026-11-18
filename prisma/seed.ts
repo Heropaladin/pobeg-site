@@ -8,6 +8,7 @@ process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
 
 import { PrismaClient } from '@prisma/client';
 import { extraEnglishUnits } from './english-units';
+import { englishUnit1 } from './english-unit1';
 
 const prisma = new PrismaClient();
 
@@ -22,6 +23,7 @@ type WordSeed = {
   translation: string;
   transcription: string;
   example: string; // "Предложение на языке — перевод"
+  audioUrl?: string; // путь к своему аудиофайлу слова (иначе TTS)
 };
 
 type GrammarSeed = {
@@ -38,6 +40,7 @@ type QuestionSeed = {
   correctAnswer: string;
   explanation: string;
   audioText?: string;
+  audioUrl?: string; // путь к своему аудиофайлу (иначе TTS по audioText)
 };
 
 type UnitSeed = {
@@ -515,143 +518,7 @@ const english: CourseSeed = {
   speechLang: 'en-US',
   description: 'Лексика, грамматика и аудирование по английскому языку',
   units: [
-    // ── Юнит 1. Знакомство ───────────────────────────────────
-    {
-      title: 'Юнит 1. Знакомство',
-      subtitle: 'Meeting people',
-      words: [
-        { term: 'hello', translation: 'привет, здравствуйте', transcription: '[хэлло́у]', example: 'Hello, world! — Привет, мир!' },
-        { term: 'good morning', translation: 'доброе утро', transcription: '[гуд мо́онинг]', example: 'Good morning, class! — Доброе утро, класс!' },
-        { term: 'goodbye', translation: 'до свидания', transcription: '[гудба́й]', example: 'Goodbye, see you soon! — До свидания, скоро увидимся!' },
-        { term: 'thank you', translation: 'спасибо', transcription: '[сэнк ю́]', example: 'Thank you very much. — Большое спасибо.' },
-        { term: 'please', translation: 'пожалуйста', transcription: '[пли́из]', example: 'A cup of tea, please. — Чашку чая, пожалуйста.' },
-        { term: 'my name is…', translation: 'меня зовут…', transcription: '[май нэ́йм из]', example: 'My name is Alex. — Меня зовут Алекс.' },
-        { term: 'what is your name?', translation: 'как тебя зовут?', transcription: '[уо́т из ё нэ́йм]', example: 'What is your name, Tom? — Как тебя зовут, Том?' },
-        { term: 'nice to meet you', translation: 'приятно познакомиться', transcription: '[найс ту ми́т ю]', example: 'Nice to meet you, Anna. — Приятно познакомиться, Анна.' },
-        { term: 'how are you?', translation: 'как дела?', transcription: '[ха́у ар ю]', example: 'Hi! How are you? — Привет! Как дела?' },
-        { term: "I'm fine", translation: 'я в порядке', transcription: '[айм фа́йн]', example: "I'm fine, thank you. — Я в порядке, спасибо." },
-        { term: 'see you later', translation: 'увидимся позже', transcription: '[си ю ле́йтэ]', example: 'See you later, guys! — Увидимся позже, ребята!' },
-        { term: 'where are you from?', translation: 'откуда ты?', transcription: '[уэ́ар ар ю фром]', example: 'Where are you from, Kate? — Откуда ты, Кейт?' },
-      ],
-      grammar: [
-        {
-          title: 'Глагол to be (am / is / are)',
-          explanation:
-            'I am, you are, he/she/it is, we are, they are. В разговорной речи формы сокращаются: I\u2019m, you\u2019re, he\u2019s. Сам глагол to be дословно не переводится — он связывает подлежащее и сказуемое: I am a student — Я студент.',
-          examples: [
-            { text: 'I am Alex.', translation: 'Я Алекс.' },
-            { text: 'She is my sister.', translation: 'Она моя сестра.' },
-            { text: 'We are friends.', translation: 'Мы друзья.' },
-          ],
-        },
-        {
-          title: 'Вопросы с What / How / Where',
-          explanation:
-            'What is your name? — Как тебя зовут?; How are you? — Как дела?; Where are you from? — Откуда ты? В вопросах глагол to be встаёт перед подлежащим: You are… → Are you…?',
-          examples: [
-            { text: 'What is your name?', translation: 'Как тебя зовут?' },
-            { text: 'How are you?', translation: 'Как дела?' },
-            { text: 'Where are you from?', translation: 'Откуда ты?' },
-          ],
-        },
-      ],
-      questions: [
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'VOCABULARY',
-          prompt: 'Как переводится «hello»?',
-          options: ['привет', 'пока', 'спасибо', 'доброй ночи'],
-          correctAnswer: 'привет',
-          explanation: '«Hello» — универсальное приветствие: и «привет», и «здравствуйте».',
-        },
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'VOCABULARY',
-          prompt: 'Что означает «good morning»?',
-          options: ['доброе утро', 'добрый день', 'добрый вечер', 'спокойной ночи'],
-          correctAnswer: 'доброе утро',
-          explanation: '«Good morning» говорят до полудня.',
-        },
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'VOCABULARY',
-          prompt: 'Как сказать «спасибо»?',
-          options: ['thank you', 'please', 'goodbye', 'hello'],
-          correctAnswer: 'thank you',
-          explanation: '«Thank you» — спасибо; разговорный короткий вариант — thanks.',
-        },
-        {
-          type: 'TEXT_INPUT',
-          topic: 'VOCABULARY',
-          prompt: 'Напишите по-английски: «пожалуйста»',
-          correctAnswer: 'please',
-          explanation: '«Please» — пожалуйста; вежливое слово для любых просьб.',
-        },
-        {
-          type: 'TEXT_INPUT',
-          topic: 'VOCABULARY',
-          prompt: 'Напишите по-английски: «до свидания»',
-          correctAnswer: 'goodbye|good bye|bye',
-          explanation: '«Goodbye» — до свидания; разговорный вариант — bye.',
-        },
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'GRAMMAR',
-          prompt: 'I ___ Alex.',
-          options: ['am', 'is', 'are', 'be'],
-          correctAnswer: 'am',
-          explanation: 'С I используем am: I am Alex. — Я Алекс.',
-        },
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'GRAMMAR',
-          prompt: 'She ___ my sister.',
-          options: ['is', 'am', 'are', 'be'],
-          correctAnswer: 'is',
-          explanation: 'he/she/it → is: She is my sister. — Она моя сестра.',
-        },
-        {
-          type: 'MULTIPLE_CHOICE',
-          topic: 'GRAMMAR',
-          prompt: '___ are you from?',
-          options: ['Where', 'What', 'Who', 'When'],
-          correctAnswer: 'Where',
-          explanation: 'Where are you from? — Откуда ты?',
-        },
-        {
-          type: 'TEXT_INPUT',
-          topic: 'GRAMMAR',
-          prompt: 'Вставь нужную форму глагола to be: We ___ friends.',
-          correctAnswer: 'are',
-          explanation: 'we → are: We are friends. — Мы друзья.',
-        },
-        {
-          type: 'LISTENING',
-          topic: 'LISTENING',
-          prompt: 'Как зовут говорящего?',
-          audioText: 'Hello! My name is Tom. Nice to meet you.',
-          options: ['Tom', 'Alex', 'John', 'Mark'],
-          correctAnswer: 'Tom',
-          explanation: 'My name is Tom — Меня зовут Том.',
-        },
-        {
-          type: 'LISTENING',
-          topic: 'LISTENING',
-          prompt: 'Что спросили?',
-          audioText: 'Hi! How are you?',
-          options: ['Как дела?', 'Как тебя зовут?', 'Откуда ты?', 'Сколько тебе лет?'],
-          correctAnswer: 'Как дела?',
-          explanation: 'How are you? — Как дела?',
-        },
-        {
-          type: 'TEXT_INPUT',
-          topic: 'TRANSLATION',
-          prompt: 'Переведи на английский: «спасибо»',
-          correctAnswer: 'thank you|thanks',
-          explanation: '«Thank you» — полная форма, «thanks» — разговорная.',
-        },
-      ],
-    },
+    englishUnit1,
     // Юниты 2-4 живут в prisma/english-units.ts — общий источник для seed и аддитивной вставки
     ...extraEnglishUnits,
   ],
@@ -666,7 +533,9 @@ const courses: CourseSeed[] = [spanish, english];
 function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
   const prompts = new Set<string>();
   for (const q of questions) {
-    if (prompts.has(q.prompt)) {
+    // LISTENING-вопросы сознательно используют один общий prompt («Прослушай фразу…»),
+    // поэтому дубликаты разрешены для аудирования
+    if (prompts.has(q.prompt) && q.type !== 'LISTENING') {
       throw new Error(`[${unitTitle}] Дублирующийся prompt: «${q.prompt}»`);
     }
     prompts.add(q.prompt);
@@ -682,18 +551,19 @@ function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
       if (!q.options.includes(q.correctAnswer)) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer не совпадает ни с одним вариантом`);
       }
-      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0)) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText`);
+      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0) && !q.audioUrl) {
+        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText или audioUrl`);
       }
     } else if (q.type === 'TEXT_INPUT') {
       if (q.options) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть options`);
       }
-      if (q.correctAnswer !== q.correctAnswer.toLowerCase()) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer у TEXT_INPUT должен быть в нижнем регистре`);
-      }
+      // Регистр не важен — сравнение ответов регистронезависимо (answer-match)
       if (q.audioText) {
         throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioText`);
+      }
+      if (q.audioUrl) {
+        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioUrl`);
       }
     } else {
       throw new Error(`[${unitTitle}] Неизвестный тип вопроса: ${q.type}`);
@@ -744,6 +614,7 @@ async function seed(): Promise<void> {
                 translation: w.translation,
                 transcription: w.transcription,
                 example: w.example,
+                audioUrl: w.audioUrl ?? '',
                 order: wi,
               })),
             },
@@ -764,6 +635,7 @@ async function seed(): Promise<void> {
                 correctAnswer: q.correctAnswer,
                 explanation: q.explanation,
                 audioText: q.audioText ?? '',
+                audioUrl: q.audioUrl ?? '',
               })),
             },
           })),

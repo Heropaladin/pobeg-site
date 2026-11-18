@@ -38,6 +38,7 @@ interface RawQuestion {
   correctAnswer: string
   explanation?: string | null
   audioText?: string | null
+  audioUrl?: string | null
   imageUrl?: string | null
 }
 
@@ -176,6 +177,7 @@ function sanitizeQuestions(room: Room) {
     prompt: q.prompt,
     options: q.options ?? null,
     audioText: q.audioText ?? null,
+    audioUrl: q.audioUrl ?? null,
     imageUrl: q.imageUrl ?? null,
     speechLang: room.settings.speechLang,
   }))
