@@ -46,6 +46,15 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
 
   const autoStartRef = useRef(false)
 
+  // Всего вопросов в выбранных юнитах — для кнопки «Все N» (взять всё одним кликом)
+  const maxAvailable = useMemo(() => {
+    const course = courses?.find((c) => c.id === courseId)
+    if (!course || !unitIds.length) return 0
+    return course.units
+      .filter((u) => unitIds.includes(u.id))
+      .reduce((acc, u) => acc + u.questionsCount, 0)
+  }, [courses, courseId, unitIds])
+
   useEffect(() => {
     let alive = true
     api
@@ -80,7 +89,7 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
       try {
         // Если задана раскладка по темам — итог равен сумме раскладки, а не общему лимиту
         const distSum = Object.values(dist).reduce((acc, v) => acc + (Number(v) || 0), 0)
-        const effectiveTotal = distSum > 0 ? Math.min(120, distSum) : cfgTotal
+        const effectiveTotal = distSum > 0 ? Math.min(200, distSum) : cfgTotal
         const res: GeneratedSet = await api.generateQuestions({
           courseId: cfgCourseId,
           unitIds: cfgUnitIds,
@@ -255,13 +264,28 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
               setUnitIds([])
             }}
             unitIds={unitIds}
-            onToggleUnit={(id) => setUnitIds((prev) => (prev.includes(id) ? prev.filter((u) => u !== id) : [...prev, id]))}
-            onSelectAllUnits={(ids) => setUnitIds(ids)}
+            onToggleUnit={(id) => {
+              const next = unitIds.includes(id) ? unitIds.filter((u) => u !== id) : [...unitIds, id]
+              setUnitIds(next)
+              // Клампим итог: нельзя выбрать больше вопросов, чем есть в выбранных юнитах
+              const avail = (courses?.find((c) => c.id === courseId)?.units ?? [])
+                .filter((u) => next.includes(u.id))
+                .reduce((acc, u) => acc + u.questionsCount, 0)
+              if (avail > 0) setTotal((t) => Math.min(t, avail))
+            }}
+            onSelectAllUnits={(ids) => {
+              setUnitIds(ids)
+              const avail = (courses?.find((c) => c.id === courseId)?.units ?? [])
+                .filter((u) => ids.includes(u.id))
+                .reduce((acc, u) => acc + u.questionsCount, 0)
+              if (avail > 0) setTotal((t) => Math.min(t, avail))
+            }}
             total={total}
             onTotalChange={setTotal}
             totalOptions={[5, 10, 15, 20, 30]}
             distribution={mode === 'sprint' ? {} : dist}
             onDistributionChange={setDist}
+            maxAvailable={maxAvailable}
           />
 
           {mode === 'classic' && (

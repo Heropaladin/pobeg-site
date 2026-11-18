@@ -1,5 +1,6 @@
 import { createServer } from 'http'
 import { Server } from 'socket.io'
+import { isTextAnswerCorrect, normalizeAnswer } from './answer-match'
 
 const PORT = 3003
 
@@ -18,7 +19,6 @@ const FINISHED_TTL_MS = 30 * 60 * 1000 // FINISHED rooms older than 30 minutes
 const EMOTE_COOLDOWN_MS = 1200
 const MAX_WAGER = 200
 const DISCONNECT_GRACE_MS = 15_000 // сколько ждём переподключения перед удалением/поражением
-const PUNCTUATION_RE = /[¡!¿?.,;:"«»()-]/g
 
 // ---------------------------------------------------------------------------
 // Types
@@ -38,6 +38,7 @@ interface RawQuestion {
   correctAnswer: string
   explanation?: string | null
   audioText?: string | null
+  imageUrl?: string | null
 }
 
 interface CreateSettingsPayload {
@@ -156,26 +157,14 @@ function generateRoomCode(): string {
   return code
 }
 
-function normalizeText(value: string): string {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/\s+/g, ' ')
-    .replace(PUNCTUATION_RE, '')
-    .trim()
-}
-
 function evaluateAnswer(question: RawQuestion, answer: string): boolean {
   if (question.type === 'TEXT_INPUT') {
-    // correctAnswer may contain alternatives separated by "|"
-    const normalized = normalizeText(String(answer ?? ''))
-    const alternatives = String(question.correctAnswer ?? '')
-      .split('|')
-      .map((alt) => normalizeText(alt))
-    return alternatives.includes(normalized)
+    // Мягкая проверка: регистр, пунктуация, апострофы, полная/краткая форма (i am = i'm),
+    // порядок строк не важен, эталон может содержать варианты через "|".
+    return isTextAnswerCorrect(String(answer ?? ''), String(question.correctAnswer ?? ''))
   }
-  // MULTIPLE_CHOICE / LISTENING
-  return String(answer ?? '').trim() === String(question.correctAnswer ?? '').trim()
+  // MULTIPLE_CHOICE / LISTENING: совпадение варианта с поправкой на регистр/пунктуацию
+  return normalizeAnswer(String(answer ?? '')) === normalizeAnswer(String(question.correctAnswer ?? ''))
 }
 
 function sanitizeQuestions(room: Room) {
@@ -187,6 +176,7 @@ function sanitizeQuestions(room: Room) {
     prompt: q.prompt,
     options: q.options ?? null,
     audioText: q.audioText ?? null,
+    imageUrl: q.imageUrl ?? null,
     speechLang: room.settings.speechLang,
   }))
 }
@@ -572,9 +562,9 @@ io.on('connection', (socket) => {
       if (
         !Number.isFinite(settings.totalQuestions) ||
         settings.totalQuestions < 1 ||
-        settings.totalQuestions > 50
+        settings.totalQuestions > 200
       ) {
-        return safeAck(ack, false, 'totalQuestions должен быть числом от 1 до 50')
+        return safeAck(ack, false, 'totalQuestions должен быть числом от 1 до 200')
       }
       if (
         !Number.isFinite(settings.timePerQuestion) ||

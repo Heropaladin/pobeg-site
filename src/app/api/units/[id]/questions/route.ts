@@ -15,6 +15,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const correctAnswer = String(body.correctAnswer ?? '').trim()
     const explanation = String(body.explanation ?? '').trim()
     const audioText = String(body.audioText ?? '').trim()
+    const imageUrl = String(body.imageUrl ?? '').trim()
     const options: string[] = Array.isArray(body.options)
       ? body.options.map((o: unknown) => String(o).trim()).filter(Boolean)
       : []
@@ -48,6 +49,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         correctAnswer,
         explanation,
         audioText,
+        imageUrl,
       },
     })
     return NextResponse.json({ question }, { status: 201 })

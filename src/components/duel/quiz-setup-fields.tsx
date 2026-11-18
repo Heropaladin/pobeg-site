@@ -13,6 +13,15 @@ export function distributionSum(distribution: Partial<Record<QuestionTopic, numb
   return Object.values(distribution).reduce((acc, v) => acc + (Number(v) || 0), 0)
 }
 
+// 1 вопрос / 2 вопроса / 5 вопросов
+function plural(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'вопрос'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'вопроса'
+  return 'вопросов'
+}
+
 interface QuizSetupFieldsProps {
   courses: CourseWithUnits[] | null
   courseId: string
@@ -26,6 +35,8 @@ interface QuizSetupFieldsProps {
   totalLabel?: string
   distribution: Partial<Record<QuestionTopic, number>>
   onDistributionChange: (d: Partial<Record<QuestionTopic, number>>) => void
+  /** Сколько всего вопросов в выбранных юнитах — для кнопки «Все N» одним кликом */
+  maxAvailable: number
 }
 
 // Общая часть настроек соло-практики и дуэли
@@ -42,6 +53,7 @@ export function QuizSetupFields({
   totalLabel = 'Сколько вопросов',
   distribution,
   onDistributionChange,
+  maxAvailable,
 }: QuizSetupFieldsProps) {
   const course = courses?.find((c) => c.id === courseId)
   const units = course?.units ?? []
@@ -122,28 +134,58 @@ export function QuizSetupFields({
 
       {/* Количество вопросов */}
       <div className="space-y-1.5">
-        <Label className="font-bold text-gray-700">{totalLabel}</Label>
+        <div className="flex items-center justify-between">
+          <Label className="font-bold text-gray-700">{totalLabel}</Label>
+          <span className="text-xs font-semibold text-gray-400">
+            {maxAvailable > 0 ? `в выбранных юнитах: ${maxAvailable}` : 'выберите юниты выше'}
+          </span>
+        </div>
         {distSum > 0 ? (
           <div className="rounded-2xl border-2 border-teal-200 bg-teal-50 px-4 py-3 text-sm font-black text-teal-800">
-            🎯 Итого из раскладки: {distSum} вопросов — количество задаётся полями «по темам» выше
+            🎯 Итого из раскладки: {distSum} вопросов — количество задаётся полями «по темам» ниже
           </div>
         ) : (
-          <div className="flex flex-wrap gap-2">
-            {totalOptions.map((n) => (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {totalOptions.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => onTotalChange(n)}
+                  className={`h-11 min-w-14 rounded-full border-2 px-4 font-black transition ${
+                    total === n
+                      ? 'border-teal-500 bg-teal-500 text-white'
+                      : 'border-orange-100 bg-white text-gray-700 hover:border-teal-300'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+              {/* Все вопросы выбранных юнитов одним кликом */}
               <button
-                key={n}
                 type="button"
-                onClick={() => onTotalChange(n)}
-                className={`h-11 min-w-14 rounded-full border-2 px-4 font-black transition ${
-                  total === n
-                    ? 'border-teal-500 bg-teal-500 text-white'
-                    : 'border-orange-100 bg-white text-gray-700 hover:border-teal-300'
+                disabled={maxAvailable === 0}
+                onClick={() => onTotalChange(maxAvailable)}
+                title={
+                  maxAvailable > 0
+                    ? `Взять все ${maxAvailable} ${plural(maxAvailable)} из выбранных юнитов`
+                    : 'Сначала выберите юниты'
+                }
+                className={`h-11 rounded-full border-2 px-4 font-black transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  maxAvailable > 0 && total === maxAvailable
+                    ? 'border-orange-500 bg-orange-500 text-white'
+                    : 'border-orange-200 bg-white text-orange-600 hover:border-orange-400'
                 }`}
               >
-                {n}
+                Все{maxAvailable > 0 ? ` ${maxAvailable}` : ''}
               </button>
-            ))}
-          </div>
+            </div>
+            {maxAvailable > 0 && total > maxAvailable && (
+              <p className="text-xs font-semibold text-amber-600">
+                В выбранных юнитах только {maxAvailable} {plural(maxAvailable)} — столько и пойдёт в тест
+              </p>
+            )}
+          </>
         )}
       </div>
 
@@ -181,7 +223,7 @@ export function QuizSetupFields({
           ))}
         </div>
         <p className="text-xs text-gray-400">
-          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Нули = темы распределятся равномерно автоматически.
+          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Нули = темы распределятся равномерно автоматически. Чтобы взять все вопросы юнита (лексика, грамматика и аудирование вместе), нажмите кнопку «Все N» выше.
         </p>
       </div>
     </div>

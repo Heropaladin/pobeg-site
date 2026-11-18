@@ -21,6 +21,7 @@ interface Picked {
   correctAnswer: string
   explanation: string
   audioText: string
+  imageUrl: string
 }
 
 // POST /api/questions/generate
@@ -153,6 +154,7 @@ export async function POST(req: NextRequest) {
           correctAnswer: q.correctAnswer,
           explanation: q.explanation,
           audioText: q.audioText,
+          imageUrl: q.imageUrl,
         }
       })
 

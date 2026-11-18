@@ -11,19 +11,11 @@ import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
 import { X } from 'lucide-react'
 
-export function normalizeAnswer(v: string): string {
-  return v
-    .toLowerCase()
-    .replace(/[¡!¿?.,;:"«»()\-–—]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
+import { isTextAnswerCorrect } from '@/lib/answer-match'
 
-export function isTextAnswerCorrect(typed: string, correctAnswer: string): boolean {
-  const norm = normalizeAnswer(typed)
-  if (!norm) return false
-  return correctAnswer.split('|').some((alt) => normalizeAnswer(alt) === norm)
-}
+// Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
+// (регистр, пунктуация, краткие/полные формы, порядок строк).
+export { isTextAnswerCorrect }
 
 interface QuizRunnerProps {
   title: string

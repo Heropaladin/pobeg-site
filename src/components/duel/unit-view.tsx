@@ -215,6 +215,7 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
     correctAnswer: '',
     explanation: '',
     audioText: '',
+    imageUrl: '',
   })
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
@@ -312,10 +313,11 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
           correctAnswer: qForm.correctAnswer,
           explanation: qForm.explanation,
           audioText: qForm.audioText,
+          imageUrl: qForm.imageUrl,
         }),
       'Вопрос добавлен',
     )
-    if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '' })
+    if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '', imageUrl: '' })
   }
 
   const inputCls = 'h-11 rounded-2xl'
@@ -410,7 +412,10 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
                 {TOPIC_ICONS[q.topic]}
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold text-gray-800">{q.prompt}</span>
+                <span className="block truncate font-semibold text-gray-800">
+                  {q.imageUrl && <span title="С картинкой">🖼 </span>}
+                  {q.prompt}
+                </span>
                 <span className="block truncate text-xs text-gray-400">
                   {TYPE_LABELS[q.type]} · ответ: {q.correctAnswer}
                 </span>
@@ -499,6 +504,12 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
             value={qForm.explanation}
             onChange={(e) => setQForm({ ...qForm, explanation: e.target.value })}
             placeholder="Пояснение после ответа (необязательно)"
+            className={inputCls}
+          />
+          <Input
+            value={qForm.imageUrl}
+            onChange={(e) => setQForm({ ...qForm, imageUrl: e.target.value })}
+            placeholder="URL картинки (необязательно): /images/bakery.png или https://…"
             className={inputCls}
           />
           <Button onClick={addQuestion} disabled={busy} className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">

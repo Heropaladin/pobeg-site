@@ -68,6 +68,16 @@ export function QuestionCard({
 
       <h2 className="mb-5 text-center text-lg font-extrabold text-gray-900 sm:text-2xl">{q.prompt}</h2>
 
+      {q.imageUrl && (
+        <div className="mb-5 flex justify-center">
+          <img
+            src={q.imageUrl}
+            alt=""
+            className="max-h-56 max-w-full rounded-2xl border border-orange-100 bg-white object-contain shadow-sm sm:max-h-64"
+          />
+        </div>
+      )}
+
       {q.type === 'TEXT_INPUT' ? (
         <form
           onSubmit={(e) => {

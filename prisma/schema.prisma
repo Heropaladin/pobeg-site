@@ -74,6 +74,7 @@ model Question {
   correctAnswer String // правильный ответ (для TEXT_INPUT — в нижнем регистре; варианты через |)
   explanation   String   @default("")
   audioText     String   @default("") // текст, который произносится для LISTENING
+  imageUrl      String   @default("") // картинка к вопросу (например, лого булочной «Галлины»)
   createdAt     DateTime @default(now())
 
   @@index([unitId])

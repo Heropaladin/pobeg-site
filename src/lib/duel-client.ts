@@ -49,6 +49,7 @@ export interface DuelQuestion {
   prompt: string
   options: string[] | null
   audioText: string
+  imageUrl?: string | null
   speechLang: string
 }
 

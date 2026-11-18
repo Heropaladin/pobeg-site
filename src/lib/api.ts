@@ -79,6 +79,7 @@ export const api = {
       correctAnswer: string
       explanation?: string
       audioText?: string
+      imageUrl?: string
     },
   ) =>
     json<{ question: QuestionItem }>(`/api/units/${unitId}/questions`, {

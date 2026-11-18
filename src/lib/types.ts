@@ -54,6 +54,7 @@ export interface QuestionItem {
   correctAnswer: string
   explanation: string
   audioText: string
+  imageUrl: string
 }
 
 export interface UnitDetail {
@@ -77,6 +78,7 @@ export interface QuizQuestion {
   options: string[] | null
   audioText: string
   speechLang: string
+  imageUrl?: string | null
   correctAnswer?: string
   explanation?: string
 }

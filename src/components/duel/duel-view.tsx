@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -74,6 +74,15 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [rematchBusy, setRematchBusy] = useState(false)
   const [lobbyNick, setLobbyNick] = useState('')
 
+  // Всего вопросов в выбранных юнитах — для кнопки «Все N» (взять всё одним кликом)
+  const maxAvailable = useMemo(() => {
+    const course = courses?.find((c) => c.id === courseId)
+    if (!course || !unitIds.length) return 0
+    return course.units
+      .filter((u) => unitIds.includes(u.id))
+      .reduce((acc, u) => acc + u.questionsCount, 0)
+  }, [courses, courseId, unitIds])
+
   useEffect(() => {
     onBusyChange(stage === 'lobby' || stage === 'match')
   }, [stage, onBusyChange])
@@ -127,6 +136,11 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     const valid = new Set(course.units.filter((u) => u.questionsCount > 0).map((u) => u.id))
     const kept = saved.unitIds.filter((id) => valid.has(id))
     if (kept.length !== saved.unitIds.length) setUnitIds(kept)
+    // Итоговое количество не должно превышать доступное в выбранных юнитах
+    const keptAvail = course.units
+      .filter((u) => kept.includes(u.id))
+      .reduce((acc, u) => acc + u.questionsCount, 0)
+    if (keptAvail > 0) setTotal((t) => Math.min(t, keptAvail))
   }, [courses])
 
   // Инициализация socket-клиента и подписки
@@ -364,7 +378,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       // Если задана раскладка по темам — итоговое количество вопросов равно сумме раскладки
       // (иначе, например, 10+10+10+10 обрезалось бы до общего лимита 20)
       const distSum = Object.values(dist).reduce((acc, v) => acc + (Number(v) || 0), 0)
-      const effectiveTotal = distSum > 0 ? Math.min(120, distSum) : total
+      const effectiveTotal = distSum > 0 ? Math.min(200, distSum) : Math.min(total, Math.max(1, maxAvailable || total))
       const { code } = await clientRef.current!.create(
         {
           courseId,
@@ -873,14 +887,29 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
               setUnitIds([])
             }}
             unitIds={unitIds}
-            onToggleUnit={(id) => setUnitIds((prev) => (prev.includes(id) ? prev.filter((u) => u !== id) : [...prev, id]))}
-            onSelectAllUnits={(ids) => setUnitIds(ids)}
+            onToggleUnit={(id) => {
+              const next = unitIds.includes(id) ? unitIds.filter((u) => u !== id) : [...unitIds, id]
+              setUnitIds(next)
+              // Клампим итог: нельзя выбрать больше вопросов, чем есть в выбранных юнитах
+              const avail = (courses?.find((c) => c.id === courseId)?.units ?? [])
+                .filter((u) => next.includes(u.id))
+                .reduce((acc, u) => acc + u.questionsCount, 0)
+              if (avail > 0) setTotal((t) => Math.min(t, avail))
+            }}
+            onSelectAllUnits={(ids) => {
+              setUnitIds(ids)
+              const avail = (courses?.find((c) => c.id === courseId)?.units ?? [])
+                .filter((u) => ids.includes(u.id))
+                .reduce((acc, u) => acc + u.questionsCount, 0)
+              if (avail > 0) setTotal((t) => Math.min(t, avail))
+            }}
             total={total}
             onTotalChange={setTotal}
             totalOptions={[5, 10, 15, 20, 30]}
             totalLabel="Сколько вопросов в дуэли"
             distribution={dist}
             onDistributionChange={setDist}
+            maxAvailable={maxAvailable}
           />
 
           <div className="mt-5 space-y-1.5">
