@@ -23,6 +23,9 @@ export interface Profile {
   soloSessions: number
   soloCorrect: number
   soloTotal: number
+  studyStreak: number // бипки подряд (дни учёбы без пропусков) — с сервера
+  bestStudyStreak: number
+  bips: number // всего бипок — с сервера
 }
 
 export interface Settings {
@@ -181,6 +184,9 @@ const DEFAULT_PROFILE: Profile = {
   soloSessions: 0,
   soloCorrect: 0,
   soloTotal: 0,
+  studyStreak: 0,
+  bestStudyStreak: 0,
+  bips: 0,
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -283,7 +289,54 @@ export interface ServerStats {
   weeklyPoints: number
   league: number
   owned: string[]
+  studyStreak: number
+  bestStudyStreak: number
+  bips: number
   promoted?: boolean
+}
+
+// Булочка Галлины (DTO с сервера)
+export interface BunDto {
+  id: string
+  index: number
+  giftText: string
+  giftState: 'WISH' | 'RECEIVED'
+  giftUpdatedAt: string | null
+  createdAt: string
+}
+
+// Публичный профиль другого игрока (просмотр через ладдер)
+export interface PublicProfile {
+  id: string
+  name: string
+  avatar: string
+  totalXp: number
+  xp: number
+  rating: number
+  league: number
+  wins: number
+  losses: number
+  ties: number
+  duels: number
+  streak: number
+  bestStreak: number
+  bestSpeedrun: number
+  weeklyPoints: number
+  studyStreak: number
+  bestStudyStreak: number
+  bips: number
+  bunsCount: number
+  lastSeen: string
+  createdAt: string
+}
+
+export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
+
+const BUN_ORDINALS = ['Первая', 'Вторая', 'Третья', 'Четвёртая', 'Пятая', 'Шестая', 'Седьмая', 'Восьмая', 'Девятая', 'Десятая']
+
+// «Первая булочка», «Вторая булочка»… дальше «11-я булочка»
+export function bunTitle(index: number): string {
+  return index >= 1 && index <= BUN_ORDINALS.length ? `${BUN_ORDINALS[index - 1]} булочка` : `${index}-я булочка`
 }
 
 export function applyServerStats(stats: ServerStats) {
@@ -298,6 +351,9 @@ export function applyServerStats(stats: ServerStats) {
     bestSpeedrun: stats.bestSpeedrun,
     weeklyPoints: stats.weeklyPoints,
     ownedItems: stats.owned ?? [],
+    studyStreak: stats.studyStreak ?? 0,
+    bestStudyStreak: stats.bestStudyStreak ?? 0,
+    bips: stats.bips ?? 0,
   })
   if (stats.promoted) {
     s.updateProfile({ league: stats.league })

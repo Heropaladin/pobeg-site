@@ -8,7 +8,7 @@ import type {
   WordItem,
   QuestionTopic,
 } from './types'
-import type { ServerStats } from './player'
+import type { ServerStats, BunDto, PublicProfile } from './player'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -133,6 +133,24 @@ export const api = {
       body: JSON.stringify({ playerId: player.id, name: player.name, avatar: player.avatar }),
     }),
 
+  // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд
+  recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string }) =>
+    json<{ stats: ServerStats; countedToday: boolean; streak: number; bun: BunDto | null }>(
+      '/api/player/study-streak',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
+  // Публичный профиль игрока (для просмотра через ладдер)
+  getPlayerProfile: (playerId: string) =>
+    json<{ profile: PublicProfile; buns: BunDto[] }>(`/api/player/profile?id=${encodeURIComponent(playerId)}`),
+
+  // Булочки Галлины игрока
+  getBuns: (playerId: string) => json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`),
+
+  // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил»
+  updateBun: (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) =>
+    json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) }),
+
   earnXp: (data: {
     playerId: string
     name?: string
@@ -159,6 +177,7 @@ export const api = {
         rank: number
         duels: number
         bestSpeedrun: number
+        bunsCount: number
         lastSeen: string
       })[]
     }>(`/api/leaderboard?mode=${mode}`),

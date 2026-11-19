@@ -17,11 +17,12 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
-import { AVATARS, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
+import { AVATARS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
+import { BunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
 import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
 
@@ -44,6 +45,7 @@ export function ProfileView() {
   const [buying, setBuying] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const { toast } = useToast()
+  const { buns, setBuns } = useMyBuns(mounted)
 
   useEffect(() => {
     if (!mounted) return
@@ -168,7 +170,37 @@ export function ProfileView() {
         <StatCard label="Побед" value={profile.duelsWon} emoji="🏆" />
         <StatCard label="Спринт-рекорд" value={profile.bestSpeedrun} emoji="⏱" />
         <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
+        <StatCard label="Бипок всего" value={profile.bips} emoji="⚡" />
+        <StatCard label="Стрик учёбы" value={profile.studyStreak} emoji="📅" />
       </div>
+
+      {/* Булочки Галлины: награда за 30 бипок подряд + обмен на подарок */}
+      <section className="mt-5" aria-label="Булочки Галлины">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <span aria-hidden>🥐</span> Булочки Галлины <span className="text-sm font-bold text-gray-400">({buns?.length ?? 0})</span>
+          </h2>
+          {profile.studyStreak > 0 && (
+            <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
+              ⚡ {profile.studyStreak}/{BUN_STREAK_AT} до булочки
+            </span>
+          )}
+        </div>
+        <p className="mb-2 text-xs font-semibold text-gray-500">
+          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡. Каждые {BUN_STREAK_AT} бипок подряд — булочка
+          Галлины. Каждую булочку можно обменять на подарок: впишите, чего хотите, или отметьте, что уже получили (выбор можно
+          менять).
+        </p>
+        {buns === null ? (
+          <div className="rounded-2xl border border-orange-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
+        ) : (
+          <BunsSection
+            buns={buns}
+            editable
+            onChanged={(bun) => setBuns((prev) => (prev ?? []).map((b) => (b.id === bun.id ? bun : b)))}
+          />
+        )}
+      </section>
 
       {/* Магазин */}
       <section className="mt-5" aria-label="Магазин">

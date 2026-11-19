@@ -17,6 +17,9 @@ function toDto(s: {
   weeklyPoints: number
   league: number
   owned: unknown
+  studyStreak?: number
+  bestStudyStreak?: number
+  bips?: number
 }, promoted: boolean) {
   const dto: PlayerStatsDto & { promoted: boolean } = {
     id: s.id,
@@ -34,6 +37,9 @@ function toDto(s: {
     weeklyPoints: s.weeklyPoints,
     league: s.league,
     owned: Array.isArray(s.owned) ? (s.owned as string[]) : [],
+    studyStreak: s.studyStreak ?? 0,
+    bestStudyStreak: s.bestStudyStreak ?? 0,
+    bips: s.bips ?? 0,
     promoted,
   }
   return dto

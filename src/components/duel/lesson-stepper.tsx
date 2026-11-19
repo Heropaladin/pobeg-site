@@ -6,7 +6,9 @@ import { Progress } from '@/components/ui/progress'
 import { QuestionCard } from './question-card'
 import { speak } from '@/lib/speech'
 import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
-import { usePlayer } from '@/lib/player'
+import { api } from '@/lib/api'
+import { applyServerStats, BUN_STREAK_AT, bunTitle, usePlayer, type BunDto } from '@/lib/player'
+import { useToast } from '@/hooks/use-toast'
 import { isTextAnswerCorrect } from '@/lib/answer-match'
 import { sfx } from '@/lib/sound'
 import type {
@@ -476,11 +478,41 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
     [],
   )
 
+  // ── Бипки: юнит пройден — отмечаем учебный день на сервере ──
+  const [studyNote, setStudyNote] = useState<string | null>(null)
+  const [bunAwarded, setBunAwarded] = useState<BunDto | null>(null)
+  const { toast } = useToast()
+
+  const finishLesson = useCallback(() => {
+    const p = usePlayer.getState().profile
+    api
+      .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id })
+      .then((res) => {
+        applyServerStats(res.stats)
+        const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
+        if (res.bun) {
+          setBunAwarded(res.bun)
+          setStudyNote(`🥐 ${bunTitle(res.bun.index)} — ваша! Стрик: ${res.streak} дней подряд`)
+          toast({
+            title: `🥐 ${bunTitle(res.bun.index)}!`,
+            description: '30 бипок подряд — булочка Галлины ваша. Обменяйте её на подарок в профиле!',
+          })
+        } else if (res.countedToday) {
+          setStudyNote(`⚡ Бипка за сегодня! Стрик: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
+        } else {
+          setStudyNote(`⚡ Бипка за сегодня уже получена · стрик: ${res.streak}`)
+        }
+      })
+      .catch(() => undefined)
+  }, [unit.id, toast])
+
   const goNext = useCallback(() => {
     markCompleted(current)
+    // Завершение последнего шага = юнит пройден → учебный день в копилку бипок
+    if (current === steps.length - 1) finishLesson()
     setCurrent((c) => Math.min(c + 1, steps.length))
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [current, markCompleted, steps.length])
+  }, [current, markCompleted, steps.length, finishLesson])
 
   const goBack = useCallback(() => {
     setCurrent((c) => Math.max(0, c - 1))
@@ -490,6 +522,8 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   const restart = useCallback(() => {
     setCompleted([])
     setQuizResults({})
+    setStudyNote(null)
+    setBunAwarded(null)
     setCurrent(0)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
@@ -597,6 +631,20 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
                 .map((r) => `Проверка: ${r.correct}/${r.total}`)
                 .join(' · ')}
             </div>
+          )}
+          {bunAwarded && (
+            <div className="mx-auto mt-4 max-w-sm rounded-3xl border-2 border-orange-300 bg-orange-50 p-4">
+              <div className="text-4xl" aria-hidden>
+                🥐
+              </div>
+              <div className="mt-1 font-black text-orange-600">{bunTitle(bunAwarded.index)} — ваша!</div>
+              <div className="mt-1 text-xs font-semibold text-gray-500">
+                30 бипок подряд! Обменяйте булочку на подарок во вкладке «Профиль».
+              </div>
+            </div>
+          )}
+          {studyNote && !bunAwarded && (
+            <div className="mt-3 inline-block rounded-2xl bg-orange-50 px-5 py-2 text-sm font-bold text-orange-600">{studyNote}</div>
           )}
           <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
             <Button

@@ -14,10 +14,15 @@ export async function GET(req: NextRequest) {
 
   const players = await db.playerStats.findMany({
     // Показываем только тех, кто уже проявил активность (иначе на доске шум из «пустых» профилей)
-    where: { OR: [{ rating: { gt: 0 } }, { totalXp: { gt: 0 } }, { weeklyPoints: { gt: 0 } }] },
+    where: { OR: [{ rating: { gt: 0 } }, { totalXp: { gt: 0 } }, { weeklyPoints: { gt: 0 } }, { bips: { gt: 0 } }] },
     orderBy: [orderBy, { wins: 'desc' as const }],
     take: 50,
   })
+
+  // Булочки Галлины у лидеров (для бейджа 🥐)
+  const ids = players.map((p) => p.id)
+  const bunCounts = ids.length ? await db.galinasBun.groupBy({ by: ['playerId'], where: { playerId: { in: ids } }, _count: { _all: true } }) : []
+  const bunsById = new Map(bunCounts.map((b) => [b.playerId, b._count._all]))
 
   return NextResponse.json({
     mode,
@@ -38,6 +43,9 @@ export async function GET(req: NextRequest) {
       bestSpeedrun: p.bestSpeedrun,
       weeklyPoints: p.weeklyPoints,
       league: p.league,
+      studyStreak: p.studyStreak,
+      bips: p.bips,
+      bunsCount: bunsById.get(p.id) ?? 0,
       lastSeen: p.lastSeen,
     })),
   })

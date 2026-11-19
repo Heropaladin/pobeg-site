@@ -101,26 +101,47 @@ model Question {
 
 // Серверный профиль игрока: XP-кошелёк (ставки/магазин), рейтинг, лига, серии
 model PlayerStats {
-  id           String   @id // playerId клиента (uuid из localStorage)
-  name         String   @default("Игрок")
-  avatar       String   @default("🦙")
-  xp           Int      @default(0) // расходуемый баланс: ставки и покупки
-  totalXp      Int      @default(0) // накопленный опыт за всё время (уровни, лидерборд)
-  rating       Int      @default(0) // рейтинг очков для лиг
-  wins         Int      @default(0)
-  losses       Int      @default(0)
-  ties         Int      @default(0)
-  streak       Int      @default(0) // текущая серия побед
-  bestStreak   Int      @default(0)
-  bestSpeedrun Int      @default(0) // лучший спринт (вопросов за 60с)
-  weeklyPoints Int      @default(0) // очки за текущую неделю (переход в лигу)
-  league       Int      @default(0) // 0=Бронза 1=Серебро 2=Золото 3=Магическая
-  owned        Json     @default("[]") // id купленных предметов магазина
-  weekStart    DateTime @default(now())
-  lastSeen     DateTime @default(now())
-  createdAt    DateTime @default(now())
+  id              String   @id // playerId клиента (uuid из localStorage)
+  name            String   @default("Игрок")
+  avatar          String   @default("🦙")
+  xp              Int      @default(0) // расходуемый баланс: ставки и покупки
+  totalXp         Int      @default(0) // накопленный опыт за всё время (уровни, лидерборд)
+  rating          Int      @default(0) // рейтинг очков для лиг
+  wins            Int      @default(0)
+  losses          Int      @default(0)
+  ties            Int      @default(0)
+  streak          Int      @default(0) // текущая серия побед
+  bestStreak      Int      @default(0)
+  bestSpeedrun    Int      @default(0) // лучший спринт (вопросов за 60с)
+  weeklyPoints    Int      @default(0) // очки за текущую неделю (переход в лигу)
+  league          Int      @default(0) // 0=Бронза 1=Серебро 2=Золото 3=Магическая
+  owned           Json     @default("[]") // id купленных предметов магазина
+  // ── Система бипок: за прохождение юнита каждый день без пропусков ──
+  studyStreak     Int      @default(0) // сколько дней подряд (бипок подряд)
+  bestStudyStreak Int      @default(0) // рекорд учебного стрика
+  bips            Int      @default(0) // всего заработано бипок
+  lastStudyDay    String   @default("") // последний учебный день (UTC, YYYY-MM-DD)
+  weekStart       DateTime @default(now())
+  lastSeen        DateTime @default(now())
+  createdAt       DateTime @default(now())
+  buns            GalinasBun[]
 
   @@index([rating])
   @@index([totalXp])
   @@index([weeklyPoints])
+}
+
+// Булочка Галлины — награда за стрик в 30 бипок подряд (30/60/90… день учёбы без пропусков).
+// Каждая булочка хранится отдельно и может быть обменяна на подарок (свободный текст).
+model GalinasBun {
+  id            String      @id @default(cuid())
+  playerId      String
+  player        PlayerStats @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  index         Int // порядковый номер: 1-я, 2-я, 3-я…
+  giftText      String      @default("") // что игрок хочет получить / уже получил
+  giftState     String      @default("WISH") // WISH (хочу) | RECEIVED (уже получил)
+  giftUpdatedAt DateTime?
+  createdAt     DateTime    @default(now())
+
+  @@index([playerId])
 }

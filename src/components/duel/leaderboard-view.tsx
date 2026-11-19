@@ -8,6 +8,7 @@ import { isImageAvatar } from '@/lib/shop'
 import { leagueInfo } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
+import { PlayerProfileDialog } from './buns-section'
 import { Crown, Flame, Loader2, RefreshCw } from 'lucide-react'
 
 type Mode = 'rating' | 'weekly' | 'xp'
@@ -26,6 +27,9 @@ interface Row {
   bestStreak: number
   weeklyPoints: number
   league: number
+  studyStreak: number
+  bips: number
+  bunsCount: number
 }
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -42,6 +46,13 @@ export function LeaderboardView() {
   const [rows, setRows] = useState<Row[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [viewId, setViewId] = useState<string | null>(null)
+  const [viewOpen, setViewOpen] = useState(false)
+
+  const openProfile = useCallback((id: string) => {
+    setViewId(id)
+    setViewOpen(true)
+  }, [])
 
   const load = useCallback(async (m: Mode) => {
     setLoading(true)
@@ -134,6 +145,7 @@ export function LeaderboardView() {
         ))}
       </div>
       <p className="mb-3 text-center text-[11px] font-semibold text-gray-400">{MODES.find((m) => m.id === mode)?.hint}</p>
+      <p className="mb-3 text-center text-[11px] font-semibold text-teal-600">Нажмите на игрока — откроется его профиль</p>
 
       {error && <p className="mb-3 text-center text-sm font-bold text-red-500">{error}</p>}
 
@@ -153,46 +165,58 @@ export function LeaderboardView() {
               return (
                 <li
                   key={r.id}
-                  className={`flex items-center gap-3 px-3 py-2.5 ${isMe ? 'bg-teal-50/70' : ''}`}
+                  className={isMe ? 'bg-teal-50/70' : ''}
                   aria-current={isMe ? 'true' : undefined}
                 >
-                  <span className="w-8 shrink-0 text-center text-sm font-black text-gray-400" aria-label={`Место ${r.rank}`}>
-                    {medal ?? r.rank}
-                  </span>
-                  <span
-                    className="relative grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl"
-                    aria-hidden
+                  <button
+                    type="button"
+                    onClick={() => openProfile(r.id)}
+                    aria-label={`Открыть профиль игрока ${r.name}`}
+                    className="flex w-full items-center gap-3 px-3 py-2.5 text-left transition hover:bg-orange-50/70"
                   >
-                    <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-sm font-black text-gray-900">
-                        {r.name}
-                        {isMe && <span className="ml-1 text-[10px] font-bold text-teal-500">(вы)</span>}
-                      </span>
-                      <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
-                      <span className={`rounded-full px-1.5 py-0.5 ${league.badge}`}>
-                        {league.icon} {league.name.replace(' лига', '')}
-                      </span>
-                      {r.streak > 0 && (
-                        <span className="inline-flex items-center gap-0.5 text-orange-500">
-                          <Flame className="h-3 w-3" /> {r.streak}
+                    <span className="w-8 shrink-0 text-center text-sm font-black text-gray-400" aria-label={`Место ${r.rank}`}>
+                      {medal ?? r.rank}
+                    </span>
+                    <span
+                      className="relative grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl"
+                      aria-hidden
+                    >
+                      <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-sm font-black text-gray-900">
+                          {r.name}
+                          {isMe && <span className="ml-1 text-[10px] font-bold text-teal-500">(вы)</span>}
                         </span>
-                      )}
-                      <span className="text-gray-400">
-                        {r.wins}/{r.duels} побед
-                      </span>
+                        <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                        <span className={`rounded-full px-1.5 py-0.5 ${league.badge}`}>
+                          {league.icon} {league.name.replace(' лига', '')}
+                        </span>
+                        {r.streak > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-orange-500">
+                            <Flame className="h-3 w-3" /> {r.streak}
+                          </span>
+                        )}
+                        {r.bunsCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-orange-50 px-1.5 py-0.5 text-orange-600" title="Булочки Галлины">
+                            🥐 {r.bunsCount}
+                          </span>
+                        )}
+                        <span className="text-gray-400">
+                          {r.wins}/{r.duels} побед
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="text-lg font-black text-orange-500">{valueOf(r)}</div>
-                    <div className="text-[10px] font-bold uppercase text-gray-400">
-                      {mode === 'weekly' ? 'за неделю' : mode === 'xp' ? 'XP' : 'рейтинг'}
+                    <div className="shrink-0 text-right">
+                      <div className="text-lg font-black text-orange-500">{valueOf(r)}</div>
+                      <div className="text-[10px] font-bold uppercase text-gray-400">
+                        {mode === 'weekly' ? 'за неделю' : mode === 'xp' ? 'XP' : 'рейтинг'}
+                      </div>
                     </div>
-                  </div>
+                  </button>
                 </li>
               )
             })}
@@ -203,6 +227,9 @@ export function LeaderboardView() {
       {myRow && myRow.rank > (rows?.length ?? 0) && (
         <p className="mt-2 text-center text-xs text-gray-400">Вы вне топ-50 — играйте дуэли, чтобы подняться!</p>
       )}
+
+      {/* Просмотр профиля другого игрока */}
+      <PlayerProfileDialog playerId={viewId} open={viewOpen} onOpenChange={setViewOpen} />
 
       <div className="mt-3 text-center">
         <Button variant="outline" onClick={() => void load(mode)} disabled={loading} className="rounded-full font-bold">

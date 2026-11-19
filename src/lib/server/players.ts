@@ -23,8 +23,23 @@ export interface PlayerStatsDto {
   weeklyPoints: number
   league: number
   owned: string[]
+  studyStreak: number // бипки подряд (дни учёбы без пропусков)
+  bestStudyStreak: number
+  bips: number // всего бипок
   promoted?: boolean
 }
+
+// Булочка Галлины (DTO)
+export interface BunDto {
+  id: string
+  index: number
+  giftText: string
+  giftState: 'WISH' | 'RECEIVED'
+  giftUpdatedAt: string | null
+  createdAt: string
+}
+
+export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
 
 function weekStartOf(d = new Date()): Date {
   // Понедельник 00:00 UTC как граница недели
@@ -51,6 +66,9 @@ function toDto(p: {
   weeklyPoints: number
   league: number
   owned: unknown
+  studyStreak?: number
+  bestStudyStreak?: number
+  bips?: number
 }): PlayerStatsDto {
   return {
     id: p.id,
@@ -68,7 +86,39 @@ function toDto(p: {
     weeklyPoints: p.weeklyPoints,
     league: p.league,
     owned: Array.isArray(p.owned) ? (p.owned as string[]) : [],
+    studyStreak: p.studyStreak ?? 0,
+    bestStudyStreak: p.bestStudyStreak ?? 0,
+    bips: p.bips ?? 0,
   }
+}
+
+function bunToDto(b: {
+  id: string
+  index: number
+  giftText: string
+  giftState: string
+  giftUpdatedAt: Date | null
+  createdAt: Date
+}): BunDto {
+  return {
+    id: b.id,
+    index: b.index,
+    giftText: b.giftText,
+    giftState: b.giftState === 'RECEIVED' ? 'RECEIVED' : 'WISH',
+    giftUpdatedAt: b.giftUpdatedAt ? b.giftUpdatedAt.toISOString() : null,
+    createdAt: b.createdAt.toISOString(),
+  }
+}
+
+// Ключ календарного дня (UTC, YYYY-MM-DD) — границы дня считаются одинаково на сервере
+export function dayKey(d = new Date()): string {
+  return d.toISOString().slice(0, 10)
+}
+
+function dayKeyOffset(offsetDays: number): string {
+  const d = new Date()
+  d.setUTCDate(d.getUTCDate() + offsetDays)
+  return dayKey(d)
 }
 
 // Недельный ролловер: по итогам недели игрок с нужным числом очков переходит в следующую лигу
@@ -246,4 +296,138 @@ export async function reportDuel(params: {
     db.playerStats.update({ where: { id: s2.id }, data: d2.data }),
   ])
   return { p1: toDto(u1), p2: toDto(u2) }
+}
+
+// ─── Бипки: за прохождение юнита каждый день без пропусков ──────────────────
+
+export interface StudyDayResult {
+  stats: PlayerStatsDto
+  countedToday: boolean // true — бипка за сегодня начислена, false — уже была
+  streak: number
+  bun: BunDto | null // выданная булочка (при стрике 30/60/90…)
+}
+
+/**
+ * Отметить учебный день (юнит пройден). Один день = одна бипка.
+ * Стрик растёт, если вчера тоже был учебный день; пропуск сбрасывает.
+ * Каждые 30 бипок подряд выдаёт булочку Галлины.
+ */
+export async function recordStudyDay(params: {
+  playerId: string
+  name?: string
+  avatar?: string
+  unitId?: string
+}): Promise<StudyDayResult> {
+  const { stats: ensured, promoted } = await ensurePlayer({
+    id: params.playerId,
+    name: params.name,
+    avatar: params.avatar,
+  })
+  const today = dayKey()
+  if (ensured.lastStudyDay === today) {
+    // Сегодняшняя бипка уже начислена — повторное прохождение юнита не даёт вторую
+    return { stats: toDto(ensured), countedToday: false, streak: ensured.studyStreak, bun: null }
+  }
+  const continued = ensured.lastStudyDay === dayKeyOffset(-1)
+  const prevStreak = Number(ensured.studyStreak) || 0
+  const streak = continued ? prevStreak + 1 : 1
+  const bips = (Number(ensured.bips) || 0) + 1
+  const bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)
+
+  const updated = await db.playerStats.update({
+    where: { id: ensured.id },
+    data: { studyStreak: streak, bestStudyStreak, bips, lastStudyDay: today, lastSeen: new Date() },
+  })
+
+  let bun: BunDto | null = null
+  if (streak > 0 && streak % BUN_STREAK_AT === 0) {
+    const count = await db.galinasBun.count({ where: { playerId: ensured.id } })
+    const created = await db.galinasBun.create({
+      data: { playerId: ensured.id, index: count + 1 },
+    })
+    bun = bunToDto(created)
+  }
+  void promoted
+  return { stats: toDto(updated), countedToday: true, streak, bun }
+}
+
+// ─── Профиль игрока (для просмотра чужих профилей) и булочки ───────────────
+
+export interface PublicProfile {
+  id: string
+  name: string
+  avatar: string
+  totalXp: number
+  xp: number
+  rating: number
+  league: number
+  wins: number
+  losses: number
+  ties: number
+  duels: number
+  streak: number // серия побед в дуэлях
+  bestStreak: number
+  bestSpeedrun: number
+  weeklyPoints: number
+  studyStreak: number
+  bestStudyStreak: number
+  bips: number
+  bunsCount: number
+  lastSeen: string
+  createdAt: string
+}
+
+export async function getPublicProfile(playerId: string): Promise<{ profile: PublicProfile; buns: BunDto[] } | null> {
+  const p = await db.playerStats.findUnique({
+    where: { id: playerId },
+    include: { buns: { orderBy: { index: 'asc' } } },
+  })
+  if (!p) return null
+  return {
+    profile: {
+      id: p.id,
+      name: p.name,
+      avatar: p.avatar,
+      totalXp: p.totalXp,
+      xp: p.xp,
+      rating: p.rating,
+      league: p.league,
+      wins: p.wins,
+      losses: p.losses,
+      ties: p.ties,
+      duels: p.wins + p.losses + p.ties,
+      streak: p.streak,
+      bestStreak: p.bestStreak,
+      bestSpeedrun: p.bestSpeedrun,
+      weeklyPoints: p.weeklyPoints,
+      studyStreak: p.studyStreak,
+      bestStudyStreak: p.bestStudyStreak,
+      bips: p.bips,
+      bunsCount: p.buns.length,
+      lastSeen: p.lastSeen.toISOString(),
+      createdAt: p.createdAt.toISOString(),
+    },
+    buns: p.buns.map(bunToDto),
+  }
+}
+
+export async function listBuns(playerId: string): Promise<BunDto[]> {
+  const buns = await db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
+  return buns.map(bunToDto)
+}
+
+// Обмен булочки на подарок: вписать/изменить желание или отметить «уже получил»
+export async function updateBunGift(params: {
+  playerId: string
+  bunId: string
+  giftText?: string
+  giftState?: 'WISH' | 'RECEIVED'
+}): Promise<BunDto> {
+  const bun = await db.galinasBun.findUnique({ where: { id: params.bunId } })
+  if (!bun || bun.playerId !== params.playerId) throw new Error('Булочка не найдена')
+  const patch: Record<string, unknown> = { giftUpdatedAt: new Date() }
+  if (params.giftText !== undefined) patch.giftText = params.giftText.slice(0, 300)
+  if (params.giftState) patch.giftState = params.giftState === 'RECEIVED' ? 'RECEIVED' : 'WISH'
+  const updated = await db.galinasBun.update({ where: { id: params.bunId }, data: patch })
+  return bunToDto(updated)
 }
