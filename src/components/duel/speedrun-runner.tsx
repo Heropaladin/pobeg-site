@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { QuestionCard } from './question-card'
+import { GameLogo } from './game-logo'
 import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
 import { isTextAnswerCorrect } from './quiz-runner'
@@ -155,6 +156,7 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
         <Button variant="ghost" size="icon" onClick={onExit} aria-label="Выйти" className="shrink-0 rounded-full">
           <X className="h-5 w-5" />
         </Button>
+        <GameLogo size={36} className="rounded-xl" />
         <div className="min-w-0 flex-1">
           <div className="text-sm font-black text-gray-800">⏱ Спринт 60 секунд</div>
           <div className="text-xs text-gray-500">ошибка завершает забег · вопросов в наборе: {questions.length}</div>

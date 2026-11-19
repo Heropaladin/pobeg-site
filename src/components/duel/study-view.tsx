@@ -26,6 +26,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { UnitView } from './unit-view'
+import { GameLogo } from './game-logo'
 import type { CourseWithUnits } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { BookOpen, GraduationCap, HelpCircle, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
@@ -196,9 +197,12 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   if (!courseId) {
     return (
       <div className="mx-auto max-w-2xl px-4 pb-6">
-        <div className="mb-4 text-center">
-          <h1 className="text-2xl font-black text-gray-900">🎓 Обучение</h1>
-          <p className="text-sm text-gray-500">Выберите курс: сначала урок со словами и грамматикой, затем практика</p>
+        <div className="mb-4 flex items-center justify-center gap-3">
+          <GameLogo size={56} className="rounded-2xl shadow-md" />
+          <div>
+            <h1 className="text-2xl font-black leading-tight text-gray-900">Битва за булочки Галлины</h1>
+            <p className="text-sm text-gray-500">Обучение · выберите курс: урок, затем практика</p>
+          </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           {courses!.map((c) => {

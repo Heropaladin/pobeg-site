@@ -8,11 +8,12 @@ import { DuelView } from './duel-view'
 import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
+import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2, Swords } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 
 // Корневой SPA-компонент: вкладки Дуэли / Соло / Обучение / Топ / Профиль / Настройки
 export default function App() {
@@ -61,11 +62,9 @@ export default function App() {
         {!mounted ? (
           <div className="grid place-items-center py-24 text-teal-500">
             <div className="text-center">
-              <div className="mx-auto mb-3 grid h-16 w-16 place-items-center rounded-3xl bg-teal-500 text-white shadow-lg">
-                <Swords className="h-8 w-8" />
-              </div>
-              <div className="flex items-center gap-2 font-black text-gray-500">
-                <Loader2 className="h-4 w-4 animate-spin" /> Языковые дуэли…
+              <GameLogo size={64} className="mx-auto mb-3 rounded-3xl shadow-lg" />
+              <div className="flex items-center justify-center gap-2 font-black text-gray-500">
+                <Loader2 className="h-4 w-4 animate-spin" /> Битва за булочки Галлины…
               </div>
             </div>
           </div>

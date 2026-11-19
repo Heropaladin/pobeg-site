@@ -31,8 +31,25 @@ model Unit {
   words     Word[]
   grammar   GrammarRule[]
   questions Question[]
+  steps     LessonStep[]
 
   @@index([courseId])
+}
+
+// Шаг урока юнита: пошаговое прохождение с прогресс-шкалой.
+// kind: INTRO (цели обучения) | THEORY (теория) | QUIZ (проверка) | VOCABULARY (список фраз юнита)
+// body — JSON, структура зависит от kind (см. src/lib/types.ts: LessonStepBody)
+model LessonStep {
+  id       String @id @default(cuid())
+  unitId   String
+  unit     Unit   @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  order    Int    @default(0)
+  kind     String
+  title    String
+  subtitle String @default("")
+  body     Json
+
+  @@index([unitId])
 }
 
 // Слово из юнита

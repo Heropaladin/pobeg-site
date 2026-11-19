@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -8,12 +8,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
-import { speak } from '@/lib/speech'
-import { playWordAudio } from '@/lib/question-audio'
+import { playQuestionAudio, playWordAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionTopic, type QuestionType, type UnitDetail } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { BookOpen, HelpCircle, Loader2, Plus, Puzzle, Trash2, Volume2, Zap } from 'lucide-react'
+import { LessonStepper } from './lesson-stepper'
+import { Loader2, Music, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -28,7 +28,6 @@ interface UnitViewProps {
 export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: UnitViewProps) {
   const [unit, setUnit] = useState<UnitDetail | null>(null)
   const [error, setError] = useState('')
-  const settings = usePlayer((s) => s.settings)
   const { toast } = useToast()
 
   const reload = useCallback(() => {
@@ -87,107 +86,9 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
           </TabsTrigger>
         </TabsList>
 
-        {/* ═══ УРОК ═══ */}
-        <TabsContent value="lesson" className="space-y-5">
-          <section>
-            <h2 className="mb-2 flex items-center gap-2 font-black text-gray-800">
-              <BookOpen className="h-5 w-5 text-orange-500" /> Слова урока ({unit.words.length})
-            </h2>
-            {unit.words.length === 0 ? (
-              <EmptyHint text="В юните пока нет слов — добавьте их во вкладке «Редактор»." />
-            ) : (
-              <div className="max-h-96 space-y-2 overflow-y-auto rounded-3xl bg-white p-3 shadow-sm ring-1 ring-orange-50">
-                {unit.words.map((w) => (
-                  <div key={w.id} className="flex items-start gap-3 rounded-2xl p-2 transition hover:bg-orange-50/50">
-                    <button
-                      onClick={() => playWordAudio(w, unit.course.speechLang, settings.speechRate)}
-                      aria-label={`Прослушать ${w.term}`}
-                      className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
-                    >
-                      <Volume2 className="h-4 w-4" />
-                    </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-baseline gap-x-2">
-                        <span className="font-black text-gray-900">{w.term}</span>
-                        {w.audioUrl && (
-                          <span
-                            className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-600"
-                            title="Озвучено голосом автора курса"
-                          >
-                            🎧 голос
-                          </span>
-                        )}
-                        {w.transcription && <span className="text-xs text-gray-400">{w.transcription}</span>}
-                      </div>
-                      <div className="text-sm font-bold text-teal-700">{w.translation}</div>
-                      {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section>
-            <h2 className="mb-2 flex items-center gap-2 font-black text-gray-800">
-              <Puzzle className="h-5 w-5 text-teal-500" /> Грамматика ({unit.grammar.length})
-            </h2>
-            {unit.grammar.length === 0 ? (
-              <EmptyHint text="Правил грамматики пока нет — добавьте их во вкладке «Редактор»." />
-            ) : (
-              <div className="space-y-3">
-                {unit.grammar.map((g) => (
-                  <div key={g.id} className="rounded-3xl border border-teal-100 bg-white p-4 shadow-sm">
-                    <h3 className="font-black text-teal-700">{g.title}</h3>
-                    <p className="mt-1 whitespace-pre-line text-sm text-gray-700">{g.explanation}</p>
-                    {g.examples.length > 0 && (
-                      <ul className="mt-2 space-y-1 border-l-2 border-orange-200 pl-3">
-                        {g.examples.map((ex, i) => (
-                          <li key={i} className="text-sm">
-                            <button
-                              onClick={() => speak(ex.text, unit.course.speechLang, settings.speechRate)}
-                              className="font-semibold text-gray-800 hover:text-teal-600"
-                            >
-                              {ex.text}
-                            </button>
-                            {ex.translation && <span className="text-gray-400"> — {ex.translation}</span>}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section>
-            <h2 className="mb-2 flex items-center gap-2 font-black text-gray-800">
-              <HelpCircle className="h-5 w-5 text-orange-400" /> Вопросы для проверки ({unit.questions.length})
-            </h2>
-            {unit.questions.length === 0 ? (
-              <EmptyHint text="Вопросов пока нет. Добавьте их во вкладке «Редактор», чтобы юнит стал доступен для практики и дуэлей." />
-            ) : (
-              <>
-                <div className="mb-3 flex flex-wrap gap-1.5">
-                  {QUESTION_TOPICS.map((t) => {
-                    const n = unit.questions.filter((q) => q.topic === t).length
-                    return n ? (
-                      <span key={t} className="rounded-full bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-700">
-                        {TOPIC_ICONS[t]} {TOPIC_LABELS[t]}: {n}
-                      </span>
-                    ) : null
-                  })}
-                </div>
-                <Button
-                  onClick={() => onStartPractice(unit.courseId, unit.id)}
-                  className="h-14 w-full rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600"
-                >
-                  <Zap className="mr-2 h-5 w-5" /> Пройти практику юнита ({unit.questions.length} вопросов)
-                </Button>
-              </>
-            )}
-          </section>
+        {/* ═══ УРОК: пошаговое прохождение с прогресс-шкалой ═══ */}
+        <TabsContent value="lesson">
+          <LessonStepper key={unit.id} unit={unit} onStartPractice={onStartPractice} />
         </TabsContent>
 
         {/* ═══ РЕДАКТОР ═══ */}
@@ -209,7 +110,52 @@ function EmptyHint({ text }: { text: string }) {
 
 function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   const { toast } = useToast()
+  const settings = usePlayer((s) => s.settings)
   const [busy, setBusy] = useState(false)
+
+  // ── Аудио: прикрепляем mp3 к словам и вопросам ──
+  // Один общий скрытый <input type=file>: куда прикрепить — решает audioTargetRef.
+  type AudioTarget = { kind: 'word' | 'question' | 'form'; id?: string }
+  const [audioUploading, setAudioUploading] = useState(false)
+  const [audioTargetId, setAudioTargetId] = useState<string | null>(null)
+  const audioPickRef = useRef<HTMLInputElement>(null)
+  const audioTargetRef = useRef<AudioTarget | null>(null)
+  const speechLang = unit.course.speechLang
+
+  const pickAudio = (target: AudioTarget) => {
+    audioTargetRef.current = target
+    setAudioTargetId(target.id ?? 'form')
+    audioPickRef.current?.click()
+  }
+
+  const onAudioChosen = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    const target = audioTargetRef.current
+    if (!file || !target) return
+    setAudioUploading(true)
+    try {
+      const { url } = await api.uploadAudio(file)
+      if (target.kind === 'word' && target.id) {
+        await api.updateWord(target.id, { audioUrl: url })
+      } else if (target.kind === 'question' && target.id) {
+        await api.updateQuestion(target.id, { audioUrl: url })
+      } else {
+        setQForm((f) => ({ ...f, audioUrl: url }))
+      }
+      toast({ title: 'Аудио прикреплено', description: file.name })
+      if (target.kind !== 'form') reload()
+    } catch (err) {
+      toast({
+        title: err instanceof Error ? err.message : 'Не удалось загрузить аудио',
+        variant: 'destructive',
+      })
+    } finally {
+      setAudioUploading(false)
+      setAudioTargetId(null)
+      audioTargetRef.current = null
+    }
+  }
 
   // Слова
   const [wordsText, setWordsText] = useState('')
@@ -340,15 +286,48 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
         <h3 className="mb-2 font-black text-gray-800">📖 Слова ({unit.words.length})</h3>
         <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
           {unit.words.map((w) => (
-            <div key={w.id} className="flex items-center gap-2 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
+            <div key={w.id} className="flex items-center gap-1.5 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
               <span className="min-w-0 flex-1 truncate">
                 <b>{w.term}</b> — {w.translation}
                 {w.transcription && <span className="text-gray-400"> {w.transcription}</span>}
               </span>
+              {w.audioUrl && (
+                <button
+                  onClick={() => playWordAudio(w, speechLang, settings.speechRate)}
+                  aria-label={`Прослушать: ${w.term}`}
+                  title="Свой звук слова"
+                  className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
+                >
+                  <Volume2 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                onClick={() => pickAudio({ kind: 'word', id: w.id })}
+                disabled={audioUploading}
+                aria-label={`Прикрепить аудио к: ${w.term}`}
+                title="Прикрепить аудиофайл (mp3)"
+                className="shrink-0 rounded-full bg-orange-100 p-2 text-orange-500 hover:bg-orange-200 disabled:opacity-40"
+              >
+                {audioUploading && audioTargetId === w.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Music className="h-4 w-4" />
+                )}
+              </button>
+              {w.audioUrl && (
+                <button
+                  onClick={() => void run(() => api.updateWord(w.id, { audioUrl: '' }), 'Аудио убрано — вернётся синтез речи')}
+                  aria-label={`Убрать аудио у: ${w.term}`}
+                  title="Убрать аудио"
+                  className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
               <button
                 onClick={() => void run(() => api.deleteWord(w.id), 'Слово удалено')}
                 aria-label="Удалить слово"
-                className="shrink-0 rounded-full p-1.5 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -418,7 +397,7 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
         <h3 className="mb-2 font-black text-gray-800">❓ Вопросы ({unit.questions.length})</h3>
         <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
           {unit.questions.map((q) => (
-            <div key={q.id} className="flex items-center gap-2 rounded-xl bg-gray-50 px-3 py-2 text-sm">
+            <div key={q.id} className="flex items-center gap-1.5 rounded-xl bg-gray-50 px-3 py-2 text-sm">
               <span className="shrink-0" aria-hidden>
                 {TOPIC_ICONS[q.topic]}
               </span>
@@ -431,10 +410,45 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
                   {TYPE_LABELS[q.type]} · ответ: {q.correctAnswer}
                 </span>
               </span>
+              {q.audioUrl && (
+                <button
+                  onClick={() =>
+                    playQuestionAudio({ audioUrl: q.audioUrl, audioText: q.audioText || q.prompt }, speechLang, settings.speechRate)
+                  }
+                  aria-label="Прослушать аудио вопроса"
+                  title="Свой звук вопроса"
+                  className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
+                >
+                  <Volume2 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                onClick={() => pickAudio({ kind: 'question', id: q.id })}
+                disabled={audioUploading}
+                aria-label="Прикрепить аудио к вопросу"
+                title="Прикрепить аудиофайл (mp3)"
+                className="shrink-0 rounded-full bg-orange-100 p-2 text-orange-500 hover:bg-orange-200 disabled:opacity-40"
+              >
+                {audioUploading && audioTargetId === q.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Music className="h-4 w-4" />
+                )}
+              </button>
+              {q.audioUrl && (
+                <button
+                  onClick={() => void run(() => api.updateQuestion(q.id, { audioUrl: '' }), 'Аудио убрано — вернётся синтез речи')}
+                  aria-label="Убрать аудио вопроса"
+                  title="Убрать аудио"
+                  className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
               <button
                 onClick={() => void run(() => api.deleteQuestion(q.id), 'Вопрос удалён')}
                 aria-label="Удалить вопрос"
-                className="shrink-0 rounded-full p-1.5 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -494,21 +508,36 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
             />
           )}
           {qForm.type === 'LISTENING' && (
-            <>
-              <Input
-                value={qForm.audioText}
-                onChange={(e) => setQForm({ ...qForm, audioText: e.target.value })}
-                placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
-                className={inputCls}
-              />
-              <Input
-                value={qForm.audioUrl}
-                onChange={(e) => setQForm({ ...qForm, audioUrl: e.target.value })}
-                placeholder="Свой аудиофайл вместо робота (необязательно): /audio/unit1/01.mp3 или https://…"
-                className={inputCls}
-              />
-            </>
+            <Input
+              value={qForm.audioText}
+              onChange={(e) => setQForm({ ...qForm, audioText: e.target.value })}
+              placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
+              className={inputCls}
+            />
           )}
+          {/* Свой аудиофайл: доступен для ЛЮБОГО типа вопроса и для ЛИСТЕНИНГА тоже */}
+          <div className="flex gap-2">
+            <Input
+              value={qForm.audioUrl}
+              onChange={(e) => setQForm({ ...qForm, audioUrl: e.target.value })}
+              placeholder="Свой аудиофайл вместо робота: /audio/… или https://… (необязательно)"
+              className={`${inputCls} min-w-0 flex-1`}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => pickAudio({ kind: 'form' })}
+              disabled={audioUploading}
+              className="h-11 shrink-0 rounded-2xl border-orange-200 px-3 font-bold text-orange-600 hover:border-orange-400 hover:bg-orange-50"
+            >
+              {audioUploading && audioTargetId === 'form' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Music className="h-4 w-4" />
+              )}
+              <span className="ml-1">Загрузить</span>
+            </Button>
+          </div>
           <Input
             value={qForm.correctAnswer}
             onChange={(e) => setQForm({ ...qForm, correctAnswer: e.target.value })}
@@ -536,6 +565,9 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
           </Button>
         </div>
       </section>
+
+      {/* Скрытый выбор файла для прикрепления аудио (к слову / вопросу / форме) */}
+      <input ref={audioPickRef} type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a" className="hidden" onChange={(e) => void onAudioChosen(e)} />
     </div>
   )
 }

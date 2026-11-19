@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { QuestionCard } from './question-card'
+import { GameLogo } from './game-logo'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic, type QuizQuestion } from '@/lib/types'
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
@@ -328,6 +329,7 @@ export function QuizRunner({
         <Button variant="ghost" size="icon" onClick={onExit} aria-label="Выйти" className="shrink-0 rounded-full">
           <X className="h-5 w-5" />
         </Button>
+        <GameLogo size={36} className="rounded-xl" />
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-black text-gray-800">{title}</div>
           {subtitle && <div className="truncate text-xs text-gray-500">{subtitle}</div>}

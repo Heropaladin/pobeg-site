@@ -7,6 +7,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { QuizSetupFields } from './quiz-setup-fields'
 import { DuelMatch } from './duel-match'
+import { GameLogo } from './game-logo'
 import { PlayerAvatar, AvatarView } from './player-avatar'
 import { api, distributionToPayload } from '@/lib/api'
 import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } from '@/lib/duel-client'
@@ -617,6 +618,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     return (
       <div className="mx-auto max-w-md px-4 pb-6">
         <div className="rounded-3xl border border-orange-100 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+          <GameLogo size={72} className="mx-auto mb-3 rounded-2xl shadow-md" />
           <h1 className="text-lg font-black uppercase tracking-wide text-gray-500">Код дуэли</h1>
           <div className="mt-2 select-all text-5xl font-black tracking-[0.35em] text-teal-600">{lobby.code}</div>
           <div className="mt-3 flex flex-col gap-2">

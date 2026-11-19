@@ -58,6 +58,30 @@ export const api = {
 
   deleteWord: (id: string) => json<{ ok: boolean }>(`/api/words/${id}`, { method: 'DELETE' }),
 
+  // Правка слова (пока — только аудио: свой звук вместо синтеза речи, '' — убрать)
+  updateWord: (id: string, data: { audioUrl?: string }) =>
+    json<{ word: unknown }>(`/api/words/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  // Правка вопроса (аудио-файл / фраза озвучки / картинка)
+  updateQuestion: (id: string, data: { audioUrl?: string; audioText?: string; imageUrl?: string }) =>
+    json<{ question: unknown }>(`/api/questions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  // Загрузка аудиофайла в public/audio/ → { url: "/audio/…" }
+  uploadAudio: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/audio/upload', { method: 'POST', body: form })
+    const data: unknown = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
+      throw new Error(msg)
+    }
+    return data as { url: string }
+  },
+
+  // Список уже загруженных аудио (public/audio/) — чтобы выбрать без повторной загрузки
+  listAudio: () => json<{ files: { name: string; url: string }[] }>('/api/audio/list'),
+
   addGrammar: (
     unitId: string,
     data: { title: string; explanation: string; examples: { text: string; translation: string }[] },

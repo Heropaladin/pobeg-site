@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { QuestionCard } from './question-card'
+import { GameLogo } from './game-logo'
 import { PlayerAvatar } from './player-avatar'
 import type { AnswerAck, DuelQuestion, LobbyState, OpponentProgress } from '@/lib/duel-client'
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
 import { isTextAnswerCorrect } from './quiz-runner'
-import { Smile, Swords } from 'lucide-react'
+import { Smile } from 'lucide-react'
 
 interface DuelMatchProps {
   questions: DuelQuestion[]
@@ -270,7 +271,8 @@ export function DuelMatch({
       {/* Шапка дуэли */}
       <div className="-mx-3 mb-4 bg-teal-500 py-2.5 text-center font-black uppercase tracking-wider text-white shadow-md sm:mx-0 sm:rounded-2xl">
         <span className="inline-flex items-center gap-2 text-sm sm:text-base">
-          <Swords className="h-4 w-4" /> Языковая дуэль: {settings.courseEmoji} {settings.courseName}
+          <GameLogo size={26} className="rounded-lg shadow-none" />
+          Битва за булочки: {settings.courseEmoji} {settings.courseName}
           <button
             onClick={onLeave}
             aria-label="Покинуть дуэль"

@@ -1,4 +1,4 @@
-// Общие типы приложения «Языковые дуэли»
+// Общие типы приложения «Битва за булочки Галлины»
 
 export type QuestionType = 'MULTIPLE_CHOICE' | 'TEXT_INPUT' | 'LISTENING'
 export type QuestionTopic = 'VOCABULARY' | 'GRAMMAR' | 'LISTENING' | 'TRANSLATION'
@@ -70,6 +70,58 @@ export interface UnitDetail {
   words: WordItem[]
   grammar: GrammarItem[]
   questions: QuestionItem[]
+  steps: LessonStepItem[]
+}
+
+// ─── Шаги урока (пошаговое прохождение) ────────────────────────────────────
+
+export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY'
+
+// Пример с переводом, тапабельный (озвучка)
+export interface LessonExample {
+  text: string
+  translation?: string
+}
+
+// Структура THEORY-шага: набор секций (абзацы, списки, примеры, таблица, врезка)
+export interface TheorySection {
+  heading?: string
+  /** Абзацы; фрагменты в **двойных звёздочках** выделяются жирным */
+  paragraphs?: string[]
+  /** Пункты с выделенным началом: lead «am», text — описание + examples */
+  bullets?: { lead: string; text: string; examples?: LessonExample[] }[]
+  examples?: LessonExample[]
+  table?: { headers: string[]; rows: string[][] }
+  callout?: { title?: string; text: string }
+}
+
+export interface TheoryBody {
+  sections: TheorySection[]
+}
+
+export interface IntroBody {
+  objectives: string[]
+}
+
+export interface QuizBody {
+  /** id вопросов юнита, которые входят в проверку */
+  questionIds: string[]
+  intro?: string
+}
+
+export interface VocabularyBody {
+  intro?: string
+}
+
+export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody
+
+export interface LessonStepItem {
+  id: string
+  order: number
+  kind: LessonStepKind
+  title: string
+  subtitle: string
+  body: LessonStepBody
 }
 
 // Вопрос в практике/дуэли (для дуэли correctAnswer приходит только после ответа)

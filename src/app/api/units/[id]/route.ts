@@ -1,7 +1,102 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import type { GrammarRule, Question, Unit, Word } from '@prisma/client'
+import type { LessonStepBody, LessonStepItem, LessonStepKind } from '@/lib/types'
 
-// GET /api/units/[id] — юнит с материалами (для страницы урока и редактора)
+type UnitWithMaterials = Unit & {
+  course: { id: string; name: string; emoji: string; speechLang: string }
+  words: Word[]
+  grammar: GrammarRule[]
+  questions: Question[]
+  steps: { id: string; order: number; kind: string; title: string; subtitle: string; body: unknown }[]
+}
+
+const KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY']
+
+function toStepItem(raw: { id: string; order: number; kind: string; title: string; subtitle: string; body: unknown }): LessonStepItem {
+  const kind = KINDS.includes(raw.kind as LessonStepKind) ? (raw.kind as LessonStepKind) : 'THEORY'
+  return {
+    id: raw.id,
+    order: raw.order,
+    kind,
+    title: raw.title,
+    subtitle: raw.subtitle,
+    body: (raw.body ?? {}) as LessonStepBody,
+  }
+}
+
+// Для юнитов без сохранённых шагов собираем урок автоматически из их контента:
+// обзор → правила грамматики → проверка → слова и фразы
+function composeFallbackSteps(unit: Omit<UnitWithMaterials, 'steps'>): LessonStepItem[] {
+  const steps: LessonStepItem[] = []
+
+  const objectives: string[] = []
+  if (unit.words.length > 0) {
+    objectives.push(`Запомнить ${unit.words.length} слов/фраз юнита и научиться слышать их`)
+  }
+  for (const g of unit.grammar) {
+    objectives.push(`Разобрать правило: ${g.title}`)
+  }
+  if (unit.questions.length > 0) {
+    objectives.push(`Проверить себя на ${unit.questions.length} вопросах`)
+  }
+  if (objectives.length === 0) {
+    objectives.push('Познакомиться с темой юнита')
+  }
+  steps.push({
+    id: 'fallback-intro',
+    order: 0,
+    kind: 'INTRO',
+    title: 'Чему вы научитесь',
+    subtitle: 'Короткий обзор урока',
+    body: { objectives },
+  })
+
+  let order = 1
+  for (const g of unit.grammar) {
+    steps.push({
+      id: `fallback-grammar-${g.id}`,
+      order: order++,
+      kind: 'THEORY',
+      title: g.title,
+      subtitle: 'Грамматика',
+      body: {
+        sections: [
+          {
+            paragraphs: [g.explanation],
+            examples: Array.isArray(g.examples) ? (g.examples as { text: string; translation?: string }[]) : [],
+          },
+        ],
+      },
+    })
+  }
+
+  if (unit.questions.length > 0) {
+    steps.push({
+      id: 'fallback-quiz',
+      order: order++,
+      kind: 'QUIZ',
+      title: 'Проверка',
+      subtitle: 'Ответьте на вопросы юнита',
+      body: { questionIds: unit.questions.map((q) => q.id), intro: 'Пройдите проверку, чтобы завершить урок.' },
+    })
+  }
+
+  if (unit.words.length > 0) {
+    steps.push({
+      id: 'fallback-vocab',
+      order: order++,
+      kind: 'VOCABULARY',
+      title: 'Слова и фразы юнита',
+      subtitle: 'Нажмите на 🔊, чтобы прослушать',
+      body: {},
+    })
+  }
+
+  return steps
+}
+
+// GET /api/units/[id] — юнит с материалами и шагами урока (для страницы урока и редактора)
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   const unit = await db.unit.findUnique({
@@ -11,10 +106,13 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
       words: { orderBy: [{ order: 'asc' }, { id: 'asc' }] },
       grammar: { orderBy: [{ order: 'asc' }, { id: 'asc' }] },
       questions: { orderBy: [{ createdAt: 'asc' }] },
+      steps: { orderBy: [{ order: 'asc' }, { id: 'asc' }] },
     },
   })
   if (!unit) return NextResponse.json({ error: 'Юнит не найден' }, { status: 404 })
-  return NextResponse.json({ unit })
+
+  const steps = unit.steps.length > 0 ? unit.steps.map(toStepItem) : composeFallbackSteps(unit)
+  return NextResponse.json({ unit: { ...unit, steps } })
 }
 
 // PATCH /api/units/[id]
