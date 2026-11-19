@@ -100,7 +100,10 @@ export interface TheoryBody {
 }
 
 export interface IntroBody {
+  /** Чему научится ученик — раскрывается по кнопке на шаге «Обзор» */
   objectives: string[]
+  /** Где применить эти знания в реальной жизни — раскрывается по второй кнопке */
+  applications?: string[]
 }
 
 export interface QuizBody {

@@ -14,6 +14,14 @@ const INTRO_BODY = {
     'Задавать вопросы Am I…? Is he…? Are they…? и давать краткие ответы: Yes, I am. / No, he isn’t.',
     'Запомнить 12 полезных бытовых фраз с am / is / are',
   ],
+  applications: [
+    'Знакомство и представление себя: «I’m Stas. I’m from Russia.» — самые первые фразы в любом разговоре',
+    'Рассказ о людях и вещах: «She’s my sister.», «He’s tired.», «It’s cold today.» — описания, эмоции, погода, время («It’s ten o’clock.»)',
+    'Сказать, где вы или кто где находится: «I’m at home.», «They’re at the bakery.»',
+    'Простые вопросы и ответы в диалоге: «Are you tired? — Yes, I am. / No, I’m not.»',
+    'Понимание живой английской речи: краткие формы he’s, she’s, they’re звучат почти в каждой фразе носителей',
+    'Фундамент для следующих тем: there is / are, Present Continuous, возраст и профессии — всё строится на to be',
+  ],
 }
 
 const STEP1_BODY = {
@@ -103,7 +111,7 @@ const STEP2_BODY = {
   ],
 }
 
-const STEP4_BODY = {
+const NEG_QUESTIONS_BODY = {
   sections: [
     {
       heading: 'Отрицание: добавляем not',
@@ -167,8 +175,8 @@ async function main() {
     {
       order: 0,
       kind: 'INTRO',
-      title: 'Чему вы научитесь',
-      subtitle: 'Обзор юнита «am / is / are»',
+      title: 'Обзор юнита',
+      subtitle: 'am / is / are — чему научитесь и где это пригодится',
       body: INTRO_BODY,
     },
     {
@@ -187,20 +195,20 @@ async function main() {
     },
     {
       order: 3,
-      kind: 'QUIZ',
-      title: 'Шаг 3. Проверка',
-      subtitle: `${grammarQuestions.length} вопросов на am / is / are`,
-      body: {
-        questionIds: grammarQuestions.map((q) => q.id),
-        intro: 'Ответьте на вопросы — они проверят, как вы усвоили шаги 1 и 2.',
-      },
+      kind: 'THEORY',
+      title: 'Шаг 3. Отрицательные и вопросительные предложения',
+      subtitle: 'I’m not, isn’t, aren’t · Am I…? Is he…? Are they…?',
+      body: NEG_QUESTIONS_BODY,
     },
     {
       order: 4,
-      kind: 'THEORY',
-      title: 'Шаг 4. Отрицательные и вопросительные предложения',
-      subtitle: 'I’m not, isn’t, aren’t · Am I…? Is he…? Are they…?',
-      body: STEP4_BODY,
+      kind: 'QUIZ',
+      title: 'Шаг 4. Проверка',
+      subtitle: `${grammarQuestions.length} вопросов на am / is / are`,
+      body: {
+        questionIds: grammarQuestions.map((q) => q.id),
+        intro: 'Ответьте на вопросы — они проверят, как вы усвоили шаги 1–3, включая отрицания и вопросы.',
+      },
     },
     {
       order: 5,

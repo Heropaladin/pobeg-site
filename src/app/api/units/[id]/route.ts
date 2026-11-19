@@ -47,9 +47,16 @@ function composeFallbackSteps(unit: Omit<UnitWithMaterials, 'steps'>): LessonSte
     id: 'fallback-intro',
     order: 0,
     kind: 'INTRO',
-    title: 'Чему вы научитесь',
+    title: 'Обзор юнита',
     subtitle: 'Короткий обзор урока',
-    body: { objectives },
+    body: {
+      objectives,
+      applications: [
+        'В практике юнита: эти слова и правила сразу встретятся в вопросах после урока',
+        'В дуэлях: быстрые вопросы на скорость помогут закрепить материал',
+        'В реальной жизни: чтение, письмо и разговор на языке курса',
+      ],
+    },
   })
 
   let order = 1

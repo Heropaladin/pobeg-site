@@ -20,7 +20,7 @@ import type {
   UnitDetail,
   VocabularyBody,
 } from '@/lib/types'
-import { Check, ChevronLeft, ChevronRight, GraduationCap, Volume2, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
 
 interface LessonStepperProps {
   unit: UnitDetail
@@ -168,30 +168,78 @@ function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speech
   )
 }
 
-// ─── Обзор (цели обучения) ────────────────────────────────────────────────────
+// ─── Обзор: два раскрывающихся блока-кнопки, чтобы не грузить страницу стеной текста ─────
 
 function IntroView({ body }: { body: IntroBody }) {
+  const [open, setOpen] = useState({ learn: false, apply: false })
+  const objectives = body.objectives ?? []
+  const applications = body.applications ?? []
+
   return (
-    <div className="rounded-3xl border border-orange-100 bg-white p-5 shadow-sm sm:p-6">
-      <div className="mb-4 flex items-center gap-3">
-        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-teal-100 text-2xl" aria-hidden>
-          🎯
-        </span>
-        <div>
-          <h2 className="text-lg font-black text-gray-900">Чему вы научитесь в этом юните</h2>
-          <p className="text-xs text-gray-400">Пройдите шаги — и это станет вашим навыком</p>
-        </div>
-      </div>
-      <ul className="space-y-2">
-        {body.objectives?.map((o, i) => (
-          <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-teal-50/50 p-3">
-            <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-500 text-white" aria-hidden>
-              <Check className="h-3.5 w-3.5" />
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      <p className="mb-3 text-sm font-semibold text-gray-500">
+        Нажмите на кнопку — список раскроется. Так на экране только то, что вам сейчас нужно.
+      </p>
+
+      {objectives.length > 0 && (
+        <div className="mb-2.5">
+          <button
+            type="button"
+            onClick={() => setOpen((o) => ({ ...o, learn: !o.learn }))}
+            aria-expanded={open.learn}
+            className="flex w-full items-center gap-3 rounded-2xl border-2 border-teal-100 bg-teal-50/50 px-4 py-3.5 font-black text-teal-700 transition hover:border-teal-300 hover:bg-teal-50"
+          >
+            <span className="text-xl" aria-hidden>
+              🎓
             </span>
-            <span className="text-sm leading-snug text-gray-700 sm:text-base">{o}</span>
-          </li>
-        ))}
-      </ul>
+            <span className="flex-1 text-left">Чему вы научитесь</span>
+            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-xs font-black text-teal-600">{objectives.length}</span>
+            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.learn ? 'rotate-180' : ''}`} aria-hidden />
+          </button>
+          {open.learn && (
+            <ul className="mt-2.5 space-y-2">
+              {objectives.map((o, i) => (
+                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-teal-50/50 p-3">
+                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-500 text-white" aria-hidden>
+                    <Check className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{o}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {applications.length > 0 && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setOpen((o) => ({ ...o, apply: !o.apply }))}
+            aria-expanded={open.apply}
+            className="flex w-full items-center gap-3 rounded-2xl border-2 border-orange-100 bg-orange-50/50 px-4 py-3.5 font-black text-orange-600 transition hover:border-orange-300 hover:bg-orange-50"
+          >
+            <span className="text-xl" aria-hidden>
+              🌍
+            </span>
+            <span className="flex-1 text-left">Где применить эти знания</span>
+            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-black text-orange-600">{applications.length}</span>
+            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.apply ? 'rotate-180' : ''}`} aria-hidden />
+          </button>
+          {open.apply && (
+            <ul className="mt-2.5 space-y-2">
+              {applications.map((a, i) => (
+                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-orange-50/60 p-3">
+                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-orange-400 text-white" aria-hidden>
+                    <Globe className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{a}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -376,13 +424,16 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
 }
 
 // Восстановление прогресса урока из localStorage (per-unit).
+// Храним также сигнатуру шагов: если состав шагов изменился (пересид/правка урока),
+// старый прогресс сбрасывается — индексы больше не соответствуют тем же шагам.
 // Вызывается в ленивой инициализации state: LessonStepper монтируется только после
 // загрузки юнита на клиенте, поэтому localStorage здесь безопасен.
-function loadProgress(unitId: string, total: number): { completed: number[]; current: number } {
+function loadProgress(unitId: string, signature: string, total: number): { completed: number[]; current: number } {
   try {
     const raw = localStorage.getItem(`idioma-lesson-${unitId}`)
     if (raw) {
-      const data = JSON.parse(raw) as { completed?: number[] }
+      const data = JSON.parse(raw) as { completed?: number[]; sig?: string }
+      if (!data.sig || data.sig !== signature) return { completed: [], current: 0 }
       const done = (data.completed ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < total)
       const firstUn = Array.from({ length: total }, (_, i) => i).find((i) => !done.includes(i))
       return { completed: done, current: firstUn === undefined ? total : firstUn }
@@ -401,10 +452,12 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   const speechRate = settings.speechRate
   const steps = unit.steps
 
+  // Сигнатура шагов: меняется при пересоздании/перестановке шагов → прогресс сбросится
+  const signature = useMemo(() => steps.map((s) => s.id).join(','), [steps])
   // Ленивая гидрация прогресса из localStorage (один раз при монтировании).
   // LessonStepper монтируется только после загрузки юнита на клиенте, поэтому
   // localStorage безопасен, а смена юнита обрабатывается key={unit.id} (ремаунт).
-  const [initial] = useState(() => loadProgress(unit.id, steps.length))
+  const [initial] = useState(() => loadProgress(unit.id, signature, steps.length))
   const [current, setCurrent] = useState(initial.current)
   const [completed, setCompleted] = useState<number[]>(initial.completed)
   const [quizResults, setQuizResults] = useState<Record<number, { correct: number; total: number }>>({})
@@ -412,11 +465,11 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   // Сохранение прогресса при изменениях
   useEffect(() => {
     try {
-      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed }))
+      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed, sig: signature }))
     } catch {
       // ignore
     }
-  }, [completed, unit.id])
+  }, [completed, unit.id, signature])
 
   const markCompleted = useCallback(
     (i: number) => setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b))),
@@ -521,7 +574,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
                 } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
               >
                 {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
-                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? 'Проверка' : `Шаг ${i}`}
+                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : `Шаг ${i}`}
               </button>
             )
           })}

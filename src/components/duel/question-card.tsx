@@ -1,11 +1,22 @@
 'use client'
 
+import { useMemo } from 'react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuizQuestion } from '@/lib/types'
 import { Volume2 } from 'lucide-react'
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F']
+
+// Fisher–Yates: перемешиваем варианты, чтобы правильный ответ не стоял всегда первым
+function shuffleOptions(options: string[]): string[] {
+  const arr = [...options]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
 
 interface QuestionCardProps {
   q: QuizQuestion
@@ -34,7 +45,8 @@ export function QuestionCard({
   onReplay,
 }: QuestionCardProps) {
   const isListening = q.type === 'LISTENING'
-  const options = q.options ?? []
+  // Перемешанный порядок вариантов — один раз на каждый вопрос (при смене вопроса порядок новый)
+  const options = useMemo(() => shuffleOptions(q.options ?? []), [q.id, q.options])
 
   return (
     <div className="p-4 sm:p-6">
