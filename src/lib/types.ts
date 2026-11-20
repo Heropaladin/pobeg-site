@@ -169,24 +169,8 @@ export const TYPE_LABELS: Record<QuestionType, string> = {
   LISTENING: 'Аудирование',
 }
 
-// Лиги: игрок переходит в следующий дивизион по итогам недели (150+ очков)
-export interface LeagueInfo {
-  id: number
-  name: string
-  icon: string
-  badge: string // css-классы бейджа
-}
-
-export const LEAGUES: LeagueInfo[] = [
-  { id: 0, name: 'Бронзовая лига', icon: '🥉', badge: 'bg-amber-100 text-amber-700' },
-  { id: 1, name: 'Серебряная лига', icon: '🥈', badge: 'bg-gray-200 text-gray-600' },
-  { id: 2, name: 'Золотая лига', icon: '🥇', badge: 'bg-yellow-100 text-yellow-700' },
-  { id: 3, name: 'Магическая лига', icon: '🔮', badge: 'bg-purple-100 text-purple-700' },
-]
-
-export function leagueInfo(id: number): LeagueInfo {
-  return LEAGUES[Math.max(0, Math.min(LEAGUES.length - 1, Math.floor(id || 0)))]
-}
+// Лиги и дивизионы переехали в рейтинговую систему: см. src/lib/ranked.ts
+// (RANKED_LEAGUES, rankShortName, RankBadge в src/components/duel/rank-badge.tsx)
 
 // Настройки генерации (соло и дуэли)
 export interface QuizConfig {

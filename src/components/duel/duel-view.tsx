@@ -14,7 +14,9 @@ import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } 
 import { applyServerStats, headToHead, pluralRu, usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { emotesForPlayer, FX_STYLES, isImageAvatar, WAGER_OPTIONS } from '@/lib/shop'
-import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
+import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
+import { promoWinsNeeded, rankChangeMessage, rankIndexOf, rankShortName, type RankedState } from '@/lib/ranked'
+import { RankBadge, RankProgress } from './rank-badge'
 import { useToast } from '@/hooks/use-toast'
 import { Check, Copy, Link2, Loader2, LogOut, RefreshCw, Save, Swords, UserPlus, Users } from 'lucide-react'
 
@@ -74,6 +76,8 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
   const [results, setResults] = useState<DuelResults | null>(null)
   const [rematchBusy, setRematchBusy] = useState(false)
   const [lobbyNick, setLobbyNick] = useState('')
+  // Снимок ранга до начисления LP за дуэль (для «+N LP» на экране итогов)
+  const [rankedBefore, setRankedBefore] = useState<RankedState | null>(null)
 
   // Всего вопросов в выбранных юнитах — для кнопки «Все N» (взять всё одним кликом)
   const maxAvailable = useMemo(() => {
@@ -337,18 +341,44 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       })),
     })
 
-    // Синхронизация кошелька/лиги с сервером (дуэль-сервис уже отправил отчёт)
+    // Синхронизация кошелька/ранга с сервером (дуэль-сервис уже отправил отчёт).
+    // Снимок рангового состояния ДО синхронизации — по нему считаем «+N LP» на экране итогов.
+    setRankedBefore({
+      league: profile.rankLeague,
+      division: profile.rankDiv,
+      lp: profile.lp,
+      mmr: profile.mmr,
+      winStreak: profile.streak,
+      demotionShieldGames: profile.demotionShield,
+      promo: profile.promo ? { ...profile.promo } : null,
+    })
     const sync = () =>
       api
         .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
         .then((res) => {
-          applyServerStats(res.stats)
-          if (res.stats.promoted) {
-            toast({
-              title: `${leagueInfo(res.stats.league).icon} Новая лига: ${leagueInfo(res.stats.league).name}!`,
-              description: 'Вы перешли в следующий дивизион по итогам недели',
-            })
+          // Сравниваем ранг до/после и показываем тост о повышении/понижении/промо
+          const prev = usePlayer.getState().profile
+          const beforeState: RankedState = {
+            league: prev.rankLeague,
+            division: prev.rankDiv,
+            lp: prev.lp,
+            mmr: prev.mmr,
+            winStreak: prev.streak,
+            demotionShieldGames: prev.demotionShield,
+            promo: prev.promo ? { ...prev.promo } : null,
           }
+          applyServerStats(res.stats)
+          const afterState: RankedState = {
+            league: res.stats.rankLeague,
+            division: res.stats.rankDiv,
+            lp: res.stats.lp,
+            mmr: res.stats.mmr,
+            winStreak: res.stats.streak,
+            demotionShieldGames: res.stats.demotionShield,
+            promo: res.stats.promo ? { ...res.stats.promo } : null,
+          }
+          const change = rankChangeMessage(beforeState, afterState)
+          if (change) toast({ title: change.title, description: change.description })
         })
         .catch(() => undefined)
     setTimeout(sync, 800)
@@ -598,6 +628,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       <ResultsScreen
         results={results}
         mySlot={mySlotRef.current}
+        rankedBefore={rankedBefore}
         onExit={backToMenu}
         onRematch={() => void handleRematch()}
         rematchBusy={rematchBusy}
@@ -1000,12 +1031,14 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 function ResultsScreen({
   results,
   mySlot,
+  rankedBefore,
   onExit,
   onRematch,
   rematchBusy,
 }: {
   results: DuelResults
   mySlot: 1 | 2
+  rankedBefore: RankedState | null
   onExit: () => void
   onRematch: () => void
   rematchBusy: boolean
@@ -1022,6 +1055,19 @@ function ResultsScreen({
   const fxDef = fx ? FX_STYLES[fx] : null
   // Личные встречи с этим соперником (история хранится локально)
   const h2h = headToHead(history, opp?.playerId ?? '', opp?.name ?? '')
+
+  // ── Рейтинговый итог: сравниваем снимок до дуэли с текущим (синхронизированным) состоянием ──
+  const beforeIdx = rankedBefore ? rankIndexOf(rankedBefore.league, rankedBefore.division) : null
+  const afterIdx = rankIndexOf(profile.rankLeague, profile.rankDiv)
+  const lpDelta = rankedBefore ? profile.lp - rankedBefore.lp : 0
+  const promoFailed = Boolean(rankedBefore?.promo) && !profile.promo && beforeIdx === afterIdx
+  const showLpDelta = beforeIdx !== null && beforeIdx === afterIdx && !profile.promo && !promoFailed
+  const promoNote = profile.promo
+    ? `Промо Bo${profile.promo.bestOf}: нужно ${promoWinsNeeded(profile.promo.bestOf)} победы до ${rankShortName(
+        Math.floor((afterIdx + 1) / 4),
+        (afterIdx + 1) % 4,
+      )}`
+    : null
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
@@ -1084,6 +1130,45 @@ function ResultsScreen({
             <div className="text-xs font-bold text-gray-400">
               {opp?.correctCount ?? 0}/{total} верных
             </div>
+          </div>
+        </div>
+
+        {/* Рейтинговый итог: ранг, изменение LP, промо-серия */}
+        <div className="mt-4 rounded-2xl border border-purple-100 bg-purple-50/40 px-4 py-3 text-left">
+          <div className="text-[11px] font-black uppercase tracking-wide text-gray-400">Рейтинговый итог</div>
+          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-2">
+            <RankBadge league={profile.rankLeague} division={profile.rankDiv} promo={profile.promo} />
+            {showLpDelta && lpDelta !== 0 && (
+              <span
+                className={`rounded-full px-3 py-1 text-sm font-black ${
+                  lpDelta > 0 ? 'bg-teal-100 text-teal-700' : 'bg-red-50 text-red-500'
+                }`}
+              >
+                {lpDelta > 0 ? `+${lpDelta} LP` : `${lpDelta} LP`}
+              </span>
+            )}
+            {beforeIdx !== null && afterIdx > beforeIdx && (
+              <span className="rounded-full bg-teal-100 px-3 py-1 text-sm font-black text-teal-700">🏆 Ранг повышен!</span>
+            )}
+            {beforeIdx !== null && afterIdx < beforeIdx && (
+              <span className="rounded-full bg-red-50 px-3 py-1 text-sm font-black text-red-500">📉 Ранг понижен</span>
+            )}
+            {promoFailed && (
+              <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
+                Промо-серия не пройдена
+              </span>
+            )}
+          </div>
+          {promoNote && <p className="mt-1.5 text-center text-[11px] font-bold text-purple-500">{promoNote}</p>}
+          <div className="mt-2">
+            <RankProgress
+              league={profile.rankLeague}
+              division={profile.rankDiv}
+              lp={profile.lp}
+              promo={profile.promo}
+              demotionShield={profile.demotionShield}
+              compact
+            />
           </div>
         </div>
 

@@ -19,9 +19,10 @@ import {
 import { api } from '@/lib/api'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
-import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
+import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
+import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
 import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
@@ -88,7 +89,6 @@ export function ProfileView() {
 
   const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
   const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
-  const myLeague = leagueInfo(profile.league)
   const shopItems = SHOP_ITEMS.filter((i) => i.type === shopTab)
   const ownedSet = new Set(profile.ownedItems)
   const rivals = rivalsSummary(history)
@@ -114,9 +114,7 @@ export function ProfileView() {
           <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
             <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.totalXp} XP
           </span>
-          <span className={`rounded-full px-3 py-1 ${myLeague.badge}`}>
-            {myLeague.icon} {myLeague.name}
-          </span>
+          <RankBadge league={profile.rankLeague} division={profile.rankDiv} promo={profile.promo} size="lg" />
           {profile.streak > 0 && (
             <span className="rounded-full bg-orange-100 px-3 py-1 text-orange-600">🔥 серия: {profile.streak}</span>
           )}
@@ -124,11 +122,19 @@ export function ProfileView() {
             💰 кошелёк: {profile.xp} XP
           </span>
         </div>
+        <div className="mx-auto mt-3 max-w-xs">
+          <RankProgress
+            league={profile.rankLeague}
+            division={profile.rankDiv}
+            lp={profile.lp}
+            promo={profile.promo}
+            demotionShield={profile.demotionShield}
+            compact
+          />
+        </div>
         <div className="mx-auto mt-2 max-w-xs">
           <Progress value={progress * 100} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" />
-          <div className="mt-1 text-[11px] font-bold text-gray-400">
-            до уровня {level + 1}: {need - inLevel} XP · до следующей лиги: {Math.max(0, 150 - profile.weeklyPoints)} очк./нед.
-          </div>
+          <div className="mt-1 text-[11px] font-bold text-gray-400">до уровня {level + 1}: {need - inLevel} XP</div>
         </div>
 
         <div className="mt-4 grid grid-cols-8 gap-1">

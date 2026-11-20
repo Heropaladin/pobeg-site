@@ -1,10 +1,10 @@
 import { db } from '@/lib/db'
+import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 
-// Серверная работа с профилями игроков: XP-кошелёк, рейтинги, лиги, недели.
+// Серверная работа с профилями игроков: XP-кошелёк, рейтинговая система лиг и дивизионов.
 
-export const WEEKLY_PROMOTE_AT = 150 // очков за неделю для перехода в следующую лигу
 export const DUEL_XP = { win: 100, loss: 30, tie: 60 }
-export const RATING = { win: 20, loss: 10, tie: 5 }
+export const RATING = { win: 20, loss: 10, tie: 5 } // старые очки рейтинга (вкладка «Рейтинг» ладдера)
 export const MAX_WAGER = 200
 
 export interface PlayerStatsDto {
@@ -20,13 +20,18 @@ export interface PlayerStatsDto {
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
-  league: number
   owned: string[]
   studyStreak: number // бипки подряд (дни учёбы без пропусков)
   bestStudyStreak: number
   bips: number // всего бипок
   bunsEarned: number // сколько булочек Галлины заработано (не сбрасывается)
+  // ── Рейтинговая система: лиги и дивизионы ──
+  rankLeague: number // 0=Бронза 1=Серебро 2=Золото 3=Магическая
+  rankDiv: number // 0=IV 1=III 2=II 3=I
+  lp: number // очки лиги 0..100
+  mmr: number // скрытый Эло-рейтинг
+  demotionShield: number // сколько поражений на 0 LP простит щит
+  promo: PromoState | null // активная промо-серия
   promoted?: boolean
 }
 
@@ -49,14 +54,8 @@ export function effectiveBunsEarned(p: { bunsEarned?: number | null; studyStreak
   return Math.max(Number(p.bunsEarned) || 0, Math.floor((Number(p.studyStreak) || 0) / BUN_STREAK_AT))
 }
 
-function weekStartOf(d = new Date()): Date {
-  // Понедельник 00:00 UTC как граница недели
-  const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()))
-  const day = date.getUTCDay() // 0=вс ... 6=сб
-  const diff = (day + 6) % 7
-  date.setUTCDate(date.getUTCDate() - diff)
-  return date
-}
+// Старая недельная система лиг заменена рейтинговой (лиги и дивизионы).
+// Колонки league/weeklyPoints/weekStart остаются в БД для совместимости, но не используются.
 
 function toDto(p: {
   id: string
@@ -71,14 +70,21 @@ function toDto(p: {
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
-  league: number
   owned: unknown
   studyStreak?: number
   bestStudyStreak?: number
   bips?: number
   bunsEarned?: number
+  rankLeague?: number
+  rankDiv?: number
+  lp?: number
+  mmr?: number
+  demotionShield?: number
+  promoBestOf?: number
+  promoWins?: number
+  promoLosses?: number
 }): PlayerStatsDto {
+  const promoBestOf = Number(p.promoBestOf) || 0
   return {
     id: p.id,
     name: p.name,
@@ -92,13 +98,56 @@ function toDto(p: {
     streak: p.streak,
     bestStreak: p.bestStreak,
     bestSpeedrun: p.bestSpeedrun,
-    weeklyPoints: p.weeklyPoints,
-    league: p.league,
     owned: Array.isArray(p.owned) ? (p.owned as string[]) : [],
     studyStreak: p.studyStreak ?? 0,
     bestStudyStreak: p.bestStudyStreak ?? 0,
     bips: p.bips ?? 0,
     bunsEarned: p.bunsEarned ?? 0,
+    rankLeague: p.rankLeague ?? 0,
+    rankDiv: p.rankDiv ?? 0,
+    lp: p.lp ?? 0,
+    mmr: p.mmr ?? 0,
+    demotionShield: p.demotionShield ?? 0,
+    promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins ?? 0, losses: p.promoLosses ?? 0 } : null,
+  }
+}
+
+// Сборка RankedState из строки БД (для расчёта applyDuelResult)
+function rankedStateOf(p: {
+  mmr?: number
+  rankLeague?: number
+  rankDiv?: number
+  lp?: number
+  streak?: number
+  demotionShield?: number
+  promoBestOf?: number
+  promoWins?: number
+  promoLosses?: number
+}): RankedState {
+  const base = defaultRankedState()
+  const promoBestOf = Number(p.promoBestOf) || 0
+  return {
+    mmr: Number(p.mmr) || 0,
+    league: p.rankLeague ?? base.league,
+    division: p.rankDiv ?? base.division,
+    lp: p.lp ?? 0,
+    winStreak: p.streak ?? 0,
+    demotionShieldGames: p.demotionShield ?? 0,
+    promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins ?? 0, losses: p.promoLosses ?? 0 } : null,
+  }
+}
+
+// Патч БД из результата applyDuelResult
+function rankedPatchOf(r: RankedState): Record<string, number> {
+  return {
+    mmr: r.mmr,
+    rankLeague: r.league,
+    rankDiv: r.division,
+    lp: r.lp,
+    demotionShield: r.demotionShieldGames,
+    promoBestOf: r.promo?.bestOf ?? 0,
+    promoWins: r.promo?.wins ?? 0,
+    promoLosses: r.promo?.losses ?? 0,
   }
 }
 
@@ -128,7 +177,7 @@ function bunToDto(
 export async function ensureBuns(playerId: string) {
   const existing = await db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
   const have = new Set(existing.map((b) => b.index))
-  const missing = []
+  const missing: { playerId: string; index: number }[] = []
   for (let i = 1; i <= BUN_SLOTS; i++) {
     if (!have.has(i)) missing.push({ playerId, index: i })
   }
@@ -156,18 +205,6 @@ function dayKeyOffset(offsetDays: number): string {
   return dayKey(d)
 }
 
-// Недельный ролловер: по итогам недели игрок с нужным числом очков переходит в следующую лигу
-function applyWeeklyRollover(player: { weeklyPoints: number; league: number; weekStart: Date }) {
-  const current = weekStartOf()
-  const stored = new Date(player.weekStart)
-  if (stored.getTime() >= current.getTime()) return false
-  const promoted = player.weeklyPoints >= WEEKLY_PROMOTE_AT && player.league < 3
-  if (promoted) player.league += 1
-  player.weeklyPoints = 0
-  player.weekStart = new Date()
-  return promoted
-}
-
 type EnsureInput = { id: string; name?: string; avatar?: string }
 
 export async function ensurePlayer(input: EnsureInput) {
@@ -178,26 +215,14 @@ export async function ensurePlayer(input: EnsureInput) {
     const patch: Record<string, unknown> = { lastSeen: new Date() }
     if (input.name && input.name !== existing.name) patch.name = input.name.slice(0, 24)
     if (input.avatar && input.avatar !== existing.avatar) patch.avatar = input.avatar.slice(0, 64)
-    const mutable = {
-      weeklyPoints: existing.weeklyPoints,
-      league: existing.league,
-      weekStart: existing.weekStart,
-    }
-    const promoted = applyWeeklyRollover(mutable)
-    if (promoted) {
-      patch.weeklyPoints = 0
-      patch.league = mutable.league
-      patch.weekStart = mutable.weekStart
-    }
     const updated = await db.playerStats.update({ where: { id }, data: patch })
-    return { stats: updated, promoted }
+    return { stats: updated, promoted: false }
   }
   const created = await db.playerStats.create({
     data: {
       id,
       name: (input.name || 'Игрок').slice(0, 24),
       avatar: (input.avatar || '🦙').slice(0, 64),
-      weekStart: new Date(),
     },
   })
   return { stats: created, promoted: false }
@@ -267,7 +292,7 @@ export async function canWager(params: { playerId: string; amount: number }) {
   return { ok: player.xp >= amount, xp: player.xp }
 }
 
-// Итог дуэли: статистика, рейтинг, серии, недельные очки, расчёт ставки (победитель забирает всё)
+// Итог дуэли: статистика, рейтинговые лиги/дивизионы/LP/промо/Эло, расчёт ставки (победитель забирает всё)
 export async function reportDuel(params: {
   p1: { id: string; name: string; avatar: string }
   p2: { id: string; name: string; avatar: string }
@@ -293,6 +318,7 @@ export async function reportDuel(params: {
     s: typeof s1,
     outcome: 'win' | 'loss' | 'tie',
     isWinner: boolean,
+    ranked: ReturnType<typeof applyDuelResult>,
   ): { data: Record<string, unknown> } => {
     const xpDelta =
       outcome === 'win' ? DUEL_XP.win : outcome === 'tie' ? DUEL_XP.tie : DUEL_XP.loss
@@ -309,13 +335,13 @@ export async function reportDuel(params: {
           0,
           s.rating + (outcome === 'win' ? RATING.win : outcome === 'tie' ? RATING.tie : -RATING.loss),
         ),
-        weeklyPoints:
-          s.weeklyPoints + (outcome === 'win' ? RATING.win : outcome === 'tie' ? RATING.tie : RATING.loss),
         wins: s.wins + (outcome === 'win' ? 1 : 0),
         losses: s.losses + (outcome === 'loss' ? 1 : 0),
         ties: s.ties + (outcome === 'tie' ? 1 : 0),
         streak,
         bestStreak: Math.max(s.bestStreak, streak),
+        // ── Рейтинговая система: лиги, дивизионы, LP, промо, mmr ──
+        ...rankedPatchOf(ranked.next),
         lastSeen: new Date(),
       },
     }
@@ -323,8 +349,12 @@ export async function reportDuel(params: {
 
   const o1 = outcomeFor(1)
   const o2 = outcomeFor(2)
-  const d1 = applySide(s1, o1, o1 === 'win')
-  const d2 = applySide(s2, o2, o2 === 'win')
+  // Скрытые рейтинги соперников читаются ДО дуэли; повторные встречи не штрафуются —
+  // формула зависит только от силы соперника, а не от истории встреч.
+  const r1 = applyDuelResult(rankedStateOf(s1), o1 as DuelOutcome, rankedStateOf(s2).mmr)
+  const r2 = applyDuelResult(rankedStateOf(s2), o2 as DuelOutcome, rankedStateOf(s1).mmr)
+  const d1 = applySide(s1, o1, o1 === 'win', r1)
+  const d2 = applySide(s2, o2, o2 === 'win', r2)
 
   const [u1, u2] = await Promise.all([
     db.playerStats.update({ where: { id: s1.id }, data: d1.data }),
@@ -398,7 +428,6 @@ export interface PublicProfile {
   totalXp: number
   xp: number
   rating: number
-  league: number
   wins: number
   losses: number
   ties: number
@@ -406,12 +435,18 @@ export interface PublicProfile {
   streak: number // серия побед в дуэлях
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
   studyStreak: number
   bestStudyStreak: number
   bips: number
   bunsEarned: number
   bunsCount: number
+  // ── Рейтинговая система ──
+  rankLeague: number
+  rankDiv: number
+  lp: number
+  mmr: number
+  demotionShield: number
+  promo: PromoState | null
   lastSeen: string
   createdAt: string
 }
@@ -429,7 +464,6 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       totalXp: p.totalXp,
       xp: p.xp,
       rating: p.rating,
-      league: p.league,
       wins: p.wins,
       losses: p.losses,
       ties: p.ties,
@@ -437,12 +471,17 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       streak: p.streak,
       bestStreak: p.bestStreak,
       bestSpeedrun: p.bestSpeedrun,
-      weeklyPoints: p.weeklyPoints,
       studyStreak: p.studyStreak,
       bestStudyStreak: p.bestStudyStreak,
       bips: p.bips,
       bunsEarned,
       bunsCount: bunsEarned,
+      rankLeague: p.rankLeague,
+      rankDiv: p.rankDiv,
+      lp: p.lp,
+      mmr: p.mmr,
+      demotionShield: p.demotionShield,
+      promo: toDto(p).promo,
       lastSeen: p.lastSeen.toISOString(),
       createdAt: p.createdAt.toISOString(),
     },

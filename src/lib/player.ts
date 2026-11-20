@@ -2,6 +2,9 @@
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import type { PromoState } from '@/lib/ranked'
+
+export type { PromoState } from '@/lib/ranked'
 
 export interface Profile {
   id: string
@@ -11,12 +14,10 @@ export interface Profile {
   victoryFx: string // выбранная победная анимация ('' — без)
   xp: number // XP-баланс (кошелёк: ставки и покупки) — зеркалируется с сервера
   totalXp: number // накопленный опыт за всё время — с сервера
-  rating: number
-  league: number
+  rating: number // старые очки рейтинга (вкладка «Рейтинг» ладдера)
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
   ownedItems: string[] // купленные предметы (зеркало с сервера)
   duelsPlayed: number
   duelsWon: number
@@ -27,6 +28,13 @@ export interface Profile {
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
   bunsEarned: number // сколько булочек Галлины заработано — с сервера
+  // ── Рейтинговая система: лиги и дивизионы ──
+  rankLeague: number // 0=Бронза 1=Серебро 2=Золото 3=Магическая
+  rankDiv: number // 0=IV 1=III 2=II 3=I
+  lp: number // очки лиги 0..100
+  mmr: number // скрытый Эло-рейтинг
+  demotionShield: number
+  promo: PromoState | null // активная промо-серия
 }
 
 export interface Settings {
@@ -174,11 +182,9 @@ const DEFAULT_PROFILE: Profile = {
   xp: 0,
   totalXp: 0,
   rating: 0,
-  league: 0,
   streak: 0,
   bestStreak: 0,
   bestSpeedrun: 0,
-  weeklyPoints: 0,
   ownedItems: [],
   duelsPlayed: 0,
   duelsWon: 0,
@@ -189,6 +195,12 @@ const DEFAULT_PROFILE: Profile = {
   bestStudyStreak: 0,
   bips: 0,
   bunsEarned: 0,
+  rankLeague: 0,
+  rankDiv: 0,
+  lp: 0,
+  mmr: 0,
+  demotionShield: 0,
+  promo: null,
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -274,7 +286,7 @@ export const usePlayer = create<PlayerState>()(
   ),
 )
 
-// Синхронизация локального профиля с серверным состоянием (XP-кошелёк, лига, серии)
+// Синхронизация локального профиля с серверным состоянием (XP-кошелёк, ранг, серии)
 export interface ServerStats {
   id: string
   name: string
@@ -288,13 +300,17 @@ export interface ServerStats {
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
-  league: number
   owned: string[]
   studyStreak: number
   bestStudyStreak: number
   bips: number
   bunsEarned: number
+  rankLeague: number
+  rankDiv: number
+  lp: number
+  mmr: number
+  demotionShield: number
+  promo: PromoState | null
   promoted?: boolean
 }
 
@@ -317,7 +333,6 @@ export interface PublicProfile {
   totalXp: number
   xp: number
   rating: number
-  league: number
   wins: number
   losses: number
   ties: number
@@ -325,12 +340,17 @@ export interface PublicProfile {
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
   studyStreak: number
   bestStudyStreak: number
   bips: number
   bunsEarned: number
   bunsCount: number
+  rankLeague: number
+  rankDiv: number
+  lp: number
+  mmr: number
+  demotionShield: number
+  promo: PromoState | null
   lastSeen: string
   createdAt: string
 }
@@ -361,20 +381,21 @@ export function applyServerStats(stats: ServerStats) {
     xp: stats.xp,
     totalXp: stats.totalXp,
     rating: stats.rating,
-    league: stats.league,
     streak: stats.streak,
     bestStreak: stats.bestStreak,
     bestSpeedrun: stats.bestSpeedrun,
-    weeklyPoints: stats.weeklyPoints,
     ownedItems: stats.owned ?? [],
     studyStreak: stats.studyStreak ?? 0,
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
     bunsEarned: stats.bunsEarned ?? 0,
+    rankLeague: stats.rankLeague ?? 0,
+    rankDiv: stats.rankDiv ?? 0,
+    lp: stats.lp ?? 0,
+    mmr: stats.mmr ?? 0,
+    demotionShield: stats.demotionShield ?? 0,
+    promo: stats.promo ?? null,
   })
-  if (stats.promoted) {
-    s.updateProfile({ league: stats.league })
-  }
 }
 
 export function levelFromXp(totalXp: number) {

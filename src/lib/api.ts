@@ -170,7 +170,7 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  leaderboard: (mode: 'rating' | 'weekly' | 'xp') =>
+  leaderboard: (mode: 'ranked' | 'rating' | 'xp') =>
     json<{
       mode: string
       players: (ServerStats & {

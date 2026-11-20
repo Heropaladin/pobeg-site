@@ -18,8 +18,8 @@ import {
   type PublicProfile,
 } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
-import { leagueInfo } from '@/lib/types'
 import { AvatarView } from './player-avatar'
+import { RankBadge } from './rank-badge'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
 import { Check, Crown, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
@@ -317,7 +317,6 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
   const p = fresh?.data?.profile ?? null
   const error = fresh?.error ?? ''
   const level = p ? levelFromXp(p.totalXp).level : 0
-  const league = p ? leagueInfo(p.league) : null
   const isMe = playerId === myId
 
   return (
@@ -347,10 +346,8 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
                   {isMe && <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-black text-teal-700">это вы</span>}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-bold">
-                  {league && (
-                    <span className={`rounded-full px-2.5 py-0.5 ${league.badge}`}>
-                      {league.icon} {league.name}
-                    </span>
+                  {p && (
+                    <RankBadge league={p.rankLeague} division={p.rankDiv} promo={p.promo} />
                   )}
                   <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2.5 py-0.5 text-teal-700">
                     <Crown className="h-3 w-3" /> Уровень {level} · {p.totalXp} XP

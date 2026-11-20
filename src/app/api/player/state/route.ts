@@ -14,14 +14,21 @@ function toDto(s: {
   streak: number
   bestStreak: number
   bestSpeedrun: number
-  weeklyPoints: number
-  league: number
   owned: unknown
   studyStreak?: number
   bestStudyStreak?: number
   bips?: number
   bunsEarned?: number
+  rankLeague?: number
+  rankDiv?: number
+  lp?: number
+  mmr?: number
+  demotionShield?: number
+  promoBestOf?: number
+  promoWins?: number
+  promoLosses?: number
 }, promoted: boolean) {
+  const promoBestOf = Number(s.promoBestOf) || 0
   const dto: PlayerStatsDto & { promoted: boolean } = {
     id: s.id,
     name: s.name,
@@ -35,13 +42,17 @@ function toDto(s: {
     streak: s.streak,
     bestStreak: s.bestStreak,
     bestSpeedrun: s.bestSpeedrun,
-    weeklyPoints: s.weeklyPoints,
-    league: s.league,
     owned: Array.isArray(s.owned) ? (s.owned as string[]) : [],
     studyStreak: s.studyStreak ?? 0,
     bestStudyStreak: s.bestStudyStreak ?? 0,
     bips: s.bips ?? 0,
     bunsEarned: s.bunsEarned ?? 0,
+    rankLeague: s.rankLeague ?? 0,
+    rankDiv: s.rankDiv ?? 0,
+    lp: s.lp ?? 0,
+    mmr: s.mmr ?? 0,
+    demotionShield: s.demotionShield ?? 0,
+    promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: s.promoWins ?? 0, losses: s.promoLosses ?? 0 } : null,
     promoted,
   }
   return dto

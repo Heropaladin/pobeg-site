@@ -3,15 +3,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
-import { applyServerStats, usePlayer } from '@/lib/player'
+import { applyServerStats, usePlayer, type PromoState } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
-import { leagueInfo } from '@/lib/types'
+import { LP_MAX, PROMO_FAIL_LP, promoWinsNeeded } from '@/lib/ranked'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
+import { RankBadge, RankProgress } from './rank-badge'
 import { PlayerProfileDialog } from './buns-section'
 import { Crown, Flame, Loader2, RefreshCw } from 'lucide-react'
 
-type Mode = 'rating' | 'weekly' | 'xp'
+type Mode = 'ranked' | 'rating' | 'xp'
 
 interface Row {
   rank: number
@@ -25,24 +26,27 @@ interface Row {
   duels: number
   streak: number
   bestStreak: number
-  weeklyPoints: number
-  league: number
+  rankLeague: number
+  rankDiv: number
+  lp: number
+  mmr: number
+  promo: PromoState | null
   studyStreak: number
   bips: number
   bunsCount: number
 }
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
+  { id: 'ranked', label: 'Ранг', hint: 'лиги и дивизионы: 100 LP → промо-серия' },
   { id: 'rating', label: 'Рейтинг', hint: 'очки за победы в дуэлях' },
-  { id: 'weekly', label: 'Неделя', hint: '150+ очков — переход в следующую лигу' },
   { id: 'xp', label: 'Опыт', hint: 'всего накоплено XP' },
 ]
 
-// Вкладка «Топ»: таблица лидеров с лигами, сериями побед и недельным зачётом
+// Вкладка «Топ»: ранговый ладдер (лиги и дивизионы), рейтинг очков и опыт
 export function LeaderboardView() {
   const mounted = useMounted()
   const profile = usePlayer((s) => s.profile)
-  const [mode, setMode] = useState<Mode>('rating')
+  const [mode, setMode] = useState<Mode>('ranked')
   const [rows, setRows] = useState<Row[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -72,7 +76,7 @@ export function LeaderboardView() {
     void load(mode)
   }, [mode, mounted, load])
 
-  // Тихая синхронизация своего профиля (для бейджа лиги)
+  // Тихая синхронизация своего профиля (для бейджа ранга и шкалы LP)
   useEffect(() => {
     if (!mounted || !profile.id) return
     api
@@ -81,18 +85,17 @@ export function LeaderboardView() {
       .catch(() => undefined)
   }, [mounted, profile.id, profile.name, profile.avatar])
 
-  const myLeague = leagueInfo(profile.league)
-  const valueOf = (r: Row) => (mode === 'weekly' ? r.weeklyPoints : mode === 'xp' ? r.totalXp : r.rating)
+  const valueOf = (r: Row) => (mode === 'xp' ? r.totalXp : mode === 'rating' ? r.rating : r.lp)
   const myRow = rows?.find((r) => r.id === profile.id)
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">🏆 Таблица лидеров</h1>
-        <p className="text-sm text-gray-500">Соревнуйтесь с друзьями и поднимайтесь в лигах</p>
+        <p className="text-sm text-gray-500">Ранговый ладдер: поднимайтесь из Бронзы IV к Магической I</p>
       </div>
 
-      {/* Моя лига и прогресс недели */}
+      {/* Мой ранг и прогресс LP */}
       <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
         <div className="flex items-center gap-3">
           <span className="relative grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-orange-50 text-3xl" aria-hidden>
@@ -103,31 +106,24 @@ export function LeaderboardView() {
               {profile.name} <span className="text-xs font-bold text-orange-400">(вы)</span>
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-bold">
-              <span className={`rounded-full px-2.5 py-0.5 ${myLeague.badge}`}>
-                {myLeague.icon} {myLeague.name}
-              </span>
+              <RankBadge league={profile.rankLeague} division={profile.rankDiv} promo={profile.promo} />
               <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-teal-700">Рейтинг: {profile.rating}</span>
               {profile.streak > 0 && (
                 <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-orange-600">🔥 {profile.streak}</span>
               )}
             </div>
           </div>
-          <div className="shrink-0 text-center">
-            <div className="text-xl font-black text-orange-500">{profile.weeklyPoints}</div>
-            <div className="text-[10px] font-bold uppercase text-gray-400">очк./нед.</div>
-          </div>
         </div>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-gray-100">
-          <div
-            className="h-full rounded-full bg-teal-400 transition-all"
-            style={{ width: `${Math.min(100, (profile.weeklyPoints / 150) * 100)}%` }}
+        <div className="mt-3">
+          <RankProgress
+            league={profile.rankLeague}
+            division={profile.rankDiv}
+            lp={profile.lp}
+            promo={profile.promo}
+            demotionShield={profile.demotionShield}
+            compact
           />
         </div>
-        <p className="mt-1 text-[11px] font-semibold text-gray-400">
-          {profile.weeklyPoints >= 150
-            ? 'По итогам недели вы перейдёте в следующую лигу!'
-            : `До перехода в следующую лигу: ${150 - profile.weeklyPoints} очков за неделю`}
-        </p>
       </div>
 
       {/* Переключатель режима */}
@@ -159,7 +155,6 @@ export function LeaderboardView() {
         {rows && rows.length > 0 && (
           <ul className="divide-y divide-orange-50">
             {rows.map((r) => {
-              const league = leagueInfo(r.league)
               const isMe = r.id === profile.id
               const medal = r.rank <= 3 ? ['🥇', '🥈', '🥉'][r.rank - 1] : null
               return (
@@ -192,9 +187,7 @@ export function LeaderboardView() {
                         <Crown className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
-                        <span className={`rounded-full px-1.5 py-0.5 ${league.badge}`}>
-                          {league.icon} {league.name.replace(' лига', '')}
-                        </span>
+                        <RankBadge league={r.rankLeague} division={r.rankDiv} promo={r.promo} />
                         {r.streak > 0 && (
                           <span className="inline-flex items-center gap-0.5 text-orange-500">
                             <Flame className="h-3 w-3" /> {r.streak}
@@ -211,9 +204,17 @@ export function LeaderboardView() {
                       </div>
                     </div>
                     <div className="shrink-0 text-right">
-                      <div className="text-lg font-black text-orange-500">{valueOf(r)}</div>
+                      <div className="text-lg font-black text-orange-500">
+                        {mode === 'ranked' && r.promo ? (
+                          <span className="text-purple-500">
+                            {r.promo.wins}-{r.promo.losses}
+                          </span>
+                        ) : (
+                          valueOf(r)
+                        )}
+                      </div>
                       <div className="text-[10px] font-bold uppercase text-gray-400">
-                        {mode === 'weekly' ? 'за неделю' : mode === 'xp' ? 'XP' : 'рейтинг'}
+                        {mode === 'ranked' ? (r.promo ? `промо Bo${r.promo.bestOf}` : 'LP') : mode === 'xp' ? 'XP' : 'рейтинг'}
                       </div>
                     </div>
                   </button>
@@ -238,10 +239,15 @@ export function LeaderboardView() {
       </div>
 
       <div className="mt-4 rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">
-        <b>Как это работает.</b> Победа в дуэли: +20 рейтинга и +20 очков недели, поражение: −10 рейтинга и +10 очков
-        недели. Наберите 150 очков за неделю — перейдёте в следующую лигу: Бронзовая → Серебряная → Золотая → Магическая.
-        Серия побед (🔥) обнуляется при первом поражении.
+        <b>Как работает ранговый ладдер.</b> Каждая лига (🥉 Бронзовая → 🥈 Серебряная → 🥇 Золотая → 🔮 Магическая) делится
+        на дивизионы IV → III → II → I. Внутри ранга копятся LP: победа обычно +2…4 LP, поражение −1…4 LP — чем сильнее
+        соперник, тем щедрее награда. {LP_MAX} LP запускают промо-серию: повышение дивизиона — Bo3 (2 победы), переход в
+        новую лигу — Bo5 (3 победы). Провал серии возвращает на {PROMO_FAIL_LP} LP, поражение на 0 LP без 🛡-щита понижает ранг.
+        Повторные дуэли с одними и тем же соперниками не штрафуются.
       </div>
+      <p className="mt-2 text-center text-[11px] font-semibold text-gray-400">
+        Промо-серия считается по любым рейтинговым дуэлям: {promoWinsNeeded(3)} победы для Bo3, {promoWinsNeeded(5)} для Bo5.
+      </p>
     </div>
   )
 }
