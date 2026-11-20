@@ -9,14 +9,17 @@ export interface BroccoliPlayerInfo {
   id: string
   name: string
   avatar: string
+  level?: number // для панелей игроков в углах арены
 }
 
 export interface BroccoliLobbyPlayer {
   playerId: string
   name: string
   avatar: string
+  level?: number
   slot: 1 | 2
   destroyed: number
+  xp?: number // XP за спасённые булочки (1 XP за булочку)
 }
 
 export interface BroccoliRoomSettings {

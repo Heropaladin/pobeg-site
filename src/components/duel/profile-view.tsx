@@ -18,12 +18,13 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
+import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
-import { BunsSection, useMyBuns } from './buns-section'
+import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
 import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
 
@@ -47,6 +48,25 @@ export function ProfileView() {
   const [expanded, setExpanded] = useState<string | null>(null)
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
+  // Соперничество в дуэлях: дневные счёты с соперниками, желанные бипки, булочки-желания
+  const [rivalry, setRivalry] = useState<RivalrySummary | null>(null)
+  const profileId = profile.id
+
+  useEffect(() => {
+    if (!mounted) return
+    let alive = true
+    api
+      .getRivalry(profileId)
+      .then((res) => {
+        if (alive) setRivalry(res)
+      })
+      .catch(() => {
+        if (alive) setRivalry({ rivals: [], rivalryBuns: [] })
+      })
+    return () => {
+      alive = false
+    }
+  }, [mounted, profileId])
 
   useEffect(() => {
     if (!mounted) return
@@ -208,6 +228,57 @@ export function ProfileView() {
             studyStreak={profile.studyStreak}
             onChanged={(bun) => setBuns((prev) => (prev ?? []).map((b) => (b.id === bun.id ? bun : b)))}
           />
+        )}
+      </section>
+
+      {/* Соперничество в дуэлях: дневные победы, желанные бипки, булочка за 7-дневный цикл */}
+      <section className="mt-5" aria-label="Соперничество в дуэлях">
+        <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+          <Swords className="h-5 w-5 text-purple-500" /> Соперничество в дуэлях
+        </h2>
+        <p className="mb-2 text-xs font-semibold text-gray-500">
+          Кто за день одержит больше побед в дуэлях с конкретным соперником — получает желанную бипку ⚡. Через 7 дней
+          с первой дуэли у кого больше желанных бипок — забирает булочку Галлины и загадывает желание. Нажмите на
+          булочку, чтобы вписать желание.
+        </p>
+        {rivalry === null ? (
+          <div className="rounded-2xl border border-purple-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
+        ) : (
+          <>
+            {rivalry.rivals.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-purple-200 bg-purple-50/40 p-4 text-center text-xs font-semibold text-gray-500">
+                Пока нет соперников. Проведите дуэль — и здесь появится дневной счёт побед и гонка за булочку Галлины.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {rivalry.rivals.map((r) => (
+                  <RivalCard key={r.playerId} r={r} />
+                ))}
+              </div>
+            )}
+
+            {rivalry.rivalryBuns.length > 0 && (
+              <div className="mt-3">
+                <h3 className="mb-2 text-sm font-black text-gray-900">
+                  🥐 Булочки за соперничество ({rivalry.rivalryBuns.length})
+                </h3>
+                <RivalryBunsSection
+                  buns={rivalry.rivalryBuns}
+                  editable
+                  onChanged={(bun) =>
+                    setRivalry((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            rivalryBuns: prev.rivalryBuns.map((b) => (b.id === bun.id ? bun : b)),
+                          }
+                        : prev,
+                    )
+                  }
+                />
+              </div>
+            )}
+          </>
         )}
       </section>
 
@@ -490,6 +561,44 @@ function StatCard({ label, value, emoji }: { label: string; value: number | stri
       </div>
       <div className="mt-1 text-2xl font-black text-gray-900">{value}</div>
       <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{label}</div>
+    </div>
+  )
+}
+
+// Карточка соперника: дневной счёт, гонка желанных бипок за 7-дневный цикл, булочки
+function RivalCard({ r }: { r: RivalryRivalDto }) {
+  const iLead = r.myCycleBeeps > r.rivalCycleBeeps
+  const rivalLeads = r.rivalCycleBeeps > r.myCycleBeeps
+  return (
+    <div className="flex items-center gap-3 rounded-2xl border border-purple-100 bg-white p-3">
+      <span
+        className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-2xl ring-2 ring-orange-200"
+        aria-hidden
+      >
+        <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-sm font-black text-gray-900">{r.name}</div>
+        <div className="text-[11px] font-bold text-gray-500">
+          Сегодня:{' '}
+          <span className="text-teal-600">{r.todayWins} поб.</span>
+          {' · '}
+          <span className="text-rose-500">{r.todayLosses} пор.</span>
+        </div>
+        <div className="text-[11px] font-bold text-gray-500">
+          ⚡ за цикл: {r.myCycleBeeps}–{r.rivalCycleBeeps} · до булочки {r.cycleDaysLeft} дн. · 🥐 {r.myBuns}–{r.rivalBuns}
+        </div>
+      </div>
+      {iLead && (
+        <span className="shrink-0 rounded-full bg-teal-100 px-2.5 py-1 text-[10px] font-black text-teal-700">
+          вы впереди
+        </span>
+      )}
+      {rivalLeads && (
+        <span className="shrink-0 rounded-full bg-rose-100 px-2.5 py-1 text-[10px] font-black text-rose-600">
+          соперник впереди
+        </span>
+      )}
     </div>
   )
 }

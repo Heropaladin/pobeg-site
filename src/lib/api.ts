@@ -11,6 +11,7 @@ import type {
   BroccoliListDetail,
 } from './types'
 import type { ServerStats, BunDto, PublicProfile } from './player'
+import type { RivalrySummary } from './server/rivalry'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -152,6 +153,10 @@ export const api = {
   // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил»
   updateBun: (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) =>
     json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) }),
+
+  // Соперничество в дуэлях: дневной счёт с каждым соперником, желанные бипки, булочки
+  getRivalry: (playerId: string) =>
+    json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`),
 
   earnXp: (data: {
     playerId: string

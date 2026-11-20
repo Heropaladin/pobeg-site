@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
+import { reportRivalryDuel } from './rivalry'
 
 // Серверная работа с профилями игроков: XP-кошелёк, рейтинговая система лиг и дивизионов.
 
@@ -38,10 +39,11 @@ export interface PlayerStatsDto {
 // Булочка Галлины (DTO)
 export interface BunDto {
   id: string
-  index: number // слот склада: 1..4
+  index: number // слот склада: 1..4 (за бипки); 1000+ — булочки за соперничество в дуэлях
+  source: 'streak' | 'rivalry' // streak — за учебные бипки; rivalry — за победу в 7-дневном цикле дуэлей
   giftText: string
   giftState: 'WISH' | 'RECEIVED'
-  unlocked: boolean // получена (стрик дошёл до порога слота)
+  unlocked: boolean // получена (стрик дошёл до порога слота; rivalry — всегда true)
   giftUpdatedAt: string | null
   createdAt: string
 }
@@ -155,6 +157,7 @@ function bunToDto(
   b: {
     id: string
     index: number
+    source?: string
     giftText: string
     giftState: string
     giftUpdatedAt: Date | null
@@ -162,12 +165,14 @@ function bunToDto(
   },
   bunsEarned: number,
 ): BunDto {
+  const source: 'streak' | 'rivalry' = b.source === 'rivalry' ? 'rivalry' : 'streak'
   return {
     id: b.id,
     index: b.index,
+    source,
     giftText: b.giftText,
     giftState: b.giftState === 'RECEIVED' ? 'RECEIVED' : 'WISH',
-    unlocked: b.index <= bunsEarned,
+    unlocked: source === 'rivalry' ? true : b.index <= bunsEarned,
     giftUpdatedAt: b.giftUpdatedAt ? b.giftUpdatedAt.toISOString() : null,
     createdAt: b.createdAt.toISOString(),
   }
@@ -360,6 +365,11 @@ export async function reportDuel(params: {
     db.playerStats.update({ where: { id: s1.id }, data: d1.data }),
     db.playerStats.update({ where: { id: s2.id }, data: d2.data }),
   ])
+
+  // Соперничество: дневной счёт побед пары, желанная бипка лидеру дня,
+  // 7-дневные циклы с булочкой Галлины. Ошибки не ломают начисление статистики.
+  await reportRivalryDuel({ p1Id: s1.id, p2Id: s2.id, winnerSlot }).catch(() => undefined)
+
   return { p1: toDto(u1), p2: toDto(u2) }
 }
 
@@ -490,10 +500,30 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
 }
 
 export async function listBuns(playerId: string): Promise<BunDto[]> {
-  // Все 4 слота склада: разблокированные и ещё серые (желание выбирается сразу)
+  // Склад бипок: только булочки за стрик (булочки за соперничество отдаются rivalry-эндпоинтом)
   const player = await db.playerStats.findUnique({ where: { id: playerId } })
   const bunsEarned = player ? effectiveBunsEarned(player) : 0
-  const rows = await ensureBuns(playerId)
+  const rows = await db.galinasBun.findMany({
+    where: { playerId, source: 'streak' },
+    orderBy: { index: 'asc' },
+  })
+  const have = new Set(rows.map((b) => b.index))
+  const missing: { playerId: string; index: number }[] = []
+  for (let i = 1; i <= BUN_SLOTS; i++) {
+    if (!have.has(i)) missing.push({ playerId, index: i })
+  }
+  if (missing.length > 0) {
+    try {
+      await db.galinasBun.createMany({ data: missing.map((m) => ({ ...m, source: 'streak' })) })
+      const filled = await db.galinasBun.findMany({
+        where: { playerId, source: 'streak' },
+        orderBy: { index: 'asc' },
+      })
+      return filled.map((b) => bunToDto(b, bunsEarned))
+    } catch {
+      // параллельный запрос уже создал слоты — просто перечитываем ниже
+    }
+  }
   return rows.map((b) => bunToDto(b, bunsEarned))
 }
 

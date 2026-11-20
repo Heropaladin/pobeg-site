@@ -7,11 +7,16 @@ import {
   BroccoliClient,
   type BroccoliDestroyed,
   type BroccoliEaten,
+  type BroccoliLobbyPlayer,
   type BroccoliResults,
   type BroccoliSnapshot,
   type BroccoliWaveClear,
 } from '@/lib/broccoli-client'
+import { api } from '@/lib/api'
 import { sfx } from '@/lib/sound'
+import { AvatarView } from './player-avatar'
+import { isImageAvatar } from '@/lib/shop'
+import { useToast } from '@/hooks/use-toast'
 
 // ─── Арена «БРОкколи диета от Галлины»: 4 конвеера → лягушка в центре ───────
 // Арена масштабируется под разрешение экрана: ширина подгоняется под доступную
@@ -81,6 +86,43 @@ function intervalSeconds(ms?: number): string {
   return ((ms ?? 3600) / 1000).toFixed(1)
 }
 
+// ─── Панель игрока в углу арены: аватар, имя, уровень, спасённые булочки ────
+function PlayerCornerPanel({ p, me }: { p: BroccoliLobbyPlayer; me: boolean }) {
+  return (
+    <div
+      className={`flex max-w-[40%] items-center gap-1.5 rounded-2xl border border-[#D9B98A]/70 bg-white/90 px-2 py-1 shadow-sm backdrop-blur-[2px] ${
+        me ? 'ring-2 ring-teal-300/70' : ''
+      }`}
+    >
+      <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-lg ring-2 ring-orange-200" aria-hidden>
+        <AvatarView avatar={p.avatar} fill={isImageAvatar(p.avatar)} />
+      </span>
+      <span className="min-w-0 text-left">
+        <span className="flex items-center gap-1 text-[11px] font-black leading-tight text-gray-800">
+          <span className="max-w-[92px] truncate">{p.name}</span>
+          {me && <span className="shrink-0 rounded bg-teal-100 px-1 text-[9px] font-black text-teal-700">вы</span>}
+        </span>
+        <span className="flex items-center gap-1.5 text-[10px] font-bold leading-tight text-gray-500">
+          <span className="shrink-0">Ур. {p.level ?? 1}</span>
+          <span className="shrink-0 font-black text-teal-600">🥦 {p.destroyed}</span>
+        </span>
+      </span>
+    </div>
+  )
+}
+
+// Пустой слот: приглушённая панель «ждём игрока»
+function EmptyCornerPanel({ text }: { text: string }) {
+  return (
+    <div className="flex items-center gap-1.5 rounded-2xl border border-dashed border-[#C9BC9C]/70 bg-white/50 px-2 py-1.5 backdrop-blur-[2px]">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-orange-50 text-lg text-orange-200" aria-hidden>
+        ?
+      </span>
+      <span className="text-[10px] font-bold leading-tight text-gray-400">{text}</span>
+    </div>
+  )
+}
+
 export function BroccoliMatch({
   client,
   code,
@@ -100,6 +142,9 @@ export function BroccoliMatch({
   const [wobble, setWobble] = useState(0)
   const [connected, setConnected] = useState(client.connected)
   const [now, setNow] = useState(() => Date.now())
+  const { toast } = useToast()
+  // Бипка за победу (10 волн) — раз в день, как за прохождение юнита
+  const streakRequestedRef = useRef(false)
   // Баннер «волна очищена» прячем через 2.6с
   const [waveBanner, setWaveBanner] = useState<WaveBannerState | null>(null)
   const waveBannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -210,8 +255,24 @@ export function BroccoliMatch({
     }
 
     const onFinished = (payload: unknown) => {
-      setFinal(payload as BroccoliResults)
+      const f = payload as BroccoliResults
+      setFinal(f)
       setCountdown(null)
+      // Победа (все волны) — бипка для учебного стрика, раз в день, как за юнит
+      if (f.outcome === 'victory' && !streakRequestedRef.current) {
+        streakRequestedRef.current = true
+        api
+          .recordStudyDay({ playerId: myPlayerId, name: myName, avatar: myAvatar })
+          .then((res) => {
+            if (res.countedToday) {
+              toast({
+                title: '⚡ Бипка за победу!',
+                description: `Все ${f.totalWaves} волн — день учёбы засчитан. Серия: ${res.streak}`,
+              })
+            }
+          })
+          .catch(() => undefined)
+      }
     }
 
     const onConnect = () => {
@@ -246,7 +307,7 @@ export function BroccoliMatch({
       client.off('disconnect', onLost)
       client.off('connect_error', onLost)
     }
-  }, [client, code, myPlayerId, myName, myAvatar, setWaveBannerSafe])
+  }, [client, code, myPlayerId, myName, myAvatar, setWaveBannerSafe, toast])
 
   // ── Игровой цикл отрисовки (~30 fps) ──────────────────────────────────────
   useEffect(() => {
@@ -322,7 +383,7 @@ export function BroccoliMatch({
     <div className="mx-auto w-full max-w-[1440px] px-3 pb-4">
       {/* Игровая колонка: по ширине арены, чтобы HUD и ввод не разъезжались */}
       <div className="mx-auto flex w-full flex-col" style={{ width: COLUMN_WIDTH }}>
-        {/* HUD: волна, скорость, интервал слов, игроки */}
+        {/* HUD: волна, скорость, интервал слов (игроки — панелями в углах арены) */}
         <div className="mb-2 flex flex-wrap items-center justify-center gap-2">
           <span className="rounded-full bg-teal-100 px-3 py-1 text-xs font-black text-teal-700">
             Волна {snap?.wave ?? 1}/{snap?.totalWaves ?? 10}
@@ -336,18 +397,6 @@ export function BroccoliMatch({
           <span className="rounded-full bg-stone-200/80 px-3 py-1 text-xs font-black text-stone-600">
             Слов в волне: {snap?.spawnedInWave ?? 0}/{snap?.waveTotal ?? 0}
           </span>
-          {players.map((p) => (
-            <span
-              key={p.playerId}
-              className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${
-                p.playerId === myPlayerId ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-600'
-              }`}
-            >
-              <span>{p.avatar}</span>
-              <span className="max-w-[90px] truncate">{p.name}</span>
-              <span className="text-[10px] opacity-70">🥦{p.destroyed}</span>
-            </span>
-          ))}
         </div>
 
         {/* Шкала калорий */}
@@ -376,6 +425,22 @@ export function BroccoliMatch({
           aria-label="Арена: четыре конвеера с выпечкой едут к лягушке в центре"
           style={{ containerType: 'inline-size' }}
         >
+          {/* Панельки игроков в углах: аватар, имя, уровень, спасённые булочки */}
+          <div className="absolute left-2 top-2 z-[25]">
+            {players.find((p) => p.slot === 1) ? (
+              <PlayerCornerPanel p={players.find((p) => p.slot === 1)!} me={players.find((p) => p.slot === 1)!.playerId === myPlayerId} />
+            ) : (
+              <EmptyCornerPanel text="Слот свободен" />
+            )}
+          </div>
+          <div className="absolute right-2 top-2 z-[25] flex justify-end">
+            {players.find((p) => p.slot === 2) ? (
+              <PlayerCornerPanel p={players.find((p) => p.slot === 2)!} me={players.find((p) => p.slot === 2)!.playerId === myPlayerId} />
+            ) : (
+              <EmptyCornerPanel text="Ждём второго" />
+            )}
+          </div>
+
           {/* Верхний конвеер (синий) */}
           <div className="absolute left-1/2 top-0 h-[47%] w-[max(34px,8cqw)] -translate-x-1/2 rounded-b-xl border-2 border-t-0 border-[#6D9CBB] bg-[#A9CBE0]">
             <div
@@ -589,7 +654,7 @@ export function BroccoliMatch({
           <div className="flex flex-wrap items-center justify-center gap-2">
             {final.players.map((p) => (
               <span key={p.playerId} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white">
-                {p.avatar} {p.name}: 🥦 {p.destroyed}
+                {p.avatar} {p.name}: 🥦 {p.destroyed} · +{p.xp ?? p.destroyed} XP
               </span>
             ))}
           </div>
@@ -634,10 +699,13 @@ export function BroccoliMatch({
             Все {final.totalWaves} волн отбиты, лягуха остался в форме. Съедено всего {final.calories} ккал,
             спасено {final.totalDestroyed} булочек!
           </p>
+          <p className="max-w-sm text-center text-xs font-black text-emerald-300/90">
+            ⚡ За победу — бипка в стрик учёбы (раз в день) · 🎁 по 1 XP за каждую спасённую булочку
+          </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             {final.players.map((p) => (
               <span key={p.playerId} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white">
-                {p.avatar} {p.name}: 🥦 {p.destroyed}
+                {p.avatar} {p.name}: 🥦 {p.destroyed} · +{p.xp ?? p.destroyed} XP
               </span>
             ))}
           </div>
@@ -653,6 +721,14 @@ export function BroccoliMatch({
               В меню
             </Button>
           </div>
+          {/* Звук победы (пользовательский win.mp3) */}
+          <audio
+            src="/broccoli/win.mp3"
+            autoPlay
+            ref={(el) => {
+              if (el && el.paused) void el.play().catch(() => undefined)
+            }}
+          />
         </div>
       )}
     </div>

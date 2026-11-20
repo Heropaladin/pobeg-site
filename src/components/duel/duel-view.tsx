@@ -18,6 +18,8 @@ import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } f
 import { promoWinsNeeded, rankChangeMessage, rankIndexOf, rankShortName, type RankedState } from '@/lib/ranked'
 import { RankBadge, RankProgress } from './rank-badge'
 import { useToast } from '@/hooks/use-toast'
+import { useMounted } from '@/lib/use-mounted'
+import type { RivalryRivalDto } from '@/lib/server/rivalry'
 import { Check, Copy, Link2, Loader2, LogOut, RefreshCw, Save, Swords, UserPlus, Users } from 'lucide-react'
 
 type Stage = 'menu' | 'lobby' | 'match' | 'results'
@@ -30,6 +32,80 @@ interface IncomingEmote {
   emoji: string
   from: string
   at: number
+}
+
+// Баннер соперничества в лобби: дневной счёт побед/поражений с этим соперником,
+// желанные бипки за текущий 7-дневный цикл и сколько дней осталось до раздачи булочки.
+// Для первой дуэли с этим игроком — вводная строка (цикл начнётся с этой дуэли).
+function RivalryLobbyBanner({ opponentId, opponentName }: { opponentId: string; opponentName: string }) {
+  const mounted = useMounted()
+  const profileId = usePlayer((s) => s.profile.id)
+  // setState только внутри асинхронных колбэков — без синхронных вызовов в эффекте
+  const [banner, setBanner] = useState<{ loaded: boolean; rival: RivalryRivalDto | null }>({
+    loaded: false,
+    rival: null,
+  })
+
+  useEffect(() => {
+    if (!mounted) return
+    let alive = true
+    api
+      .getRivalry(profileId)
+      .then((res) => {
+        if (!alive) return
+        setBanner({
+          loaded: true,
+          rival: res.rivals.find((r) => r.playerId === opponentId) ?? null,
+        })
+      })
+      .catch(() => {
+        if (alive) setBanner({ loaded: true, rival: null })
+      })
+    return () => {
+      alive = false
+    }
+  }, [mounted, profileId, opponentId])
+
+  const rival = banner.rival
+  if (!banner.loaded) return null
+
+  // Первая дуэль с этим игроком: истории ещё нет — покажем правила гонки
+  if (!rival) {
+    return (
+      <div className="mt-3 rounded-2xl border border-purple-100 bg-purple-50/60 px-3 py-2.5 text-left">
+        <div className="text-xs font-black text-purple-900">
+          ⚔️ Первая дуэль с {opponentName} — начнётся 7-дневный цикл за булочку Галлины
+        </div>
+        <p className="mt-1 text-[10px] font-semibold leading-snug text-purple-500">
+          Каждый день: кто одержит больше побед — получает желанную бипку ⚡. Итог цикла: у кого больше бипок — булочка и
+          желание.
+        </p>
+      </div>
+    )
+  }
+
+  const iLead = rival.myCycleBeeps > rival.rivalCycleBeeps
+  const rivalLeads = rival.rivalCycleBeeps > rival.myCycleBeeps
+  return (
+    <div className="mt-3 rounded-2xl border border-purple-100 bg-purple-50/60 px-3 py-2.5 text-left">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-black text-purple-900">
+        <span>
+          ⚔️ Сегодня против {rival.name}:{' '}
+          <span className="text-teal-600">{rival.todayWins} поб.</span>{' '}
+          <span className="text-rose-500">· {rival.todayLosses} пор.</span>
+        </span>
+        <span>
+          ⚡ бипки за цикл: {rival.myCycleBeeps}–{rival.rivalCycleBeeps}
+          {iLead && <span className="text-teal-600"> (вы впереди)</span>}
+          {rivalLeads && <span className="text-rose-500"> (соперник впереди)</span>}
+        </span>
+        <span>🥐 до булочки: {rival.cycleDaysLeft} дн. · выиграно {rival.myBuns}–{rival.rivalBuns}</span>
+      </div>
+      <p className="mt-1 text-[10px] font-semibold leading-snug text-purple-500">
+        Лидер дня получает желанную бипку; через 7 дней с первой дуэли больше бипок — булочка Галлины с желанием
+      </p>
+    </div>
+  )
 }
 
 export function DuelView({ onBusyChange }: DuelViewProps) {
@@ -94,6 +170,7 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
 
   // Синхронизация кошелька с сервером при открытии вкладки дуэлей
   useEffect(() => {
+    if (!profile.id) return // профиль ещё гидратируется из localStorage
     api
       .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
       .then((res) => applyServerStats(res.stats))
@@ -727,6 +804,9 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
               </div>
             )}
           </div>
+
+          {/* Соперничество: дневной счёт побед с этим соперником + гонка за булочку */}
+          {opponent && <RivalryLobbyBanner opponentId={opponent.playerId} opponentName={opponent.name} />}
 
           {/* Смена ника прямо в лобби — успеете до начала дуэли */}
           {!starting && (

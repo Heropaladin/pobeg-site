@@ -7,7 +7,7 @@ import { BroccoliMatch } from './broccoli-match'
 import { BroccoliListManager } from './broccoli-lists'
 import { BroccoliClient, type BroccoliLobby } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
-import { usePlayer } from '@/lib/player'
+import { levelFromXp, usePlayer } from '@/lib/player'
 import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
 import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
 
@@ -228,7 +228,12 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setBusy(true)
     try {
       const client = getClient()
-      await client.join(code, { id: profile.id, name: profile.name, avatar: profile.avatar })
+      await client.join(code, {
+        id: profile.id,
+        name: profile.name,
+        avatar: profile.avatar,
+        level: levelFromXp(profile.totalXp).level,
+      })
       codeRef.current = code
       setStage('lobby')
     } catch (err) {
@@ -261,6 +266,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
         id: profile.id,
         name: profile.name,
         avatar: profile.avatar,
+        level: levelFromXp(profile.totalXp).level,
       })
       codeRef.current = code
       setStage('lobby')

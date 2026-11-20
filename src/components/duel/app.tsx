@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { BottomNav, type Tab } from './bottom-nav'
 import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
@@ -19,13 +20,13 @@ import { Loader2 } from 'lucide-react'
 // Корневой SPA-компонент: вкладки Дуэли / БРОкколи / Соло / Обучение / Топ / Профиль / Настройки
 export default function App() {
   const mounted = useMounted()
-  // Приглашение по ссылке (?duel=КОД или ?broccoli=КОД): сразу открываем нужную вкладку
+  // Вкладка вычисляется из URL один раз при инициализации: useSearchParams
+  // даёт одинаковый результат на сервере и клиенте — без расслоения гидратации.
+  // Приглашение по ссылке (?duel=КОД или ?broccoli=КОД) сразу открывает нужную вкладку.
+  const searchParams = useSearchParams()
   const [tab, setTab] = useState<Tab>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search)
-      if (params.get('duel')) return 'duels'
-      if (params.get('broccoli')) return 'broccoli'
-    }
+    if (searchParams.get('duel')) return 'duels'
+    if (searchParams.get('broccoli')) return 'broccoli'
     return 'study'
   })
   const [courseId, setCourseId] = useState<string | null>(null)

@@ -174,7 +174,8 @@ model GalinasBun {
   id            String      @id @default(cuid())
   playerId      String
   player        PlayerStats @relation(fields: [playerId], references: [id], onDelete: Cascade)
-  index         Int // порядковый номер: 1-я, 2-я, 3-я…
+  index         Int // порядковый номер: 1-я, 2-я, 3-я… (для булочек за соперничество: 1000+номер)
+  source        String      @default("streak") // streak (за бипки) | rivalry (за 7-дневное соперничество)
   giftText      String      @default("") // что игрок хочет получить / уже получил
   giftState     String      @default("WISH") // WISH (хочу) | RECEIVED (уже получил)
   giftUpdatedAt DateTime?
@@ -182,4 +183,39 @@ model GalinasBun {
 
   @@unique([playerId, index])
   @@index([playerId])
+}
+
+// Дневной счёт дуэлей между конкретной парой игроков + «желанная бипка» лидеру дня.
+// Границы дня — UTC (так же, как в системе учебных бипок).
+model DuelRivalDay {
+  id        String    @id @default(cuid())
+  pairKey   String // "idA|idB", idA < idB лексикографически
+  day       String // YYYY-MM-DD (UTC)
+  aId       String // игрок, чей id лексикографически меньше
+  bId       String
+  aWins     Int       @default(0) // победы aId за этот день
+  bWins     Int       @default(0) // победы bId за этот день
+  beepGiven String    @default("") // "" — день не закрыт; aId/bId — кому выдана желанная бипка; "tie" — ничья
+  beepAt    DateTime?
+  settledAt DateTime?
+
+  @@unique([pairKey, day])
+  @@index([pairKey])
+  @@index([day])
+}
+
+// 7-дневный цикл соперничества пары: лидер по желанным бипкам получает булочку Галлины.
+model DuelRivalry {
+  id         String   @id @default(cuid())
+  pairKey    String   @unique
+  aId        String
+  bId        String
+  startedAt  DateTime // начало текущего цикла (первая дуэль пары или прошлый перенос)
+  lastDuelAt DateTime
+  bunsA      Int      @default(0) // всего булочек выиграно aId за все циклы
+  bunsB      Int      @default(0)
+  updatedAt  DateTime @updatedAt
+
+  @@index([aId])
+  @@index([bId])
 }

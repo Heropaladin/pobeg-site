@@ -317,10 +317,11 @@ export interface ServerStats {
 // Булочка Галлины (DTO с сервера)
 export interface BunDto {
   id: string
-  index: number // слот склада: 1..4
+  index: number // слот склада: 1..4 (за бипки); 1000+ — булочки за соперничество
+  source: 'streak' | 'rivalry' // streak — за учебные бипки; rivalry — за 7-дневные циклы дуэлей
   giftText: string
   giftState: 'WISH' | 'RECEIVED'
-  unlocked: boolean // получена (стрик дошёл до порога слота)
+  unlocked: boolean // получена (стрик дошёл до порога слота; rivalry — всегда true)
   giftUpdatedAt: string | null
   createdAt: string
 }

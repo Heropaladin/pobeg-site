@@ -67,6 +67,16 @@ const HARD_INTERVAL_FLOOR_MS = 1_500 // абсолютный пол интерв
 
 const PASTRY_EMOJI = ['🥐', '🧁', '🍩', '🍪', '🥖', '🍰', '🥨', '🎂']
 
+// XP за игру: каждая спасённая булочка = 1 XP (начисляется в основном приложении)
+const XP_PER_SAVED = 1
+
+// Адаптивные веса слов: на правильные ответы слово попадается реже,
+// на пропуски (лягуха съела) — чаще, чтобы проблемные слова тренировались.
+const WEIGHT_MIN = 0.3 // пол веса «выученного» слова
+const WEIGHT_MAX = 3 // потолок веса «проблемного» слова
+const WEIGHT_DOWN = 0.55 // множитель за правильный ответ
+const WEIGHT_UP = 1.5 // множитель за пропуск
+
 // ---------------------------------------------------------------------------
 // Типы
 // ---------------------------------------------------------------------------
@@ -116,20 +126,41 @@ function prettyTranslation(v: string): string {
   return String(v ?? '').split('|').filter(Boolean).join(' / ')
 }
 
+// --- обмен с основным приложением (server-to-server) ------------------------
+async function apiPost(path: string, body: unknown, timeoutMs = 8000): Promise<{ ok: boolean; data: any }> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${UNITS_API_BASE}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    const data = await res.json().catch(() => ({}))
+    return { ok: res.ok, data }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 interface BroccoliPlayer {
   playerId: string
   name: string
   avatar: string
+  level: number // уровень игрока на момент входа (для панелей в углах арены)
   slot: 1 | 2
   socketId: string
   destroyed: number
   wrongAt: number // последний неверный ответ (антиспам)
+  xpAwarded: boolean // XP за спасённые булочки уже начислен (защита от двойного начисления)
 }
 
 interface Pastry {
   id: string
   term: string
   translation: string
+  wordIdx: number // индекс слова в room.words — для адаптивных весов
   lane: Lane
   emoji: string
   spawnedAt: number
@@ -148,6 +179,7 @@ interface Room {
   status: 'WAITING' | 'ACTIVE' | 'FINISHED'
   settings: RoomSettings
   words: GameWord[]
+  wordWeights: number[] // адаптивный вес каждого слова (выше — чаще попадается)
   bag: number[] // перемешанные индексы слов — без повторов, пока не кончатся
   players: BroccoliPlayer[]
   pastries: Pastry[]
@@ -318,24 +350,52 @@ async function fetchWordsForList(listId: string): Promise<{
   }
 }
 
-// Следующее слово: перемешанный «мешок» без повторов; стараемся не дублировать
-// слово, которое уже едет по конвееру (если слов хватает)
-function pickWord(room: Room): GameWord {
-  if (room.bag.length === 0) {
-    room.bag = room.words.map((_, i) => i)
-    for (let i = room.bag.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      ;[room.bag[i], room.bag[j]] = [room.bag[j], room.bag[i]]
+// Следующее слово: взвешенный «мешок» — сложные слова (много пропусков) едут чаще,
+// выученные (правильные ответы) — реже. Без повторов, пока мешок не опустеет,
+// и по возможности не берём слово, которое уже едет по конвееру.
+function refillBag(room: Room): void {
+  const pool = room.words.map((_, i) => i)
+  const out: number[] = []
+  while (pool.length > 0) {
+    const total = pool.reduce((s, i) => s + room.wordWeights[i], 0)
+    let r = Math.random() * total
+    let k = pool.length - 1
+    for (let j = 0; j < pool.length; j++) {
+      r -= room.wordWeights[pool[j]]
+      if (r <= 0) {
+        k = j
+        break
+      }
     }
+    out.push(pool[k])
+    pool.splice(k, 1)
   }
+  room.bag = out
+}
+
+function pickWord(room: Room): { word: GameWord; idx: number } {
+  if (room.bag.length === 0) refillBag(room)
   const activeTerms = new Set(room.pastries.map((p) => p.term))
   for (let tries = 0; tries < room.bag.length; tries++) {
     const idx = room.bag.shift() as number
     const word = room.words[idx]
-    if (word && !activeTerms.has(word.term)) return word
+    if (word && !activeTerms.has(word.term)) return { word, idx }
     room.bag.push(idx)
   }
-  return room.words[room.bag.shift() ?? 0] ?? room.words[0]
+  const idx = room.bag.shift() ?? 0
+  return { word: room.words[idx] ?? room.words[0], idx }
+}
+
+// Слово отвечено правильно — будет попадаться реже
+function dampWord(room: Room, idx: number): void {
+  const w = room.wordWeights[idx] ?? 1
+  room.wordWeights[idx] = Math.max(WEIGHT_MIN, w * WEIGHT_DOWN)
+}
+
+// Слово пропущено (лягуха съела) — будет попадаться чаще
+function boostWord(room: Room, idx: number): void {
+  const w = room.wordWeights[idx] ?? 1
+  room.wordWeights[idx] = Math.min(WEIGHT_MAX, w * WEIGHT_UP)
 }
 
 // Линия с наибольшим свободным местом у входа: новое слово ставится только на
@@ -362,12 +422,13 @@ function pickLane(room: Room, now: number): Lane | null {
 }
 
 function spawnPastry(room: Room, now: number, lane: Lane): void {
-  const word = pickWord(room)
+  const { word, idx } = pickWord(room)
   room.pastrySeq += 1
   const pastry: Pastry = {
     id: `p${room.pastrySeq}-${now.toString(36)}`,
     term: word.term,
     translation: word.translation,
+    wordIdx: idx,
     lane,
     emoji: PASTRY_EMOJI[Math.floor(Math.random() * PASTRY_EMOJI.length)],
     spawnedAt: now,
@@ -382,8 +443,10 @@ function playersPayload(room: Room) {
     playerId: p.playerId,
     name: p.name,
     avatar: p.avatar,
+    level: p.level,
     slot: p.slot,
     destroyed: p.destroyed,
+    xp: p.destroyed * XP_PER_SAVED,
   }))
 }
 
@@ -434,6 +497,30 @@ function emitState(room: Room): void {
   io.to(room.code).emit('broccoli:state', snapshotPayload(room, Date.now()))
 }
 
+// Начислить XP за спасённые булочки (1 XP за булочку) — server-to-server.
+// xpAwarded защищает от двойного начисления (финиш + досрочный выход).
+async function awardSavedXp(player: BroccoliPlayer): Promise<void> {
+  if (player.xpAwarded || player.destroyed <= 0) return
+  player.xpAwarded = true
+  try {
+    const res = await apiPost('/player/earn', {
+      playerId: player.playerId,
+      name: player.name,
+      avatar: player.avatar,
+      xp: player.destroyed * XP_PER_SAVED,
+    })
+    if (!res.ok) {
+      player.xpAwarded = false // не начислится — разрешим повтор при следующем случае
+      console.error(`[broccoli] xp award failed playerId=${player.playerId}:`, JSON.stringify(res.data))
+    } else {
+      console.log(`[broccoli] xp awarded playerId=${player.playerId} xp=${player.destroyed * XP_PER_SAVED}`)
+    }
+  } catch (err) {
+    player.xpAwarded = false
+    console.error(`[broccoli] xp award error playerId=${player.playerId}:`, err)
+  }
+}
+
 function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
   room.status = 'FINISHED'
   room.finishedAt = Date.now()
@@ -456,6 +543,8 @@ function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
   console.log(
     `[broccoli] finished code=${room.code} outcome=${outcome} calories=${room.calories}`,
   )
+  // XP за каждую спасённую булочку — всем участникам, даже при ожирении
+  for (const p of room.players) void awardSavedXp(p)
 }
 
 // --- основной игровой тик ---------------------------------------------------
@@ -510,6 +599,8 @@ function tickRoom(room: Room, now: number): void {
     }
     const eatenIds = new Set(eaten.map((p) => p.id))
     room.pastries = room.pastries.filter((p) => !eatenIds.has(p.id))
+    // Слова, доехавшие до лягухи, — проблемные: пусть тренируются чаще
+    for (const p of eaten) boostWord(room, p.wordIdx)
     if (room.calories >= MAX_CALORIES) {
       finishGame(room, 'obesity')
       return
@@ -596,9 +687,13 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
     const p = cur.players.find((x) => x.playerId === playerId)
     if (!p) return
     if (p.socketId !== '') return // переподключился
+    const roomWasActive = cur.status === 'ACTIVE'
 
     cur.epoch += 1
     cur.players = cur.players.filter((x) => x.playerId !== playerId)
+
+    // Выбывший посреди активной игры всё равно получает XP за уже спасённые булочки
+    if (roomWasActive && p.destroyed > 0) void awardSavedXp(p)
 
     if (cur.players.length === 0) {
       rooms.delete(cur.code)
@@ -630,6 +725,7 @@ function validatePlayer(player: any): string | null {
     return 'Имя игрока должно быть от 1 до 24 символов'
   }
   if (typeof player.avatar !== 'string') return 'Некорректные данные игрока'
+  // level опционален (для панелей в углах): некорректное значение -> 1 на стороне сервера
   return null
 }
 
@@ -690,16 +786,19 @@ io.on('connection', (socket) => {
         status: 'WAITING',
         settings,
         words,
+        wordWeights: words.map(() => 1),
         bag: [],
         players: [
           {
             playerId: String(player.id),
             name: String(player.name).trim(),
             avatar: String(player.avatar),
+            level: Math.max(1, Math.floor(Number(player.level) || 1)),
             slot: 1,
             socketId: socket.id,
             destroyed: 0,
             wrongAt: 0,
+            xpAwarded: false,
           },
         ],
         pastries: [],
@@ -765,10 +864,12 @@ io.on('connection', (socket) => {
         playerId,
         name: String(player.name).trim(),
         avatar: String(player.avatar),
+        level: Math.max(1, Math.floor(Number(player.level) || 1)),
         slot: room.players.some((p) => p.slot === 1) ? 2 : 1,
         socketId: socket.id,
         destroyed: 0,
         wrongAt: 0,
+        xpAwarded: false,
       }
       room.players.push(newPlayer)
       registerSession(socket.id, room.code, newPlayer.playerId)
@@ -876,6 +977,8 @@ io.on('connection', (socket) => {
       // Булочка превращается в БРОкколи
       room.pastries = room.pastries.filter((p) => p.id !== target.id)
       player.destroyed += 1
+      // Слово угадано — оно знает своё: попадаться будет реже
+      dampWord(room, target.wordIdx)
       const destroyedPayload = {
         pastryId: target.id,
         term: target.term,
@@ -913,7 +1016,10 @@ io.on('connection', (socket) => {
       const room = rooms.get(code)
       if (!room) return
       // Явный выход: удаляем сразу, без grace-периода
+      const leaver = room.players.find((p) => p.playerId === playerId)
       room.players = room.players.filter((p) => p.playerId !== playerId)
+      // Выбывший посреди активной игры получает XP за уже спасённые булочки
+      if (leaver && room.status === 'ACTIVE' && leaver.destroyed > 0) void awardSavedXp(leaver)
       if (room.players.length === 0) {
         rooms.delete(code)
         console.log(`[broccoli] room deleted code=${code} (last player left)`)

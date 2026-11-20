@@ -276,6 +276,182 @@ export function BunsSection({
   )
 }
 
+// ─── Булочки за соперничество в дуэлях (7-дневные циклы) ──────────────────────
+// Выигранная булочка Галлины: клик открывает диалог — напишите желание, что получить
+// в обмен на булочку, или отметьте «уже получил».
+
+function RivalryBunCard({
+  bun,
+  editable,
+  onChanged,
+}: {
+  bun: BunDto
+  editable: boolean
+  onChanged?: (bun: BunDto) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState(bun.giftText)
+  const [state, setState] = useState<'WISH' | 'RECEIVED'>(bun.giftState)
+  const [saving, setSaving] = useState(false)
+  const { toast } = useToast()
+
+  const openDialog = () => {
+    setText(bun.giftText)
+    setState(bun.giftState)
+    setOpen(true)
+  }
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      const res = await api.updateBun({
+        playerId: usePlayer.getState().profile.id,
+        bunId: bun.id,
+        giftText: text.trim(),
+        giftState: state,
+      })
+      onChanged?.(res.bun)
+      setOpen(false)
+      toast({
+        title: res.bun.giftText ? 'Желание сохранено' : 'Желание очищено',
+        description: '⚔️ Булочка соперничества',
+      })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const received = bun.giftState === 'RECEIVED'
+
+  return (
+    <div className="rounded-3xl border-2 border-purple-200 bg-gradient-to-b from-purple-50 to-white p-3 text-center shadow-[0_6px_20px_-8px_rgba(124,58,237,0.35)]">
+      {/* Клик по булочке — написать/изменить желание */}
+      <button
+        type="button"
+        onClick={openDialog}
+        disabled={!editable}
+        className="group relative mx-auto block h-24 w-24 select-none sm:h-28 sm:w-28"
+        aria-label="Написать желание на булочку"
+      >
+        <img
+          src="/buns/bun-1.png"
+          alt=""
+          draggable={false}
+          className="h-full w-full object-contain drop-shadow-[0_4px_10px_rgba(124,58,237,0.3)] transition group-hover:scale-105"
+        />
+        <span className="absolute -right-1 -top-1 grid h-6 w-6 place-items-center rounded-full bg-purple-500 text-[11px] font-black text-white shadow" aria-hidden>
+          ⚔
+        </span>
+      </button>
+
+      <div className="mt-1.5 text-sm font-black leading-tight text-gray-900">⚔️ Булочка соперничества</div>
+      <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-black text-teal-600">
+        <Check className="h-3.5 w-3.5" /> выиграна в дуэльном цикле
+      </div>
+
+      <div className="mt-2">
+        {editable ? (
+          <button
+            type="button"
+            onClick={openDialog}
+            className="w-full rounded-2xl border border-purple-100 bg-purple-50/60 px-2 py-1.5 text-left transition hover:bg-purple-100/70"
+            aria-label="Изменить желание"
+          >
+            {bun.giftText ? (
+              <>
+                <span className="block truncate text-[11px] font-bold text-gray-700">
+                  <span className={received ? 'text-teal-600' : 'text-purple-600'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+                  {bun.giftText}
+                </span>
+                <span className="mt-0.5 flex items-center gap-1 text-[10px] font-black text-teal-600">
+                  <Pencil className="h-3 w-3" /> изменить желание
+                </span>
+              </>
+            ) : (
+              <span className="flex items-center justify-center gap-1 py-0.5 text-xs font-black text-purple-600">
+                <Pencil className="h-3.5 w-3.5" /> Написать желание
+              </span>
+            )}
+          </button>
+        ) : bun.giftText ? (
+          <div className="mt-2 truncate text-[11px] font-bold text-gray-500" title={bun.giftText}>
+            <span className={received ? 'text-teal-600' : 'text-purple-600'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+            {bun.giftText}
+          </div>
+        ) : null}
+      </div>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              ⚔️ Булочка соперничества · желание
+            </DialogTitle>
+            <DialogDescription>
+              Булочка выиграна у соперника за 7-дневный цикл дуэлей. Напишите, что вы хотите получить в обмен на неё,
+              или отметьте, что уже получили.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              rows={3}
+              maxLength={300}
+              placeholder="Например: поездка в булочную Галлины, новый словарик…"
+              className="rounded-2xl border-purple-100"
+              aria-label="Желание за булочку соперничества"
+            />
+            <RadioGroup value={state} onValueChange={(v) => setState(v as 'WISH' | 'RECEIVED')} className="flex gap-4">
+              <div className="flex flex-1 items-center gap-2 rounded-2xl border-2 border-purple-100 p-3">
+                <RadioGroupItem value="WISH" id={`rwish-${bun.id}`} />
+                <Label htmlFor={`rwish-${bun.id}`} className="cursor-pointer text-sm font-bold">
+                  Хочу получить
+                </Label>
+              </div>
+              <div className="flex flex-1 items-center gap-2 rounded-2xl border-2 border-purple-100 p-3">
+                <RadioGroupItem value="RECEIVED" id={`rgot-${bun.id}`} />
+                <Label htmlFor={`rgot-${bun.id}`} className="cursor-pointer text-sm font-bold">
+                  Уже получил
+                </Label>
+              </div>
+            </RadioGroup>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)} className="rounded-full">
+              Отмена
+            </Button>
+            <Button onClick={() => void save()} disabled={saving} className="rounded-full bg-teal-500 font-black hover:bg-teal-600">
+              {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Gift className="mr-1 h-4 w-4" />} Сохранить
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+// Секция булочек за соперничество (в своём профиле и в чужом)
+export function RivalryBunsSection({
+  buns,
+  editable = false,
+  onChanged,
+}: {
+  buns: BunDto[]
+  editable?: boolean
+  onChanged?: (bun: BunDto) => void
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      {buns.map((bun) => (
+        <RivalryBunCard key={bun.id} bun={bun} editable={editable} onChanged={onChanged} />
+      ))}
+    </div>
+  )
+}
+
 // ─── Диалог профиля другого игрока (открывается из ладдера) ───────────────────
 
 function ProfileStat({ emoji, label, value }: { emoji: string; label: string; value: number | string }) {
