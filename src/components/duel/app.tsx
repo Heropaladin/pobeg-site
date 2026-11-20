@@ -5,6 +5,7 @@ import { BottomNav, type Tab } from './bottom-nav'
 import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
 import { DuelView } from './duel-view'
+import { BroccoliView } from './broccoli-view'
 import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
@@ -15,13 +16,15 @@ import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
-// Корневой SPA-компонент: вкладки Дуэли / Соло / Обучение / Топ / Профиль / Настройки
+// Корневой SPA-компонент: вкладки Дуэли / БРОкколи / Соло / Обучение / Топ / Профиль / Настройки
 export default function App() {
   const mounted = useMounted()
-  // Приглашение по ссылке (?duel=КОД): сразу открываем вкладку дуэлей
+  // Приглашение по ссылке (?duel=КОД или ?broccoli=КОД): сразу открываем нужную вкладку
   const [tab, setTab] = useState<Tab>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('duel')) {
-      return 'duels'
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('duel')) return 'duels'
+      if (params.get('broccoli')) return 'broccoli'
     }
     return 'study'
   })
@@ -29,6 +32,7 @@ export default function App() {
   const [unitId, setUnitId] = useState<string | null>(null)
   const [soloPreset, setSoloPreset] = useState<SoloPreset | null>(null)
   const [duelBusy, setDuelBusy] = useState(false)
+  const [broccoliBusy, setBroccoliBusy] = useState(false)
   const { toast } = useToast()
 
   useEffect(() => {
@@ -44,9 +48,16 @@ export default function App() {
         })
         return
       }
+      if (broccoliBusy && next !== 'broccoli') {
+        toast({
+          title: 'Идёт игра «БРОкколи диета»!',
+          description: 'Завершите игру или выйдите в меню мини-игры.',
+        })
+        return
+      }
       setTab(next)
     },
-    [duelBusy, toast],
+    [duelBusy, broccoliBusy, toast],
   )
 
   const startUnitPractice = useCallback((cid: string, uid: string) => {
@@ -54,7 +65,8 @@ export default function App() {
     setTab('solo')
   }, [])
 
-  const onBusyChange = useCallback((busy: boolean) => setDuelBusy(busy), [])
+  const onDuelBusyChange = useCallback((busy: boolean) => setDuelBusy(busy), [])
+  const onBroccoliBusyChange = useCallback((busy: boolean) => setBroccoliBusy(busy), [])
 
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1]">
@@ -80,7 +92,8 @@ export default function App() {
               />
             )}
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
-            {tab === 'duels' && <DuelView onBusyChange={onBusyChange} />}
+            {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
+            {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}
             {tab === 'profile' && <ProfileView />}
             {tab === 'top' && <LeaderboardView />}
             {tab === 'settings' && <SettingsView />}

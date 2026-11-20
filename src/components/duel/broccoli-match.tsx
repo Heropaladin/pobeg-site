@@ -1,0 +1,607 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  BroccoliClient,
+  type BroccoliDestroyed,
+  type BroccoliEaten,
+  type BroccoliResults,
+  type BroccoliSnapshot,
+} from '@/lib/broccoli-client'
+import { sfx } from '@/lib/sound'
+
+// ─── Арена «БРОкколи диета от Галлины»: 4 конвеера → лягушка в центре ───────
+
+interface FxItem {
+  key: number
+  kind: 'destroyed' | 'eaten'
+  lane: number
+  progress: number
+  text: string
+  sub?: string
+  at: number
+}
+
+interface BroccoliMatchProps {
+  client: BroccoliClient
+  code: string
+  myPlayerId: string
+  myName: string
+  myAvatar: string
+  soundOn: boolean
+  onExit: () => void
+  onRestart: () => void
+}
+
+const FX_LIFETIME_MS = 1300
+
+// Позиция булочки на конвеере, % арены (p=0 — край, p=1 — центр с лягушкой)
+function lanePos(lane: number, p: number): { x: number; y: number } {
+  const start = 3
+  const span = 47
+  switch (lane) {
+    case 0:
+      return { x: 50, y: start + p * span }
+    case 1:
+      return { x: 100 - start - p * span, y: 50 }
+    case 2:
+      return { x: 50, y: 100 - start - p * span }
+    default:
+      return { x: start + p * span, y: 50 }
+  }
+}
+
+function caloriesColor(fraction: number): string {
+  if (fraction >= 0.85) return '#E11D48'
+  if (fraction >= 0.6) return '#F59E0B'
+  return '#10B981'
+}
+
+export function BroccoliMatch({
+  client,
+  code,
+  myPlayerId,
+  myName,
+  myAvatar,
+  soundOn,
+  onExit,
+  onRestart,
+}: BroccoliMatchProps) {
+  const [snap, setSnap] = useState<BroccoliSnapshot | null>(null)
+  const [countdown, setCountdown] = useState<number | null>(null)
+  const [final, setFinal] = useState<BroccoliResults | null>(null)
+  const [fx, setFx] = useState<FxItem[]>([])
+  const [input, setInput] = useState('')
+  const [missText, setMissText] = useState('')
+  const [wobble, setWobble] = useState(0)
+  const [connected, setConnected] = useState(client.connected)
+  const [now, setNow] = useState(() => Date.now())
+  // Баннер «волна очищена» прячем через 2.6с
+  const [waveBanner, setWaveBanner] = useState<{ wave: number; speed: number } | null>(null)
+  const waveBannerTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Позиции булочек: сервер шлёт progress каждые ~150мс, клиент плавно
+  // дотягивает между тиками по времени — часы клиента не влияют.
+  const [interp, setInterp] = useState<Record<string, { p: number; t: number; travelMs: number }>>({})
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const soundRef = useRef(soundOn)
+  useEffect(() => {
+    soundRef.current = soundOn
+  }, [soundOn])
+  const fxSeq = useRef(0)
+
+  const setWaveBannerSafe = useCallback((value: { wave: number; speed: number } | null) => {
+    setWaveBanner(value)
+    if (waveBannerTimer.current) clearTimeout(waveBannerTimer.current)
+    if (value) {
+      waveBannerTimer.current = setTimeout(() => setWaveBanner(null), 2600)
+    }
+  }, [])
+
+  // ── Socket-события ────────────────────────────────────────────────────────
+  useEffect(() => {
+    const onState = (payload: unknown) => {
+      const s = payload as BroccoliSnapshot
+      if (!s || typeof s !== 'object' || !Array.isArray(s.pastries)) return
+      const t = Date.now()
+      const nextInterp: Record<string, { p: number; t: number; travelMs: number }> = {}
+      for (const p of s.pastries) {
+        nextInterp[p.id] = { p: p.progress, t, travelMs: p.travelMs }
+      }
+      setInterp(nextInterp)
+      setSnap(s)
+    }
+
+    const onDestroyed = (payload: unknown) => {
+      const d = payload as BroccoliDestroyed
+      if (!d?.pastryId) return
+      setSnap((prev) => (prev ? { ...prev, pastries: prev.pastries.filter((x) => x.id !== d.pastryId) } : prev))
+      setInterp((prev) => {
+        const next = { ...prev }
+        delete next[d.pastryId]
+        return next
+      })
+      fxSeq.current += 1
+      setFx((prev) => [
+        ...prev.slice(-8),
+        {
+          key: fxSeq.current,
+          kind: 'destroyed',
+          lane: d.lane,
+          progress: d.progress,
+          text: '🥦 Спасено!',
+          sub: `${d.term} → ${d.translation}`,
+          at: Date.now(),
+        },
+      ])
+      if (soundRef.current) sfx.correct()
+    }
+
+    const onEaten = (payload: unknown) => {
+      const e = payload as BroccoliEaten
+      if (!e?.pastryId) return
+      setSnap((prev) => (prev ? { ...prev, pastries: prev.pastries.filter((x) => x.id !== e.pastryId) } : prev))
+      setInterp((prev) => {
+        const next = { ...prev }
+        delete next[e.pastryId]
+        return next
+      })
+      fxSeq.current += 1
+      setFx((prev) => [
+        ...prev.slice(-8),
+        {
+          key: fxSeq.current,
+          kind: 'eaten',
+          lane: 0,
+          progress: 1,
+          text: '+1000 ккал',
+          sub: `${e.term} → ${e.translation}`,
+          at: Date.now(),
+        },
+      ])
+      setWobble((w) => w + 1)
+      if (soundRef.current) sfx.wrong()
+    }
+
+    const onWaveClear = (payload: unknown) => {
+      const w = payload as { clearedWave?: number; nextWaveSpeedMul?: number }
+      setWaveBannerSafe({ wave: w.clearedWave ?? 0, speed: w.nextWaveSpeedMul ?? 1 })
+    }
+
+    const onCountdown = (payload: unknown) => {
+      const c = payload as { seconds?: number }
+      setCountdown(c?.seconds ?? null)
+      if (soundRef.current) sfx.countdown()
+    }
+
+    const onStart = () => {
+      setCountdown(null)
+      if (soundRef.current) sfx.start()
+    }
+
+    const onFinished = (payload: unknown) => {
+      setFinal(payload as BroccoliResults)
+      setCountdown(null)
+    }
+
+    const onConnect = () => {
+      setConnected(true)
+      // Реконнект: переприсоединяемся к комнате (сервер поддерживает rejoin)
+      client
+        .join(code, { id: myPlayerId, name: myName, avatar: myAvatar })
+        .catch(() => undefined)
+    }
+    const onLost = () => setConnected(false)
+
+    client.on('broccoli:state', onState)
+    client.on('broccoli:destroyed', onDestroyed)
+    client.on('broccoli:eaten', onEaten)
+    client.on('broccoli:waveClear', onWaveClear)
+    client.on('broccoli:countdown', onCountdown)
+    client.on('broccoli:start', onStart)
+    client.on('broccoli:finished', onFinished)
+    client.on('connect', onConnect)
+    client.on('disconnect', onLost)
+    client.on('connect_error', onLost)
+
+    return () => {
+      client.off('broccoli:state', onState)
+      client.off('broccoli:destroyed', onDestroyed)
+      client.off('broccoli:eaten', onEaten)
+      client.off('broccoli:waveClear', onWaveClear)
+      client.off('broccoli:countdown', onCountdown)
+      client.off('broccoli:start', onStart)
+      client.off('broccoli:finished', onFinished)
+      client.off('connect', onConnect)
+      client.off('disconnect', onLost)
+      client.off('connect_error', onLost)
+    }
+  }, [client, code, myPlayerId, myName, myAvatar, setWaveBannerSafe])
+
+  // ── Игровой цикл отрисовки (~30 fps) ──────────────────────────────────────
+  useEffect(() => {
+    let raf = 0
+    let last = 0
+    const loop = (ts: number) => {
+      if (ts - last > 33) {
+        last = ts
+        setNow(Date.now())
+      }
+      raf = requestAnimationFrame(loop)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [])
+
+  // ── Ответ игрока ──────────────────────────────────────────────────────────
+  const submitAnswer = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault()
+      const value = input.trim()
+      if (!value || final) return
+      try {
+        const res = await client.answer(code, myPlayerId, value)
+        setInput('')
+        if (res.correct) {
+          setMissText('')
+        } else {
+          setMissText('Мимо! Ни одна булочка не узнала свой перевод')
+          inputRef.current?.animate(
+            [
+              { transform: 'translateX(0)' },
+              { transform: 'translateX(-7px)' },
+              { transform: 'translateX(7px)' },
+              { transform: 'translateX(-5px)' },
+              { transform: 'translateX(5px)' },
+              { transform: 'translateX(0)' },
+            ],
+            { duration: 450, easing: 'ease-out' },
+          )
+          if (soundRef.current) sfx.wrong()
+          setTimeout(() => setMissText(''), 1600)
+        }
+      } catch {
+        // сетевая ошибка — оставляем ввод
+      }
+    },
+    [client, code, myPlayerId, input, final],
+  )
+
+  const calFraction = snap ? Math.min(1, snap.calories / snap.maxCalories) : 0
+  const ringColor = caloriesColor(calFraction)
+  const circumference = 2 * Math.PI * 46
+
+  const players = snap?.players ?? []
+
+  const renderedPastries = useMemo(() => {
+    if (!snap) return []
+    return snap.pastries.map((p) => {
+      const st = interp[p.id]
+      const progress = st
+        ? Math.min(0.985, st.p + Math.max(0, now - st.t) / st.travelMs)
+        : p.progress
+      return { ...p, pos: lanePos(p.lane, progress) }
+    })
+  }, [snap, interp, now])
+
+  const renderedFx = useMemo(() => fx.filter((f) => now - f.at < FX_LIFETIME_MS), [fx, now])
+
+  return (
+    <div className="mx-auto w-full max-w-xl px-3 pb-6">
+      {/* HUD: волна, скорость, игроки */}
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="rounded-full bg-teal-100 px-3 py-1 text-xs font-black text-teal-700">
+          Волна {snap?.wave ?? 1}/{snap?.totalWaves ?? 10}
+        </span>
+        <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-black text-amber-700">
+          Скорость ×{(snap?.speedMul ?? 1).toFixed(2)}
+        </span>
+        {players.map((p) => (
+          <span
+            key={p.playerId}
+            className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${
+              p.playerId === myPlayerId ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-600'
+            }`}
+          >
+            <span>{p.avatar}</span>
+            <span className="max-w-[90px] truncate">{p.name}</span>
+            <span className="text-[10px] opacity-70">🥦{p.destroyed}</span>
+          </span>
+        ))}
+      </div>
+
+      {/* Шкала калорий */}
+      <div className="mb-3">
+        <div className="flex items-baseline justify-between text-xs font-bold">
+          <span className={calFraction >= 0.85 ? 'text-rose-600' : 'text-gray-600'}>
+            🐸 Лягуха: {snap?.calories ?? 0} / {snap?.maxCalories ?? 30000} ккал
+          </span>
+          <span className="text-gray-400">по {snap?.calPerPastry ?? 1000} ккал за булочку</span>
+        </div>
+        <div className="mt-1 h-3.5 overflow-hidden rounded-full bg-gray-200/90">
+          <div
+            className="h-full rounded-full transition-[width] duration-300"
+            style={{
+              width: `${Math.round(calFraction * 100)}%`,
+              background: caloriesColor(calFraction),
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Арена */}
+      <div
+        className="relative mx-auto aspect-[4/3] w-full select-none overflow-hidden rounded-3xl border-4 border-[#EADFC3] bg-[#FAF3E3]"
+        role="img"
+        aria-label="Арена: четыре конвеера с выпечкой едут к лягушке в центре"
+      >
+        {/* Верхний конвеер (синий) */}
+        <div className="absolute left-1/2 top-0 h-[47%] w-10 -translate-x-1/2 rounded-b-xl border-2 border-t-0 border-[#6D9CBB] bg-[#A9CBE0]">
+          <div
+            className="absolute left-1/2 top-1 h-[calc(100%-10px)] w-1.5 -translate-x-1/2"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
+              animation: 'belt-down 0.85s linear infinite',
+            }}
+          />
+        </div>
+        {/* Нижний конвеер (синий) */}
+        <div className="absolute bottom-0 left-1/2 h-[47%] w-10 -translate-x-1/2 rounded-t-xl border-2 border-b-0 border-[#6D9CBB] bg-[#A9CBE0]">
+          <div
+            className="absolute bottom-1 left-1/2 top-1 w-1.5 -translate-x-1/2"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
+              animation: 'belt-up 0.85s linear infinite',
+            }}
+          />
+        </div>
+        {/* Левый конвеер (розовый) */}
+        <div className="absolute left-0 top-1/2 h-10 w-[47%] -translate-y-1/2 rounded-r-xl border-2 border-l-0 border-[#C4709B] bg-[#E49CBE]">
+          <div
+            className="absolute left-1 top-1/2 h-1.5 w-[calc(100%-10px)] -translate-y-1/2"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to right, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
+              animation: 'belt-right 0.85s linear infinite',
+            }}
+          />
+        </div>
+        {/* Правый конвеер (розовый) */}
+        <div className="absolute right-0 top-1/2 h-10 w-[47%] -translate-y-1/2 rounded-l-xl border-2 border-r-0 border-[#C4709B] bg-[#E49CBE]">
+          <div
+            className="absolute right-1 top-1/2 h-1.5 w-[calc(100%-10px)] -translate-y-1/2"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to right, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
+              animation: 'belt-left 0.85s linear infinite',
+            }}
+          />
+        </div>
+
+        {/* Центр: кольцо калорий + тарелка с лягушкой */}
+        <svg
+          className="pointer-events-none absolute left-1/2 top-1/2 z-10 h-28 w-28 -translate-x-1/2 -translate-y-1/2 -rotate-90"
+          viewBox="0 0 100 100"
+          aria-hidden="true"
+        >
+          <circle cx="50" cy="50" r="46" fill="none" stroke="#E7E2D3" strokeWidth="5" />
+          <circle
+            cx="50"
+            cy="50"
+            r="46"
+            fill="none"
+            stroke={ringColor}
+            strokeWidth="5"
+            strokeLinecap="round"
+            strokeDasharray={`${Math.round(calFraction * circumference)} ${circumference}`}
+          />
+        </svg>
+        <div className="absolute left-1/2 top-1/2 z-10 h-24 w-24 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-full border-4 border-[#D9B98A] bg-white shadow-md">
+          { }
+          <img
+            key={wobble}
+            src="/broccoli/frog.png"
+            alt="Лягуха на тарелке"
+            className={`h-full w-full object-cover ${wobble > 0 ? 'broccoli-frog-wobble' : ''}`}
+          />
+        </div>
+
+        {/* Выпечка на конвеерах */}
+        {renderedPastries.map((p) => (
+          <div
+            key={p.id}
+            className="absolute z-[12] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+            style={{ left: `${p.pos.x}%`, top: `${p.pos.y}%` }}
+          >
+            <span
+              className="text-[32px] leading-none drop-shadow-md"
+              style={{ animation: 'pastry-bob 1.6s ease-in-out infinite' }}
+            >
+              {p.emoji}
+            </span>
+            <span className="mt-1 max-w-[120px] truncate rounded-full bg-white/95 px-2 py-0.5 text-[11px] font-bold text-gray-800 shadow">
+              {p.term}
+            </span>
+          </div>
+        ))}
+
+        {/* Всплывающие эффекты (спасено/съедено) */}
+        {renderedFx.map((f) => {
+          const pos = f.kind === 'eaten' ? { x: 50, y: 42 } : lanePos(f.lane, f.progress)
+          return (
+            <div
+              key={f.key}
+              className="pointer-events-none absolute z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+              style={{ left: `${pos.x}%`, top: `${pos.y}%`, animation: 'fx-float 1.25s ease-out forwards' }}
+            >
+              <span
+                className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-black text-white shadow-lg ${
+                  f.kind === 'destroyed' ? 'bg-emerald-500' : 'bg-rose-500'
+                }`}
+              >
+                {f.text}
+              </span>
+              {f.sub && (
+                <span className="mt-0.5 max-w-[150px] truncate rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-gray-700 shadow">
+                  {f.sub}
+                </span>
+              )}
+            </div>
+          )
+        })}
+
+        {/* Баннер «волна очищена» */}
+        {waveBanner && !final && (
+          <div className="absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-full bg-teal-600 px-3 py-1 text-xs font-black text-white shadow">
+            Волна {waveBanner.wave} очищена! Дальше быстрее: ×{waveBanner.speed.toFixed(2)}
+          </div>
+        )}
+        {snap?.waveState === 'clearing' && !final && !waveBanner && (
+          <div className="absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-full bg-white/90 px-3 py-1 text-xs font-bold text-gray-700 shadow">
+            Зачистите конвееры!
+          </div>
+        )}
+        {snap?.waveState === 'intermission' && !final && (
+          <div className="absolute left-1/2 top-10 z-20 -translate-x-1/2 rounded-full bg-teal-600 px-3 py-1 text-xs font-black text-white shadow">
+            Следующая волна через {Math.ceil(snap.intermissionMsLeft / 1000)}…
+          </div>
+        )}
+
+        {/* Отсчёт 3-2-1 */}
+        {countdown !== null && (
+          <div className="absolute inset-0 z-30 grid place-items-center bg-white/60 backdrop-blur-[2px]">
+            <span
+              key={countdown}
+              className="text-8xl font-black text-teal-600 drop-shadow"
+              style={{ animation: 'count-zoom 0.9s ease-out' }}
+            >
+              {countdown}
+            </span>
+          </div>
+        )}
+
+        {/* Обрыв связи */}
+        {!connected && !final && (
+          <div className="absolute inset-0 z-30 grid place-items-center bg-white/80">
+            <span className="rounded-full bg-amber-500 px-4 py-1.5 text-sm font-black text-white shadow">
+              Переподключение…
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Ввод перевода */}
+      <form onSubmit={submitAnswer} className="mt-3 flex gap-2">
+        <Input
+          ref={inputRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="Введите перевод слова и нажмите Enter"
+          aria-label="Перевод слова с булочки"
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          className="h-12 flex-1 text-base"
+        />
+        <Button type="submit" className="h-12 bg-teal-600 px-6 text-base font-bold hover:bg-teal-700">
+          Стоп!
+        </Button>
+      </form>
+      <p className="mt-1.5 h-4 text-center text-[11px] font-semibold text-rose-500">{missText}</p>
+      <p className="text-center text-[11px] text-gray-400">
+        Останавливайте выпечку переводом слов из юнита. Пропустили булочку — лягуха съест её и получит 1000 ккал!
+      </p>
+
+      {/* Финал: ожирение */}
+      {final && final.outcome === 'obesity' && (
+        <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-3 overflow-y-auto bg-[#20150A]/95 p-4">
+          { }
+          <img
+            src="/broccoli/frog-fat.png"
+            alt="Жирная грустная лягушка"
+            className="max-h-[55vh] w-auto max-w-full rounded-3xl shadow-2xl"
+            style={{ animation: 'overlay-pop 0.5s cubic-bezier(0.22,1.4,0.36,1) both' }}
+          />
+          <h2 className="text-center text-3xl font-black text-rose-400">Ожирение!</h2>
+          <p className="max-w-sm text-center text-sm font-semibold text-orange-100">
+            Лягуха съедал всё подряд и набрал {final.calories} ккал. Диета провалена — но вы спасли{' '}
+            {final.totalDestroyed} булочек!
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {final.players.map((p) => (
+              <span key={p.playerId} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white">
+                {p.avatar} {p.name}: 🥦 {p.destroyed}
+              </span>
+            ))}
+          </div>
+          <div className="mt-1 flex gap-2">
+            <Button onClick={onRestart} className="h-11 bg-teal-600 px-6 font-bold hover:bg-teal-700">
+              Ещё раз
+            </Button>
+            <Button
+              onClick={onExit}
+              variant="outline"
+              className="h-11 border-white/30 bg-transparent px-6 font-bold text-white hover:bg-white/10"
+            >
+              В меню
+            </Button>
+          </div>
+          <audio
+            src="/broccoli/game-over.mp3"
+            autoPlay
+            ref={(el) => {
+              if (el && el.paused) void el.play().catch(() => undefined)
+            }}
+          />
+        </div>
+      )}
+
+      {/* Финал: победа */}
+      {final && final.outcome === 'victory' && (
+        <div className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-3 overflow-y-auto bg-[#0B2B1F]/95 p-4">
+          <div className="relative">
+            { }
+            <img
+              src="/broccoli/frog.png"
+              alt="Фитнес-лягушка"
+              className="h-44 w-44 rounded-full border-4 border-emerald-300 bg-white object-cover shadow-2xl"
+              style={{ animation: 'overlay-pop 0.5s cubic-bezier(0.22,1.4,0.36,1) both' }}
+            />
+            <span className="absolute -right-2 -top-2 text-4xl" style={{ animation: 'pastry-bob 1.2s ease-in-out infinite' }}>
+              🥦
+            </span>
+          </div>
+          <h2 className="text-center text-3xl font-black text-emerald-300">Диета выдержана!</h2>
+          <p className="max-w-sm text-center text-sm font-semibold text-emerald-100">
+            Все {final.totalWaves} волн отбиты, лягуха остался в форме. Съедено всего {final.calories} ккал,
+            спасено {final.totalDestroyed} булочек!
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {final.players.map((p) => (
+              <span key={p.playerId} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white">
+                {p.avatar} {p.name}: 🥦 {p.destroyed}
+              </span>
+            ))}
+          </div>
+          <div className="mt-1 flex gap-2">
+            <Button onClick={onRestart} className="h-11 bg-teal-600 px-6 font-bold hover:bg-teal-700">
+              Ещё раз
+            </Button>
+            <Button
+              onClick={onExit}
+              variant="outline"
+              className="h-11 border-white/30 bg-transparent px-6 font-bold text-white hover:bg-white/10"
+            >
+              В меню
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,11 +1,12 @@
 'use client'
 
-import { GraduationCap, Settings, Swords, Trophy, UserRound, Zap } from 'lucide-react'
+import { Carrot, GraduationCap, Settings, Swords, Trophy, UserRound, Zap } from 'lucide-react'
 
-export type Tab = 'duels' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
+export type Tab = 'duels' | 'broccoli' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
 
 const ITEMS: { id: Tab; label: string; icon: typeof Swords }[] = [
   { id: 'duels', label: 'Дуэли', icon: Swords },
+  { id: 'broccoli', label: 'БРОкколи', icon: Carrot },
   { id: 'solo', label: 'Соло', icon: Zap },
   { id: 'study', label: 'Обучение', icon: GraduationCap },
   { id: 'top', label: 'Топ', icon: Trophy },
@@ -18,14 +19,14 @@ interface BottomNavProps {
   onTabChange: (tab: Tab) => void
 }
 
-// Нижняя навигация как в концепте: Дуэли · Соло · Обучение · Профиль · Настройки
+// Нижняя навигация: Дуэли · БРОкколи · Соло · Обучение · Топ · Профиль · Настройки
 export function BottomNav({ active, onTabChange }: BottomNavProps) {
   return (
     <nav
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
-      <div className="mx-auto grid max-w-3xl grid-cols-6">
+      <div className="mx-auto grid max-w-3xl grid-cols-7">
         {ITEMS.map(({ id, label, icon: Icon }) => {
           const isActive = active === id
           return (
@@ -33,7 +34,7 @@ export function BottomNav({ active, onTabChange }: BottomNavProps) {
               key={id}
               onClick={() => onTabChange(id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-bold transition ${
+              className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] font-bold transition ${
                 isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
               }`}
             >
