@@ -149,6 +149,10 @@ export function BroccoliListManager({
   }
 
   async function save() {
+    if (!editingId) {
+      setError('Сначала выберите или создайте список')
+      return
+    }
     if (!name.trim()) {
       setError('Введите название списка')
       return
