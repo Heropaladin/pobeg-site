@@ -54,6 +54,9 @@ export interface BroccoliSnapshot {
   intermissionMsLeft: number
   spawnedInWave: number
   waveTotal: number
+  spawnIntervalMs: number
+  activeWords: number
+  throttled: boolean
   pastries: BroccoliPastry[]
   players: BroccoliLobbyPlayer[]
   startedAt?: number
@@ -82,6 +85,9 @@ export interface BroccoliWaveClear {
   clearedWave: number
   nextWave: number
   nextWaveSpeedMul: number
+  nextWaveIntervalMs?: number
+  perfect?: boolean
+  breather?: boolean
   calories: number
 }
 

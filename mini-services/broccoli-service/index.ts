@@ -33,10 +33,33 @@ const TOTAL_WAVES = Math.max(1, Math.min(30, Number(process.env.BROCCOLI_WAVES ?
 // Выпечки в волне: волна 1 → 4, волна 10 → 12
 const WAVE_COUNTS = [4, 5, 6, 6, 7, 8, 9, 10, 11, 12]
 const BASE_TRAVEL_MS = 13_000 // волна 1: булочка едет до лягушки 13 секунд
-const BASE_SPAWN_INTERVAL_MS = 3_400
-const SPAWN_SLOWDOWN = 0.11 // каждое волна спавн-интервал короче на 11%
-const SPEED_STEP = 0.14 // множитель скорости +14% за волну (как в TD)
 const INTERMISSION_MS = 3_500
+
+// Скорость волн: экспоненциальный разгон (ease-in/гиперболическая кривая).
+// speed(w) = 1 + (SPEED_MAX - 1) * (1 - e^(-k*(w-1)))
+// Первые 2-3 волны почти на минималке, к 10-й — рабочий максимум, дальше потолок.
+const SPEED_MAX = 2.1 // потолок скорости (×), чтобы темп не улетал в бесконечность
+const SPEED_K = 0.22 // коэффициент разгона: рост ощущается с 4-5 волны
+
+// Спавн: задержка именно МЕЖДУ СЛОВАМИ (по количеству слов, не по линиям).
+// spawnInterval(w) = max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (w - 1))
+// Человек должен успеть прочитать слово и ввести перевод.
+const SPAWN_START_MS = 3_600 // волна 1: новое слово каждые 3.6с
+const SPAWN_STEP_MS = 280 // каждую волну интервал короче на 280мс
+const SPAWN_MIN_MS = 1_400 // пол плотности: слова не чаще чем раз в 1.4с
+
+// Длина слова влияет на скорость: короткие слова едут по базовой скорости волны,
+// длинные чуть медленнее (дают дописать), но не более чем в 1.3 раза.
+const WORD_LEN_BASE = 6 // «нормальная» длина слова
+const WORD_LEN_SLOW_MAX = 1.3
+
+// Rubber-banding: живая подстройка под текущую игру.
+const RUBBER_ACTIVE_LIMIT = 6 // столько булочек одновременно на арене — притормозим спавн
+const RUBBER_PAUSE_MS = 1_800 // передышка при заторе, чтобы разгрести лавину
+const PERFECT_WAVE_MUL = 0.93 // волна без единой потери → следующая чуть плотнее
+const STRUGGLE_WAVE_MUL = 1.12 // много съедено → волну поласковее
+const STRUGGLE_EATEN = 3 // порог «игрокам тяжело» (съеденных за волну)
+const HARD_INTERVAL_FLOOR_MS = 1_150 // абсолютный пол интервала с учётом бонусов
 
 const PASTRY_EMOJI = ['🥐', '🧁', '🍩', '🍪', '🥖', '🍰', '🥨', '🎂']
 
@@ -94,6 +117,10 @@ interface Room {
   nextSpawnAt: number
   intermissionUntil: number
   lastLanes: Lane[]
+  eatenInWave: number // съедено лягухой в текущей волне (rubber-band)
+  perfectStreak: number // волн подряд без потерь
+  intervalMul: number // множитель интервала спавна текущей волны (rubber-band)
+  throttled: boolean // включён анти-затор (слишком много булочек на арене)
   pastrySeq: number
   startedAt?: number
   finishedAt?: number
@@ -151,16 +178,22 @@ function waveCount(wave: number): number {
   return Math.min(14, 4 + Math.floor(wave * 0.85))
 }
 
+// Экспоненциальный разгон: плавный старт, потолок на поздних волнах
 function speedMul(wave: number): number {
-  return 1 + (wave - 1) * SPEED_STEP
+  if (wave <= 1) return 1
+  return 1 + (SPEED_MAX - 1) * (1 - Math.exp(-SPEED_K * (wave - 1)))
 }
 
-function travelMsFor(wave: number): number {
-  return Math.round(BASE_TRAVEL_MS / speedMul(wave))
+// Длинные слова едут чуть медленнее: множитель длины слова
+function travelMsFor(wave: number, term: string): number {
+  const lenMul = Math.min(WORD_LEN_SLOW_MAX, Math.max(1, term.length / WORD_LEN_BASE))
+  return Math.round((BASE_TRAVEL_MS / speedMul(wave)) * lenMul)
 }
 
-function spawnIntervalFor(wave: number): number {
-  return Math.round(BASE_SPAWN_INTERVAL_MS / (1 + (wave - 1) * SPAWN_SLOWDOWN))
+// Интервал между словами: линейное сжатие до пола, с rubber-band множителем
+function spawnIntervalFor(wave: number, intervalMul = 1): number {
+  const linear = Math.max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (wave - 1))
+  return Math.round(Math.max(HARD_INTERVAL_FLOOR_MS, linear * intervalMul))
 }
 
 // Слова из юнитов: server-to-server запрос к основному приложению
@@ -249,7 +282,7 @@ function spawnPastry(room: Room, now: number): void {
     lane,
     emoji: PASTRY_EMOJI[Math.floor(Math.random() * PASTRY_EMOJI.length)],
     spawnedAt: now,
-    travelMs: travelMsFor(room.wave),
+    travelMs: travelMsFor(room.wave, word.term),
   }
   room.pastries.push(pastry)
   room.spawnedInWave += 1
@@ -293,6 +326,9 @@ function snapshotPayload(room: Room, now: number) {
       room.waveState === 'intermission' ? Math.max(0, room.intermissionUntil - now) : 0,
     spawnedInWave: room.spawnedInWave,
     waveTotal: waveCount(room.wave),
+    spawnIntervalMs: spawnIntervalFor(room.wave, room.intervalMul),
+    activeWords: room.pastries.length,
+    throttled: room.throttled,
     pastries: room.pastries.map((p) => ({
       id: p.id,
       term: p.term,
@@ -340,12 +376,22 @@ function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
 function tickRoom(room: Room, now: number): void {
   if (room.status !== 'ACTIVE') return
 
-  // Спавн волны
+  // Спавн волны: задержка именно между словами + анти-затор (rubber-band)
   if (room.waveState === 'spawning') {
     const total = waveCount(room.wave)
     if (room.spawnedInWave < total && now >= room.nextSpawnAt) {
-      spawnPastry(room, now)
-      room.nextSpawnAt = now + spawnIntervalFor(room.wave)
+      if (room.pastries.length >= RUBBER_ACTIVE_LIMIT) {
+        // На арене скопилась лавина — даём игрокам время её разгрести
+        room.nextSpawnAt = now + RUBBER_PAUSE_MS
+        if (!room.throttled) {
+          room.throttled = true
+          console.log(`[broccoli] rubber-band: spawn paused code=${room.code} active=${room.pastries.length}`)
+        }
+      } else {
+        room.throttled = false
+        spawnPastry(room, now)
+        room.nextSpawnAt = now + spawnIntervalFor(room.wave, room.intervalMul)
+      }
     }
     if (room.spawnedInWave >= total) room.waveState = 'clearing'
   }
@@ -357,6 +403,7 @@ function tickRoom(room: Room, now: number): void {
   }
   if (eaten.length > 0) {
     for (const p of eaten) {
+      room.eatenInWave += 1
       room.calories += CAL_PER_PASTRY
       io.to(room.code).emit('broccoli:eaten', {
         pastryId: p.id,
@@ -381,12 +428,30 @@ function tickRoom(room: Room, now: number): void {
       finishGame(room, 'victory')
       return
     }
+    // Rubber-band по итогам волны: идеально → чуть плотнее, тяжело → передышка
+    const perfect = room.eatenInWave === 0
+    let intervalMul = 1
+    let breather = false
+    if (perfect) {
+      room.perfectStreak += 1
+      intervalMul = PERFECT_WAVE_MUL - (room.perfectStreak - 1) * 0.04
+    } else {
+      room.perfectStreak = 0
+      if (room.eatenInWave >= STRUGGLE_EATEN) {
+        intervalMul = STRUGGLE_WAVE_MUL
+        breather = true
+      }
+    }
+    room.intervalMul = Number(Math.max(0.8, intervalMul).toFixed(3))
     room.waveState = 'intermission'
-    room.intermissionUntil = now + INTERMISSION_MS
+    room.intermissionUntil = now + (breather ? INTERMISSION_MS + 2_000 : INTERMISSION_MS)
     io.to(room.code).emit('broccoli:waveClear', {
       clearedWave: room.wave,
       nextWave: room.wave + 1,
       nextWaveSpeedMul: Number(speedMul(room.wave + 1).toFixed(2)),
+      nextWaveIntervalMs: spawnIntervalFor(room.wave + 1, room.intervalMul),
+      perfect,
+      breather,
       calories: room.calories,
     })
   }
@@ -394,6 +459,8 @@ function tickRoom(room: Room, now: number): void {
     room.wave += 1
     room.waveState = 'spawning'
     room.spawnedInWave = 0
+    room.eatenInWave = 0
+    room.throttled = false
     room.nextSpawnAt = now
     console.log(`[broccoli] wave ${room.wave} started code=${room.code} speed=x${speedMul(room.wave).toFixed(2)}`)
   }
@@ -525,6 +592,10 @@ io.on('connection', (socket) => {
         nextSpawnAt: 0,
         intermissionUntil: 0,
         lastLanes: [],
+        eatenInWave: 0,
+        perfectStreak: 0,
+        intervalMul: 1,
+        throttled: false,
         pastrySeq: 0,
         startedAt: undefined,
         finishedAt: undefined,
@@ -630,7 +701,11 @@ io.on('connection', (socket) => {
         current.wave = 1
         current.waveState = 'spawning'
         current.spawnedInWave = 0
-        current.nextSpawnAt = Date.now()
+        current.eatenInWave = 0
+        current.perfectStreak = 0
+        current.intervalMul = 1
+        current.throttled = false
+        current.nextSpawnAt = Date.now() + 600 // полсекунды до первого слова
         io.to(current.code).emit('broccoli:start', {
           startedAt: current.startedAt,
           totalWaves: current.settings.totalWaves,

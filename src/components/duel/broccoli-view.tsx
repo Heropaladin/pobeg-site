@@ -250,9 +250,9 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
 
   if (stage === 'match') {
     return (
-      <div className="pt-2">
-        <div className="mb-2 text-center">
-          <h1 className="text-xl font-black text-gray-800">
+      <div className="pt-1">
+        <div className="mb-1.5 text-center">
+          <h1 className="text-lg font-black text-gray-800 sm:text-xl">
             <span className="text-emerald-600">🥦</span> БРОкколи диета от Галлины
           </h1>
           {lobby && (
