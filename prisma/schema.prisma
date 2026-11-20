@@ -114,12 +114,13 @@ model BroccoliList {
 
 // Слово/фразовый глагол пользовательского списка брокколи
 model BroccoliWord {
-  id          String       @id @default(cuid())
-  listId      String
-  list        BroccoliList @relation(fields: [listId], references: [id], onDelete: Cascade)
-  term        String // слово на изучаемом языке
-  translation String // перевод
-  order       Int          @default(0)
+  id              String       @id @default(cuid())
+  listId          String
+  list            BroccoliList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  term            String // слово на изучаемом языке
+  translation     String // основной перевод
+  altTranslations String       @default("") // доп. варианты перевода через «|» (любой засчитывается)
+  order           Int          @default(0)
 
   @@index([listId])
 }

@@ -76,7 +76,44 @@ type Ack = (response: Record<string, unknown>) => void
 
 interface GameWord {
   term: string
-  translation: string
+  translation: string // варианты склеены через «|» — isTextAnswerCorrect засчитает любой
+}
+
+// Разделители вариантов перевода в поле редактора: запятая, точка с запятой,
+// «|», а также « / » (слэш с пробелами; «и/или» без пробелов не трогаем).
+const TRANSLATION_SPLIT_RE = /[,;|]|\s\/\s/g
+
+// Разбирает строку перевода на отдельные варианты (без пустых и дублей)
+function translationVariants(raw: string): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const part of String(raw ?? '').split(TRANSLATION_SPLIT_RE)) {
+    const v = part.trim().replace(/\s+/g, ' ')
+    const key = v.toLowerCase()
+    if (!v || seen.has(key)) continue
+    seen.add(key)
+    out.push(v)
+  }
+  return out
+}
+
+// Варианты в «|»-виде для проверки ответа
+function joinVariants(raw: string, extraAlts: string[] = []): string {
+  const all = [...translationVariants(raw), ...extraAlts.map((a) => a.trim()).filter(Boolean)]
+  const seen = new Set<string>()
+  const uniq: string[] = []
+  for (const v of all) {
+    const key = v.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    uniq.push(v)
+  }
+  return uniq.join('|')
+}
+
+// Красивый вид вариантов для всплывающих подсказок: «больной / болен»
+function prettyTranslation(v: string): string {
+  return String(v ?? '').split('|').filter(Boolean).join(' / ')
 }
 
 interface BroccoliPlayer {
@@ -230,7 +267,8 @@ async function fetchWordsForUnits(unitIds: string[]): Promise<{
       for (const w of list) {
         const term = String(w?.term ?? '').trim()
         const translation = String(w?.translation ?? '').trim()
-        if (term && translation) words.push({ term, translation })
+        const joined = joinVariants(translation)
+        if (term && joined) words.push({ term, translation: joined })
       }
     } catch (err) {
       console.error(`[broccoli] failed to fetch unit ${unitId}:`, err)
@@ -263,7 +301,9 @@ async function fetchWordsForList(listId: string): Promise<{
     for (const w of rows) {
       const term = String(w?.term ?? '').trim()
       const translation = String(w?.translation ?? '').trim()
-      if (term && translation) words.push({ term, translation })
+      const altsRaw = Array.isArray(w?.altTranslations) ? w.altTranslations : String(w?.altTranslations ?? '').split('|')
+      const joined = joinVariants(translation, altsRaw.map((a: unknown) => String(a ?? '')))
+      if (term && joined) words.push({ term, translation: joined })
     }
     return {
       words,
@@ -462,7 +502,7 @@ function tickRoom(room: Room, now: number): void {
       io.to(room.code).emit('broccoli:eaten', {
         pastryId: p.id,
         term: p.term,
-        translation: p.translation,
+        translation: prettyTranslation(p.translation),
         calories: room.calories,
         maxCalories: MAX_CALORIES,
       })
@@ -839,7 +879,7 @@ io.on('connection', (socket) => {
       const destroyedPayload = {
         pastryId: target.id,
         term: target.term,
-        translation: target.translation,
+        translation: prettyTranslation(target.translation),
         byPlayerId: player.playerId,
         byName: player.name,
         lane: target.lane,
@@ -849,7 +889,7 @@ io.on('connection', (socket) => {
       safeAck(ack, true, undefined, {
         correct: true,
         term: target.term,
-        translation: target.translation,
+        translation: prettyTranslation(target.translation),
         destroyed: player.destroyed,
       })
       io.to(room.code).emit('broccoli:destroyed', destroyedPayload)

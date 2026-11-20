@@ -1,14 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-
-// Нормализация пары «слово — перевод»: трим + лимиты длины
-function normPair(raw: unknown): { term: string; translation: string } | null {
-  if (!raw || typeof raw !== 'object') return null
-  const term = String((raw as { term?: unknown }).term ?? '').trim().slice(0, 120)
-  const translation = String((raw as { translation?: unknown }).translation ?? '').trim().slice(0, 160)
-  if (!term || !translation) return null
-  return { term, translation }
-}
+import { normBroccoliWord } from '@/lib/broccoli-words'
 
 function toSummary(l: { id: string; name: string; emoji: string; createdAt: Date; updatedAt: Date; _count: { words: number } }) {
   return {
@@ -32,7 +24,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   return NextResponse.json({
     list: {
       ...toSummary(list),
-      words: list.words.map((w) => ({ id: w.id, term: w.term, translation: w.translation })),
+      words: list.words.map((w) => ({ id: w.id, term: w.term, translation: w.translation, altTranslations: w.altTranslations })),
     },
   })
 }
@@ -55,13 +47,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
 
     if (Array.isArray(body.words)) {
-      const words = body.words.map(normPair).filter((w): w is { term: string; translation: string } => w !== null)
+      const words = body.words.map(normBroccoliWord).filter((w): w is NonNullable<ReturnType<typeof normBroccoliWord>> => w !== null)
       if (words.length === 0) {
         return NextResponse.json({ error: 'В списке должно остаться хотя бы одно слово' }, { status: 400 })
       }
       data.words = {
         deleteMany: {},
-        create: words.map((w, i) => ({ term: w.term, translation: w.translation, order: i })),
+        create: words.map((w, i) => ({ term: w.term, translation: w.translation, altTranslations: w.altTranslations, order: i })),
       }
     }
 

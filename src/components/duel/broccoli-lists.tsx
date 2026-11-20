@@ -100,7 +100,13 @@ export function BroccoliListManager({
             res.list.words.length > 0
               ? res.list.words.map((w) => {
                   rowSeq += 1
-                  return { key: rowSeq, term: w.term, translation: w.translation }
+                  // Показываем варианты перевода в одном поле: «больной, болен»
+                  const alts = String(w.altTranslations ?? '')
+                    .split('|')
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                  const display = [w.translation, ...alts].filter(Boolean).join(', ')
+                  return { key: rowSeq, term: w.term, translation: display }
                 })
               : [emptyRow()],
           )
@@ -282,7 +288,8 @@ export function BroccoliListManager({
             <DialogHeader>
               <DialogTitle>{editingId === 'new' ? 'Новый список слов' : 'Правка списка'}</DialogTitle>
               <DialogDescription>
-                Слово на изучаемом языке и перевод — по одному на строку
+                Слово на изучаемом языке и перевод — по одному на строку. Варианты перевода — через
+                запятую: «больной, болен» — засчитается любой
               </DialogDescription>
             </DialogHeader>
 
@@ -311,14 +318,15 @@ export function BroccoliListManager({
                 {pasteMode ? (
                   <div className="space-y-2 rounded-xl border border-orange-100 bg-orange-50/60 p-3">
                     <p className="text-xs font-semibold text-gray-600">
-                      По одному слову на строку. Разделитель: таб, тире, «=» или двоеточие. Например:{' '}
-                      <span className="text-gray-500">give up — сдаваться</span>
+                      По одному слову на строку. Разделитель: таб, тире, «=» или двоеточие. Варианты
+                      перевода — через запятую. Например:{' '}
+                      <span className="text-gray-500">ill — больной, болен</span>
                     </p>
                     <Textarea
                       value={pasteText}
                       onChange={(e) => setPasteText(e.target.value)}
                       rows={7}
-                      placeholder={'give up — сдаваться\nlook for — искать\nturn on — включать'}
+                      placeholder={'give up — сдаваться, capitulate\nlook for — искать\nill — больной, болен'}
                       className="nice-scroll text-sm"
                       aria-label="Вставка списка слов пачкой"
                     />
@@ -353,7 +361,7 @@ export function BroccoliListManager({
                           <Input
                             value={row.translation}
                             onChange={(e) => updateRow(row.key, 'translation', e.target.value)}
-                            placeholder="Перевод"
+                            placeholder="Перевод (варианты через запятую)"
                             aria-label={`Перевод слова ${i + 1}`}
                             className="h-9 min-w-0 flex-1 text-sm"
                           />

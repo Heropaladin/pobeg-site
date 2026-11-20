@@ -193,5 +193,5 @@ export interface BroccoliListSummary {
 }
 
 export interface BroccoliListDetail extends BroccoliListSummary {
-  words: { id: string; term: string; translation: string }[]
+  words: { id: string; term: string; translation: string; altTranslations: string }[]
 }
