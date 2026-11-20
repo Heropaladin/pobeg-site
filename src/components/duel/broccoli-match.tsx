@@ -307,7 +307,9 @@ export function BroccoliMatch({
       const progress = st
         ? Math.min(0.985, st.p + Math.max(0, now - st.t) / st.travelMs)
         : p.progress
-      return { ...p, pos: lanePos(p.lane, progress) }
+      // Чип ближе к лягушке — выше по z: при сближении у центра читается самое
+      // срочное слово, а не случайное по порядку DOM.
+      return { ...p, pos: lanePos(p.lane, progress), z: 12 + Math.round(progress * 12) }
     })
   }, [snap, interp, now])
 
@@ -447,8 +449,8 @@ export function BroccoliMatch({
           {renderedPastries.map((p) => (
             <div
               key={p.id}
-              className="absolute z-[12] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
-              style={{ left: `${p.pos.x}%`, top: `${p.pos.y}%` }}
+              className="absolute flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+              style={{ left: `${p.pos.x}%`, top: `${p.pos.y}%`, zIndex: p.z }}
             >
               <span
                 className="text-[max(26px,6cqw)] leading-none drop-shadow-md"
@@ -456,7 +458,7 @@ export function BroccoliMatch({
               >
                 {p.emoji}
               </span>
-              <span className="mt-1 max-w-[26cqw] truncate rounded-full bg-white/95 px-2 py-0.5 text-[max(12px,2.1cqw)] font-bold text-gray-800 shadow">
+              <span className="mt-1 max-w-[30cqw] rounded-xl border border-stone-300/90 bg-white px-2 py-0.5 text-center text-[max(12px,2.1cqw)] font-bold leading-tight text-gray-800 shadow-md line-clamp-3 break-words">
                 {p.term}
               </span>
             </div>
