@@ -251,15 +251,25 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   if (stage === 'match') {
     return (
       <div className="pt-1">
-        <div className="mb-1.5 text-center">
-          <h1 className="text-lg font-black text-gray-800 sm:text-xl">
-            <span className="text-emerald-600">🥦</span> БРОкколи диета от Галлины
-          </h1>
-          {lobby && (
-            <p className="text-xs font-semibold text-gray-400">
-              Комната {lobby.code} · {lobby.settings.courseEmoji} {lobby.settings.courseName}
-            </p>
-          )}
+        <div className="mb-1.5 flex items-start justify-center gap-2 sm:gap-3">
+          <div className="text-center">
+            <h1 className="text-lg font-black text-gray-800 sm:text-xl">
+              <span className="text-emerald-600">🥦</span> БРОкколи диета от Галлины
+            </h1>
+            {lobby && (
+              <p className="text-xs font-semibold text-gray-400">
+                Комната {lobby.code} · {lobby.settings.courseEmoji} {lobby.settings.courseName}
+              </p>
+            )}
+          </div>
+          <Button
+            onClick={handleLeave}
+            variant="outline"
+            size="sm"
+            className="h-8 shrink-0 border-rose-200 px-2.5 text-xs font-bold text-rose-500 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Выйти
+          </Button>
         </div>
         <BroccoliMatch
           client={getClient()}

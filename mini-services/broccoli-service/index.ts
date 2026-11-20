@@ -44,14 +44,14 @@ const SPEED_K = 0.22 // коэффициент разгона: рост ощущ
 // Спавн: задержка именно МЕЖДУ СЛОВАМИ (по количеству слов, не по линиям).
 // spawnInterval(w) = max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (w - 1))
 // Человек должен успеть прочитать слово и ввести перевод.
-const SPAWN_START_MS = 3_600 // волна 1: новое слово каждые 3.6с
-const SPAWN_STEP_MS = 280 // каждую волну интервал короче на 280мс
-const SPAWN_MIN_MS = 1_400 // пол плотности: слова не чаще чем раз в 1.4с
+const SPAWN_START_MS = 3_800 // волна 1: новое слово каждые 3.8с
+const SPAWN_STEP_MS = 300 // каждую волну интервал короче на 300мс
+const SPAWN_MIN_MS = 1_600 // пол плотности: слова не чаще чем раз в 1.6с
 
-// Длина слова влияет на скорость: короткие слова едут по базовой скорости волны,
-// длинные чуть медленнее (дают дописать), но не более чем в 1.3 раза.
-const WORD_LEN_BASE = 6 // «нормальная» длина слова
-const WORD_LEN_SLOW_MAX = 1.3
+// Зазор на конвеере: новое слово ставится на линию только если ближайшее слово
+// на ней уже проехало MIN_LANE_GAP арены — слова не слипаются и не идут подряд.
+const MIN_LANE_GAP = 0.45
+const LANE_RETRY_MS = 600 // если все линии заняты — повторяем через полсекунды
 
 // Rubber-banding: живая подстройка под текущую игру.
 const RUBBER_ACTIVE_LIMIT = 6 // столько булочек одновременно на арене — притормозим спавн
@@ -59,7 +59,7 @@ const RUBBER_PAUSE_MS = 1_800 // передышка при заторе, что�
 const PERFECT_WAVE_MUL = 0.93 // волна без единой потери → следующая чуть плотнее
 const STRUGGLE_WAVE_MUL = 1.12 // много съедено → волну поласковее
 const STRUGGLE_EATEN = 3 // порог «игрокам тяжело» (съеденных за волну)
-const HARD_INTERVAL_FLOOR_MS = 1_150 // абсолютный пол интервала с учётом бонусов
+const HARD_INTERVAL_FLOOR_MS = 1_300 // абсолютный пол интервала с учётом бонусов
 
 const PASTRY_EMOJI = ['🥐', '🧁', '🍩', '🍪', '🥖', '🍰', '🥨', '🎂']
 
@@ -116,7 +116,6 @@ interface Room {
   spawnedInWave: number
   nextSpawnAt: number
   intermissionUntil: number
-  lastLanes: Lane[]
   eatenInWave: number // съедено лягухой в текущей волне (rubber-band)
   perfectStreak: number // волн подряд без потерь
   intervalMul: number // множитель интервала спавна текущей волны (rubber-band)
@@ -184,10 +183,10 @@ function speedMul(wave: number): number {
   return 1 + (SPEED_MAX - 1) * (1 - Math.exp(-SPEED_K * (wave - 1)))
 }
 
-// Длинные слова едут чуть медленнее: множитель длины слова
-function travelMsFor(wave: number, term: string): number {
-  const lenMul = Math.min(WORD_LEN_SLOW_MAX, Math.max(1, term.length / WORD_LEN_BASE))
-  return Math.round((BASE_TRAVEL_MS / speedMul(wave)) * lenMul)
+// Единая скорость для всей волны: слова не догоняют друг друга и не слипаются,
+// зазор между ними равен интервалу спавна на протяжении всей поездки.
+function travelMsFor(wave: number): number {
+  return Math.round(BASE_TRAVEL_MS / speedMul(wave))
 }
 
 // Интервал между словами: линейное сжатие до пола, с rubber-band множителем
@@ -259,21 +258,31 @@ function pickWord(room: Room): GameWord {
   return room.words[room.bag.shift() ?? 0] ?? room.words[0]
 }
 
-// Полоса: не даём 3 подряд по одному конвееру
-function pickLane(room: Room): Lane {
-  const last = room.lastLanes
-  if (last.length >= 2 && last[last.length - 1] === last[last.length - 2]) {
-    const avoid = last[last.length - 1]
-    const options: Lane[] = ([0, 1, 2, 3] as Lane[]).filter((l) => l !== avoid)
-    const lane = options[Math.floor(Math.random() * options.length)]
-    return lane
+// Линия с наибольшим свободным местом у входа: новое слово ставится только на
+// ту полосу, где ближайшее слово уже проехало MIN_LANE_GAP арены.
+// Возвращаем null, если свободных линий нет — спавн откладывается.
+function pickLane(room: Room, now: number): Lane | null {
+  const empty: Lane[] = []
+  const usable: { lane: Lane; space: number }[] = []
+  for (const lane of [0, 1, 2, 3] as Lane[]) {
+    let nearest = Infinity
+    for (const p of room.pastries) {
+      if (p.lane !== lane) continue
+      const progress = Math.min(1, (now - p.spawnedAt) / p.travelMs)
+      if (progress < nearest) nearest = progress
+    }
+    if (nearest === Infinity) empty.push(lane)
+    else if (nearest >= MIN_LANE_GAP) usable.push({ lane, space: nearest })
   }
-  return Math.floor(Math.random() * 4) as Lane
+  if (empty.length > 0) return empty[Math.floor(Math.random() * empty.length)]
+  if (usable.length === 0) return null
+  const maxSpace = Math.max(...usable.map((u) => u.space))
+  const best = usable.filter((u) => u.space >= maxSpace - 0.05)
+  return best[Math.floor(Math.random() * best.length)].lane
 }
 
-function spawnPastry(room: Room, now: number): void {
+function spawnPastry(room: Room, now: number, lane: Lane): void {
   const word = pickWord(room)
-  const lane = pickLane(room)
   room.pastrySeq += 1
   const pastry: Pastry = {
     id: `p${room.pastrySeq}-${now.toString(36)}`,
@@ -282,12 +291,10 @@ function spawnPastry(room: Room, now: number): void {
     lane,
     emoji: PASTRY_EMOJI[Math.floor(Math.random() * PASTRY_EMOJI.length)],
     spawnedAt: now,
-    travelMs: travelMsFor(room.wave, word.term),
+    travelMs: travelMsFor(room.wave),
   }
   room.pastries.push(pastry)
   room.spawnedInWave += 1
-  room.lastLanes.push(lane)
-  if (room.lastLanes.length > 3) room.lastLanes.shift()
 }
 
 function playersPayload(room: Room) {
@@ -376,7 +383,7 @@ function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
 function tickRoom(room: Room, now: number): void {
   if (room.status !== 'ACTIVE') return
 
-  // Спавн волны: задержка именно между словами + анти-затор (rubber-band)
+  // Спавн волны: задержка между словами + зазор на линии + анти-затор
   if (room.waveState === 'spawning') {
     const total = waveCount(room.wave)
     if (room.spawnedInWave < total && now >= room.nextSpawnAt) {
@@ -388,9 +395,16 @@ function tickRoom(room: Room, now: number): void {
           console.log(`[broccoli] rubber-band: spawn paused code=${room.code} active=${room.pastries.length}`)
         }
       } else {
-        room.throttled = false
-        spawnPastry(room, now)
-        room.nextSpawnAt = now + spawnIntervalFor(room.wave, room.intervalMul)
+        const lane = pickLane(room, now)
+        if (lane === null) {
+          // Все линии заняты ближе MIN_LANE_GAP — ждём свободного места,
+          // чтобы слова не шли вплотную друг к другу
+          room.nextSpawnAt = now + LANE_RETRY_MS
+        } else {
+          room.throttled = false
+          spawnPastry(room, now, lane)
+          room.nextSpawnAt = now + spawnIntervalFor(room.wave, room.intervalMul)
+        }
       }
     }
     if (room.spawnedInWave >= total) room.waveState = 'clearing'
@@ -591,7 +605,6 @@ io.on('connection', (socket) => {
         spawnedInWave: 0,
         nextSpawnAt: 0,
         intermissionUntil: 0,
-        lastLanes: [],
         eatenInWave: 0,
         perfectStreak: 0,
         intervalMul: 1,
