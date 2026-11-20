@@ -7,7 +7,7 @@ import { QuestionCard } from './question-card'
 import { speak } from '@/lib/speech'
 import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { api } from '@/lib/api'
-import { applyServerStats, BUN_STREAK_AT, bunTitle, usePlayer, type BunDto } from '@/lib/player'
+import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { isTextAnswerCorrect } from '@/lib/answer-match'
 import { sfx } from '@/lib/sound'
@@ -491,11 +491,12 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
         applyServerStats(res.stats)
         const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
         if (res.bun) {
+          const awarded = bunKind(res.bun.index)
           setBunAwarded(res.bun)
-          setStudyNote(`🥐 ${bunTitle(res.bun.index)} — ваша! Стрик: ${res.streak} дней подряд`)
+          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Стрик: ${res.streak} дней подряд`)
           toast({
-            title: `🥐 ${bunTitle(res.bun.index)}!`,
-            description: '30 бипок подряд — булочка Галлины ваша. Обменяйте её на подарок в профиле!',
+            title: `${awarded.emoji} ${awarded.name} — ваша!`,
+            description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
           })
         } else if (res.countedToday) {
           setStudyNote(`⚡ Бипка за сегодня! Стрик: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
@@ -634,12 +635,15 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
           )}
           {bunAwarded && (
             <div className="mx-auto mt-4 max-w-sm rounded-3xl border-2 border-orange-300 bg-orange-50 p-4">
-              <div className="text-4xl" aria-hidden>
-                🥐
-              </div>
-              <div className="mt-1 font-black text-orange-600">{bunTitle(bunAwarded.index)} — ваша!</div>
+              <img
+                src={bunKind(bunAwarded.index).img}
+                alt={bunKind(bunAwarded.index).name}
+                className="mx-auto h-20 w-20 object-contain drop-shadow-[0_4px_10px_rgba(234,88,12,0.3)]"
+                aria-hidden
+              />
+              <div className="mt-1 font-black text-orange-600">{bunKind(bunAwarded.index).name} — ваша!</div>
               <div className="mt-1 text-xs font-semibold text-gray-500">
-                30 бипок подряд! Обменяйте булочку на подарок во вкладке «Профиль».
+                30 бипок подряд! Булочка на складе в профиле — выберите награду, которую хотите получить.
               </div>
             </div>
           )}

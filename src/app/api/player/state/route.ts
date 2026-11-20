@@ -20,6 +20,7 @@ function toDto(s: {
   studyStreak?: number
   bestStudyStreak?: number
   bips?: number
+  bunsEarned?: number
 }, promoted: boolean) {
   const dto: PlayerStatsDto & { promoted: boolean } = {
     id: s.id,
@@ -40,6 +41,7 @@ function toDto(s: {
     studyStreak: s.studyStreak ?? 0,
     bestStudyStreak: s.bestStudyStreak ?? 0,
     bips: s.bips ?? 0,
+    bunsEarned: s.bunsEarned ?? 0,
     promoted,
   }
   return dto

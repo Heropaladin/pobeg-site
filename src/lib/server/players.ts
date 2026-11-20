@@ -26,20 +26,28 @@ export interface PlayerStatsDto {
   studyStreak: number // бипки подряд (дни учёбы без пропусков)
   bestStudyStreak: number
   bips: number // всего бипок
+  bunsEarned: number // сколько булочек Галлины заработано (не сбрасывается)
   promoted?: boolean
 }
 
 // Булочка Галлины (DTO)
 export interface BunDto {
   id: string
-  index: number
+  index: number // слот склада: 1..4
   giftText: string
   giftState: 'WISH' | 'RECEIVED'
+  unlocked: boolean // получена (стрик дошёл до порога слота)
   giftUpdatedAt: string | null
   createdAt: string
 }
 
 export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
+export const BUN_SLOTS = 4 // сколько булочек на складе (Пышка-упружка, Сердечная, Плюшка, Персик)
+
+// Сколько булочек реально заработано: поле bunsEarned + legacy (стрики, набранные до введения поля)
+export function effectiveBunsEarned(p: { bunsEarned?: number | null; studyStreak?: number | null }): number {
+  return Math.max(Number(p.bunsEarned) || 0, Math.floor((Number(p.studyStreak) || 0) / BUN_STREAK_AT))
+}
 
 function weekStartOf(d = new Date()): Date {
   // Понедельник 00:00 UTC как граница недели
@@ -69,6 +77,7 @@ function toDto(p: {
   studyStreak?: number
   bestStudyStreak?: number
   bips?: number
+  bunsEarned?: number
 }): PlayerStatsDto {
   return {
     id: p.id,
@@ -89,25 +98,51 @@ function toDto(p: {
     studyStreak: p.studyStreak ?? 0,
     bestStudyStreak: p.bestStudyStreak ?? 0,
     bips: p.bips ?? 0,
+    bunsEarned: p.bunsEarned ?? 0,
   }
 }
 
-function bunToDto(b: {
-  id: string
-  index: number
-  giftText: string
-  giftState: string
-  giftUpdatedAt: Date | null
-  createdAt: Date
-}): BunDto {
+function bunToDto(
+  b: {
+    id: string
+    index: number
+    giftText: string
+    giftState: string
+    giftUpdatedAt: Date | null
+    createdAt: Date
+  },
+  bunsEarned: number,
+): BunDto {
   return {
     id: b.id,
     index: b.index,
     giftText: b.giftText,
     giftState: b.giftState === 'RECEIVED' ? 'RECEIVED' : 'WISH',
+    unlocked: b.index <= bunsEarned,
     giftUpdatedAt: b.giftUpdatedAt ? b.giftUpdatedAt.toISOString() : null,
     createdAt: b.createdAt.toISOString(),
   }
+}
+
+// Склад булочек: гарантируем наличие всех 4 слотов (желание можно выбрать сразу, до разблокировки)
+export async function ensureBuns(playerId: string) {
+  const existing = await db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
+  const have = new Set(existing.map((b) => b.index))
+  const missing = []
+  for (let i = 1; i <= BUN_SLOTS; i++) {
+    if (!have.has(i)) missing.push({ playerId, index: i })
+  }
+  if (missing.length > 0) {
+    try {
+      // skipDuplicates в SQLite не поддерживается — гонку между параллельными запросами
+      // ловим через уникальный индекс @@unique([playerId, index]) и try/catch
+      await db.galinasBun.createMany({ data: missing })
+    } catch {
+      // параллельный запрос уже создал слоты — просто перечитываем
+    }
+    return db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
+  }
+  return existing
 }
 
 // Ключ календарного дня (UTC, YYYY-MM-DD) — границы дня считаются одинаково на сервере
@@ -339,13 +374,16 @@ export async function recordStudyDay(params: {
     data: { studyStreak: streak, bestStudyStreak, bips, lastStudyDay: today, lastSeen: new Date() },
   })
 
+  // Каждые 30 бипок подряд — очередная булочка Галлины (слот склада, не сбрасывается при обрыве стрика)
   let bun: BunDto | null = null
+  const bunsEarned = Number(ensured.bunsEarned) || 0
   if (streak > 0 && streak % BUN_STREAK_AT === 0) {
-    const count = await db.galinasBun.count({ where: { playerId: ensured.id } })
-    const created = await db.galinasBun.create({
-      data: { playerId: ensured.id, index: count + 1 },
-    })
-    bun = bunToDto(created)
+    const newBunsEarned = bunsEarned + 1
+    await db.playerStats.update({ where: { id: ensured.id }, data: { bunsEarned: newBunsEarned } })
+    updated.bunsEarned = newBunsEarned // отражаем начисление в ответе клиенту
+    const rows = await ensureBuns(ensured.id)
+    const row = rows.find((r) => r.index === newBunsEarned)
+    if (row) bun = bunToDto(row, newBunsEarned)
   }
   void promoted
   return { stats: toDto(updated), countedToday: true, streak, bun }
@@ -372,17 +410,17 @@ export interface PublicProfile {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  bunsEarned: number
   bunsCount: number
   lastSeen: string
   createdAt: string
 }
 
 export async function getPublicProfile(playerId: string): Promise<{ profile: PublicProfile; buns: BunDto[] } | null> {
-  const p = await db.playerStats.findUnique({
-    where: { id: playerId },
-    include: { buns: { orderBy: { index: 'asc' } } },
-  })
+  const p = await db.playerStats.findUnique({ where: { id: playerId } })
   if (!p) return null
+  const buns = await ensureBuns(playerId)
+  const bunsEarned = effectiveBunsEarned(p)
   return {
     profile: {
       id: p.id,
@@ -403,31 +441,37 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       studyStreak: p.studyStreak,
       bestStudyStreak: p.bestStudyStreak,
       bips: p.bips,
-      bunsCount: p.buns.length,
+      bunsEarned,
+      bunsCount: bunsEarned,
       lastSeen: p.lastSeen.toISOString(),
       createdAt: p.createdAt.toISOString(),
     },
-    buns: p.buns.map(bunToDto),
+    buns: buns.map((b) => bunToDto(b, bunsEarned)),
   }
 }
 
 export async function listBuns(playerId: string): Promise<BunDto[]> {
-  const buns = await db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
-  return buns.map(bunToDto)
+  // Все 4 слота склада: разблокированные и ещё серые (желание выбирается сразу)
+  const player = await db.playerStats.findUnique({ where: { id: playerId } })
+  const bunsEarned = player ? effectiveBunsEarned(player) : 0
+  const rows = await ensureBuns(playerId)
+  return rows.map((b) => bunToDto(b, bunsEarned))
 }
 
-// Обмен булочки на подарок: вписать/изменить желание или отметить «уже получил»
+// Обмен булочки на подарок: вписать/изменить желание или отметить «уже получил».
+// Работает и для ещё серых (не разблокированных) булочек — награду можно выбрать сразу.
 export async function updateBunGift(params: {
   playerId: string
   bunId: string
   giftText?: string
   giftState?: 'WISH' | 'RECEIVED'
 }): Promise<BunDto> {
+  const player = await db.playerStats.findUnique({ where: { id: params.playerId } })
   const bun = await db.galinasBun.findUnique({ where: { id: params.bunId } })
   if (!bun || bun.playerId !== params.playerId) throw new Error('Булочка не найдена')
   const patch: Record<string, unknown> = { giftUpdatedAt: new Date() }
   if (params.giftText !== undefined) patch.giftText = params.giftText.slice(0, 300)
   if (params.giftState) patch.giftState = params.giftState === 'RECEIVED' ? 'RECEIVED' : 'WISH'
   const updated = await db.galinasBun.update({ where: { id: params.bunId }, data: patch })
-  return bunToDto(updated)
+  return bunToDto(updated, player ? effectiveBunsEarned(player) : 0)
 }

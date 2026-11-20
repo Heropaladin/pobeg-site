@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { effectiveBunsEarned } from '@/lib/server/players'
 
 // GET /api/leaderboard?mode=rating|weekly|xp — таблица лидеров
 const MODES = ['rating', 'weekly', 'xp'] as const
@@ -19,10 +20,8 @@ export async function GET(req: NextRequest) {
     take: 50,
   })
 
-  // Булочки Галлины у лидеров (для бейджа 🥐)
-  const ids = players.map((p) => p.id)
-  const bunCounts = ids.length ? await db.galinasBun.groupBy({ by: ['playerId'], where: { playerId: { in: ids } }, _count: { _all: true } }) : []
-  const bunsById = new Map(bunCounts.map((b) => [b.playerId, b._count._all]))
+  // Булочки Галлины у лидеров: заработанные булочки (не сбрасываются при обрыве стрика)
+  const bunsById = new Map(players.map((p) => [p.id, effectiveBunsEarned(p)]))
 
   return NextResponse.json({
     mode,

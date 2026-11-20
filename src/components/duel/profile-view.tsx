@@ -17,7 +17,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
-import { AVATARS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
+import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, leagueInfo, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
@@ -174,22 +174,24 @@ export function ProfileView() {
         <StatCard label="Стрик учёбы" value={profile.studyStreak} emoji="📅" />
       </div>
 
-      {/* Булочки Галлины: награда за 30 бипок подряд + обмен на подарок */}
-      <section className="mt-5" aria-label="Булочки Галлины">
+      {/* Склад булочек Галлины: 4 именные булочки, заполняются цветом от стрика бипок */}
+      <section className="mt-5" aria-label="Склад булочек Галлины">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
-            <span aria-hidden>🥐</span> Булочки Галлины <span className="text-sm font-bold text-gray-400">({buns?.length ?? 0})</span>
+            <span aria-hidden>🥐</span> Склад булочек Галлины{' '}
+            <span className="text-sm font-bold text-gray-400">({buns?.filter((b) => b.unlocked).length ?? 0}/{BUN_SLOTS})</span>
           </h2>
           {profile.studyStreak > 0 && (
             <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
-              ⚡ {profile.studyStreak}/{BUN_STREAK_AT} до булочки
+              ⚡ стрик: {profile.studyStreak} · до булочки: {BUN_STREAK_AT - (profile.studyStreak % BUN_STREAK_AT)}
             </span>
           )}
         </div>
         <p className="mb-2 text-xs font-semibold text-gray-500">
-          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡. Каждые {BUN_STREAK_AT} бипок подряд — булочка
-          Галлины. Каждую булочку можно обменять на подарок: впишите, чего хотите, или отметьте, что уже получили (выбор можно
-          менять).
+          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡. Каждые {BUN_STREAK_AT} бипок подряд на склад
+          попадает новая булочка: Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури. Пока булочка серая — она ещё не
+          открыта, а по мере стрика картинка заполняется цветом. Награду (подарок) можно выбрать сразу для любой булочки — и
+          менять выбор, когда захотите.
         </p>
         {buns === null ? (
           <div className="rounded-2xl border border-orange-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
@@ -197,6 +199,7 @@ export function ProfileView() {
           <BunsSection
             buns={buns}
             editable
+            studyStreak={profile.studyStreak}
             onChanged={(bun) => setBuns((prev) => (prev ?? []).map((b) => (b.id === bun.id ? bun : b)))}
           />
         )}

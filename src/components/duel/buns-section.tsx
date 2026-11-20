@@ -8,31 +8,67 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 import { Progress } from '@/components/ui/progress'
 import { api } from '@/lib/api'
-import { BUN_STREAK_AT, bunTitle, levelFromXp, usePlayer, type BunDto, type PublicProfile } from '@/lib/player'
+import {
+  BUN_SLOTS,
+  BUN_STREAK_AT,
+  bunKind,
+  levelFromXp,
+  usePlayer,
+  type BunDto,
+  type PublicProfile,
+} from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
 import { leagueInfo } from '@/lib/types'
 import { AvatarView } from './player-avatar'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
-import { Crown, Flame, Gift, Loader2, Pencil, Zap } from 'lucide-react'
+import { Check, Crown, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
 
-// ─── Карточка одной булочки ───────────────────────────────────────────────────
+// ─── Склад булочек Галлины ─────────────────────────────────────────────────────
+// 4 именные булочки (Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури).
+// Пока стрик не дошёл до порога слота — булочка серая. По мере роста стрика картинка
+// текущей булочки заполняется цветом слева направо, как шкала прогресса.
+// Награду (подарок) можно выбрать сразу — даже для ещё серой булочки.
 
-function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean; onChanged?: (bun: BunDto) => void }) {
-  const received = bun.giftState === 'RECEIVED'
+function fillPercent(bun: BunDto, studyStreak: number, currentIdx: number | null): number {
+  if (bun.unlocked) return 100
+  if (bun.index !== currentIdx) return 0
+  // Прогресс текущей булочки: бипки внутри цикла из 30 дней
+  return Math.min(100, ((studyStreak % BUN_STREAK_AT) / BUN_STREAK_AT) * 100)
+}
+
+function BunSlotCard({
+  slot,
+  bun,
+  fill,
+  isCurrent,
+  editable,
+  onChanged,
+}: {
+  slot: number
+  bun: BunDto | undefined
+  fill: number
+  isCurrent: boolean
+  editable: boolean
+  onChanged?: (bun: BunDto) => void
+}) {
+  const kind = bunKind(slot)
+  const unlocked = bun?.unlocked ?? false
+  const received = bun?.giftState === 'RECEIVED'
   const [open, setOpen] = useState(false)
-  const [text, setText] = useState(bun.giftText)
-  const [state, setState] = useState<'WISH' | 'RECEIVED'>(bun.giftState)
+  const [text, setText] = useState(bun?.giftText ?? '')
+  const [state, setState] = useState<'WISH' | 'RECEIVED'>(bun?.giftState ?? 'WISH')
   const [saving, setSaving] = useState(false)
   const { toast } = useToast()
 
   const openDialog = () => {
-    setText(bun.giftText)
-    setState(bun.giftState)
+    setText(bun?.giftText ?? '')
+    setState(bun?.giftState ?? 'WISH')
     setOpen(true)
   }
 
   const save = async () => {
+    if (!bun) return
     setSaving(true)
     try {
       const res = await api.updateBun({
@@ -43,7 +79,10 @@ function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean;
       })
       onChanged?.(res.bun)
       setOpen(false)
-      toast({ title: res.bun.giftText ? 'Подарок сохранён' : 'Подарок очищен', description: bunTitle(res.bun.index) })
+      toast({
+        title: res.bun.giftText ? 'Награда сохранена' : 'Награда очищена',
+        description: `${kind.emoji} ${kind.name}`,
+      })
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить', variant: 'destructive' })
     } finally {
@@ -51,46 +90,114 @@ function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean;
     }
   }
 
+  const status = unlocked ? (
+    <span className="inline-flex items-center gap-1 font-black text-teal-600">
+      <Check className="h-3.5 w-3.5" /> получена
+    </span>
+  ) : isCurrent ? (
+    <span className="inline-flex items-center gap-1 font-black text-orange-500">
+      <Flame className="h-3.5 w-3.5" /> {Math.round((fill / 100) * BUN_STREAK_AT)}/{BUN_STREAK_AT} бипок
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1 font-bold text-gray-400">
+      <Lock className="h-3.5 w-3.5" /> с {slot * BUN_STREAK_AT} бипок
+    </span>
+  )
+
   return (
-    <div className={`flex items-center gap-3 rounded-2xl border-2 p-3 ${received ? 'border-teal-200 bg-teal-50/50' : 'border-orange-100 bg-white'}`}>
-      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-orange-50 text-3xl" aria-hidden>
-        🥐
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-black text-gray-900">{bunTitle(bun.index)}</span>
+    <div
+      className={`rounded-3xl border-2 p-3 text-center transition ${
+        unlocked
+          ? 'border-orange-300 bg-gradient-to-b from-orange-50 to-white shadow-[0_6px_20px_-8px_rgba(234,88,12,0.35)]'
+          : isCurrent
+            ? 'border-orange-200 bg-white'
+            : 'border-gray-200 bg-gray-50/70'
+      }`}
+    >
+      {/* Картинка булочки: серая заготовка + цветной слой, заполняющийся как шкала прогресса */}
+      <div className="relative mx-auto h-24 w-24 select-none sm:h-28 sm:w-28" aria-hidden>
+        <img
+          src={kind.img}
+          alt=""
+          draggable={false}
+          className={`absolute inset-0 h-full w-full object-contain ${
+            unlocked ? 'opacity-0' : isCurrent ? 'opacity-70 grayscale' : 'opacity-30 grayscale'
+          }`}
+        />
+        <img
+          src={kind.img}
+          alt=""
+          draggable={false}
+          className={`absolute inset-0 h-full w-full object-contain ${unlocked ? 'drop-shadow-[0_4px_10px_rgba(234,88,12,0.25)]' : ''}`}
+          style={{ clipPath: `inset(0 ${100 - fill}% 0 0)` }}
+        />
+        {unlocked && (
+          <span className="absolute -right-1 -top-1 grid h-6 w-6 place-items-center rounded-full bg-teal-500 text-white shadow">
+            <Check className="h-4 w-4" />
+          </span>
+        )}
+        {!unlocked && fill === 0 && (
+          <span className="absolute -right-1 -top-1 grid h-6 w-6 place-items-center rounded-full bg-gray-300 text-white shadow">
+            <Lock className="h-3.5 w-3.5" />
+          </span>
+        )}
+        <span className="absolute -left-1 -top-1 rounded-full bg-white px-1.5 py-0.5 text-[10px] font-black text-gray-400 shadow-sm ring-1 ring-gray-200">
+          {slot}
+        </span>
+      </div>
+
+      <div className="mt-1.5 text-sm font-black leading-tight text-gray-900">
+        {kind.emoji} {kind.name}
+      </div>
+      <div className="mt-0.5 text-[11px]">{status}</div>
+
+      {/* Награда: выбирается сразу, даже пока булочка ещё серая */}
+      {editable && bun ? (
+        <div className="mt-2">
           {bun.giftText ? (
-            <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${received ? 'bg-teal-100 text-teal-700' : 'bg-orange-100 text-orange-600'}`}>
-              {received ? '✓ подарок получен' : '🎁 подарок выбран'}
-            </span>
+            <button
+              type="button"
+              onClick={openDialog}
+              className="w-full rounded-2xl border border-orange-100 bg-orange-50/60 px-2 py-1.5 text-left transition hover:bg-orange-100/70"
+              aria-label={`Изменить награду за ${kind.name}`}
+            >
+              <span className="block truncate text-[11px] font-bold text-gray-700">
+                <span className={received ? 'text-teal-600' : 'text-orange-500'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+                {bun.giftText}
+              </span>
+              <span className="mt-0.5 flex items-center gap-1 text-[10px] font-black text-teal-600">
+                <Pencil className="h-3 w-3" /> изменить награду
+              </span>
+            </button>
           ) : (
-            <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-400">ждёт обмена</span>
+            <Button
+              onClick={openDialog}
+              size="sm"
+              className="h-8 w-full rounded-full bg-teal-500 text-xs font-black hover:bg-teal-600"
+              aria-label={`Выбрать награду за ${kind.name}`}
+            >
+              <Gift className="mr-1 h-3.5 w-3.5" /> Выбрать награду
+            </Button>
           )}
         </div>
-        {bun.giftText ? (
-          <div className="mt-0.5 truncate text-xs font-semibold text-gray-600" title={bun.giftText}>
-            {received ? 'Получил: ' : 'Хочу: '}
-            {bun.giftText}
-          </div>
-        ) : (
-          <div className="mt-0.5 text-xs text-gray-400">Обменяйте на подарок — впишите, чего хотите</div>
-        )}
-      </div>
-      {editable && (
-        <Button onClick={openDialog} variant={bun.giftText ? 'outline' : 'default'} className="shrink-0 rounded-full font-black">
-          {bun.giftText ? <Pencil className="mr-1 h-4 w-4" /> : <Gift className="mr-1 h-4 w-4" />}
-          {bun.giftText ? 'Изменить' : 'Обменять'}
-        </Button>
-      )}
+      ) : bun?.giftText ? (
+        <div className="mt-2 truncate text-[11px] font-bold text-gray-500" title={bun.giftText}>
+          <span className={received ? 'text-teal-600' : 'text-orange-500'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+          {bun.giftText}
+        </div>
+      ) : null}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-md rounded-3xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <span className="text-2xl" aria-hidden>🥐</span>
-              {bunTitle(bun.index)} · обмен на подарок
+              <img src={kind.img} alt="" className="h-8 w-8 object-contain" aria-hidden />
+              {kind.name} · награда
             </DialogTitle>
-            <DialogDescription>Впишите, какой подарок вы хотите получить за эту булочку — или что уже получили.</DialogDescription>
+            <DialogDescription>
+              Впишите, какой подарок вы хотите получить за эту булочку, или что уже получили. Выбор можно изменить в любой
+              момент — даже пока булочка ещё серая.
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <Textarea
@@ -104,14 +211,14 @@ function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean;
             />
             <RadioGroup value={state} onValueChange={(v) => setState(v as 'WISH' | 'RECEIVED')} className="flex gap-4">
               <div className="flex flex-1 items-center gap-2 rounded-2xl border-2 border-orange-100 p-3">
-                <RadioGroupItem value="WISH" id={`wish-${bun.id}`} />
-                <Label htmlFor={`wish-${bun.id}`} className="cursor-pointer text-sm font-bold">
+                <RadioGroupItem value="WISH" id={`wish-${bun?.id ?? slot}`} />
+                <Label htmlFor={`wish-${bun?.id ?? slot}`} className="cursor-pointer text-sm font-bold">
                   Хочу получить
                 </Label>
               </div>
               <div className="flex flex-1 items-center gap-2 rounded-2xl border-2 border-orange-100 p-3">
-                <RadioGroupItem value="RECEIVED" id={`got-${bun.id}`} />
-                <Label htmlFor={`got-${bun.id}`} className="cursor-pointer text-sm font-bold">
+                <RadioGroupItem value="RECEIVED" id={`got-${bun?.id ?? slot}`} />
+                <Label htmlFor={`got-${bun?.id ?? slot}`} className="cursor-pointer text-sm font-bold">
                   Уже получил
                 </Label>
               </div>
@@ -121,7 +228,7 @@ function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean;
             <Button variant="outline" onClick={() => setOpen(false)} className="rounded-full">
               Отмена
             </Button>
-            <Button onClick={() => void save()} disabled={saving} className="rounded-full bg-teal-500 font-black hover:bg-teal-600">
+            <Button onClick={() => void save()} disabled={saving || !bun} className="rounded-full bg-teal-500 font-black hover:bg-teal-600">
               {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Gift className="mr-1 h-4 w-4" />} Сохранить
             </Button>
           </DialogFooter>
@@ -131,21 +238,40 @@ function BunCard({ bun, editable, onChanged }: { bun: BunDto; editable: boolean;
   )
 }
 
-// ─── Секция булочек (в своём профиле и в чужом) ───────────────────────────────
+// ─── Секция склада (в своём профиле и в чужом) ────────────────────────────────
 
-export function BunsSection({ buns, editable = false, onChanged }: { buns: BunDto[]; editable?: boolean; onChanged?: (bun: BunDto) => void }) {
-  if (buns.length === 0) {
-    return (
-      <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm font-semibold text-gray-500">
-        Булочек пока нет. Учите юнит каждый день: 30 бипок подряд — и Галлина подарит булочку 🥐
-      </div>
-    )
-  }
+export function BunsSection({
+  buns,
+  editable = false,
+  onChanged,
+  studyStreak = 0,
+}: {
+  buns: BunDto[]
+  editable?: boolean
+  onChanged?: (bun: BunDto) => void
+  studyStreak?: number
+}) {
+  const byIndex = new Map(buns.map((b) => [b.index, b]))
+  // Текущая булочка — первая не разблокированная: именно она заполняется цветом
+  const currentIdx = buns.find((b) => !b.unlocked)?.index ?? null
+  const slots = Array.from({ length: BUN_SLOTS }, (_, i) => i + 1)
+
   return (
-    <div className="grid gap-2 sm:grid-cols-2">
-      {buns.map((b) => (
-        <BunCard key={b.id} bun={b} editable={editable} onChanged={onChanged} />
-      ))}
+    <div className="grid grid-cols-2 gap-3">
+      {slots.map((slot) => {
+        const bun = byIndex.get(slot)
+        return (
+          <BunSlotCard
+            key={slot}
+            slot={slot}
+            bun={bun}
+            fill={bun ? fillPercent(bun, studyStreak, currentIdx) : 0}
+            isCurrent={bun !== undefined && !bun.unlocked && bun.index === currentIdx}
+            editable={editable}
+            onChanged={onChanged}
+          />
+        )
+      })}
     </div>
   )
 }
@@ -197,6 +323,9 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto rounded-3xl">
+        {/* Доступность: сам диалог показывает имя внутри контента — даём скрытый заголовок для скринридеров */}
+        <DialogTitle className="sr-only">Профиль игрока</DialogTitle>
+        <DialogDescription className="sr-only">Статистика игрока и склад булочек Галлины</DialogDescription>
         {!fresh && !error && (
           <div className="grid place-items-center py-10 text-teal-500">
             <Loader2 className="h-6 w-6 animate-spin" />
@@ -243,8 +372,8 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <div className="rounded-2xl bg-orange-50/70 p-3">
                 <div className="flex items-center justify-between text-xs font-black text-orange-600">
                   <span className="inline-flex items-center gap-1">
-                    <Flame className="h-3.5 w-3.5" /> До булочки Галлины: {BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT)}{' '}
-                    {pluralDays(BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT))}
+                    <Flame className="h-3.5 w-3.5" /> До следующей булочки:{' '}
+                    {BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT)} {pluralDays(BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT))}
                   </span>
                   <span>
                     {p.studyStreak}/{BUN_STREAK_AT}
@@ -256,9 +385,9 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
 
             <div>
               <h3 className="mb-2 flex items-center gap-1.5 text-sm font-black text-gray-900">
-                <span aria-hidden>🥐</span> Булочки Галлины ({fresh?.data?.buns.length ?? 0})
+                <span aria-hidden>🥐</span> Склад булочек Галлины ({p.bunsCount})
               </h3>
-              <BunsSection buns={fresh?.data?.buns ?? []} />
+              <BunsSection buns={fresh?.data?.buns ?? []} studyStreak={p.studyStreak} />
             </div>
 
             <p className="text-center text-[11px] font-semibold text-gray-400">

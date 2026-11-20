@@ -120,6 +120,7 @@ model PlayerStats {
   studyStreak     Int      @default(0) // сколько дней подряд (бипок подряд)
   bestStudyStreak Int      @default(0) // рекорд учебного стрика
   bips            Int      @default(0) // всего заработано бипок
+  bunsEarned      Int      @default(0) // сколько булочек Галлины заработано (растёт каждые 30 бипок, не сбрасывается)
   lastStudyDay    String   @default("") // последний учебный день (UTC, YYYY-MM-DD)
   weekStart       DateTime @default(now())
   lastSeen        DateTime @default(now())
@@ -143,5 +144,6 @@ model GalinasBun {
   giftUpdatedAt DateTime?
   createdAt     DateTime    @default(now())
 
+  @@unique([playerId, index])
   @@index([playerId])
 }

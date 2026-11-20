@@ -26,6 +26,7 @@ export interface Profile {
   studyStreak: number // бипки подряд (дни учёбы без пропусков) — с сервера
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
+  bunsEarned: number // сколько булочек Галлины заработано — с сервера
 }
 
 export interface Settings {
@@ -187,6 +188,7 @@ const DEFAULT_PROFILE: Profile = {
   studyStreak: 0,
   bestStudyStreak: 0,
   bips: 0,
+  bunsEarned: 0,
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -292,15 +294,17 @@ export interface ServerStats {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  bunsEarned: number
   promoted?: boolean
 }
 
 // Булочка Галлины (DTO с сервера)
 export interface BunDto {
   id: string
-  index: number
+  index: number // слот склада: 1..4
   giftText: string
   giftState: 'WISH' | 'RECEIVED'
+  unlocked: boolean // получена (стрик дошёл до порога слота)
   giftUpdatedAt: string | null
   createdAt: string
 }
@@ -325,18 +329,30 @@ export interface PublicProfile {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  bunsEarned: number
   bunsCount: number
   lastSeen: string
   createdAt: string
 }
 
 export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
+export const BUN_SLOTS = 4 // сколько булочек на складе
 
-const BUN_ORDINALS = ['Первая', 'Вторая', 'Третья', 'Четвёртая', 'Пятая', 'Шестая', 'Седьмая', 'Восьмая', 'Девятая', 'Десятая']
+// Склад булочек Галлины: 4 именные булочки, значки в public/buns/
+export interface BunKind {
+  name: string
+  emoji: string
+  img: string
+}
+export const BUN_CATALOG: BunKind[] = [
+  { name: 'Пышка-упружка', emoji: '🥯', img: '/buns/bun-1.png' }, // верхняя левая
+  { name: 'Сердечная булочка', emoji: '💛', img: '/buns/bun-2.png' }, // верхняя правая
+  { name: 'Подтянутая плюшка', emoji: '🎀', img: '/buns/bun-3.png' }, // нижняя левая
+  { name: 'Персик в глазури', emoji: '🍑', img: '/buns/bun-4.png' }, // нижняя правая
+]
 
-// «Первая булочка», «Вторая булочка»… дальше «11-я булочка»
-export function bunTitle(index: number): string {
-  return index >= 1 && index <= BUN_ORDINALS.length ? `${BUN_ORDINALS[index - 1]} булочка` : `${index}-я булочка`
+export function bunKind(index: number): BunKind {
+  return BUN_CATALOG[index - 1] ?? BUN_CATALOG[BUN_CATALOG.length - 1]
 }
 
 export function applyServerStats(stats: ServerStats) {
@@ -354,6 +370,7 @@ export function applyServerStats(stats: ServerStats) {
     studyStreak: stats.studyStreak ?? 0,
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
+    bunsEarned: stats.bunsEarned ?? 0,
   })
   if (stats.promoted) {
     s.updateProfile({ league: stats.league })
