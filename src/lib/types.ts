@@ -180,3 +180,18 @@ export interface QuizConfig {
   timePerQuestion: number // 0 — без таймера
   distribution: Partial<Record<QuestionTopic, number>>
 }
+
+// ─── Пользовательские списки слов для «БРОкколи диеты» ─────────────────────
+
+export interface BroccoliListSummary {
+  id: string
+  name: string
+  emoji: string
+  wordsCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface BroccoliListDetail extends BroccoliListSummary {
+  words: { id: string; term: string; translation: string }[]
+}

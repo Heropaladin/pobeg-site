@@ -242,6 +242,42 @@ async function fetchWordsForUnits(unitIds: string[]): Promise<{
   return { words, unitTitles, courseName, courseEmoji }
 }
 
+// Слова из пользовательского списка «БРОкколи»: server-to-server запрос
+async function fetchWordsForList(listId: string): Promise<{
+  words: GameWord[]
+  listName: string
+  listEmoji: string
+} | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+  try {
+    const res = await fetch(`${UNITS_API_BASE}/broccoli-lists/${encodeURIComponent(listId)}`, {
+      signal: controller.signal,
+    })
+    if (!res.ok) throw new Error(`broccoli-lists API HTTP ${res.status}`)
+    const data = await res.json()
+    const list = data?.list
+    if (!list) throw new Error('broccoli-lists API: пустой ответ')
+    const words: GameWord[] = []
+    const rows = Array.isArray(list.words) ? list.words : []
+    for (const w of rows) {
+      const term = String(w?.term ?? '').trim()
+      const translation = String(w?.translation ?? '').trim()
+      if (term && translation) words.push({ term, translation })
+    }
+    return {
+      words,
+      listName: String(list.name ?? 'Мой список').trim() || 'Мой список',
+      listEmoji: String(list.emoji ?? '🥦').trim() || '🥦',
+    }
+  } catch (err) {
+    console.error(`[broccoli] failed to fetch broccoli list ${listId}:`, err)
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // Следующее слово: перемешанный «мешок» без повторов; стараемся не дублировать
 // слово, которое уже едет по конвееру (если слов хватает)
 function pickWord(room: Room): GameWord {
@@ -563,33 +599,57 @@ io.on('connection', (socket) => {
   // --- broccoli:create -----------------------------------------------------
   socket.on('broccoli:create', async (payload: any, ack: Ack) => {
     try {
-      const unitIds: string[] = Array.isArray(payload?.unitIds)
-        ? payload.unitIds.map((u: any) => String(u)).filter(Boolean)
-        : []
-      if (unitIds.length === 0) return safeAck(ack, false, 'Выберите хотя бы один юнит')
       const playerError = validatePlayer(payload?.player)
       if (playerError) return safeAck(ack, false, playerError)
       const player = payload.player
 
-      const fetched = await fetchWordsForUnits(unitIds)
-      if (!fetched) {
-        return safeAck(ack, false, 'Не удалось загрузить слова. Проверьте, что основное приложение запущено.')
+      // Источник слов: пользовательский список (listId) или юниты курса (unitIds)
+      const listId = typeof payload?.listId === 'string' ? payload.listId.trim() : ''
+      const unitIds: string[] = Array.isArray(payload?.unitIds)
+        ? payload.unitIds.map((u: any) => String(u)).filter(Boolean)
+        : []
+
+      let words: GameWord[] = []
+      const settings: RoomSettings = {
+        courseName: '',
+        courseEmoji: '',
+        unitTitles: [],
+        totalWaves: TOTAL_WAVES,
       }
-      if (fetched.words.length < 5) {
-        return safeAck(ack, false, 'В выбранных юнитах слишком мало слов (нужно минимум 5)')
+
+      if (listId !== '') {
+        const fetched = await fetchWordsForList(listId)
+        if (!fetched) {
+          return safeAck(ack, false, 'Не удалось загрузить список слов. Проверьте, что основное приложение запущено.')
+        }
+        if (fetched.words.length < 5) {
+          return safeAck(ack, false, 'В списке слишком мало слов (нужно минимум 5)')
+        }
+        words = fetched.words
+        settings.courseName = fetched.listName
+        settings.courseEmoji = fetched.listEmoji
+        settings.unitTitles = ['Свой список слов']
+      } else {
+        if (unitIds.length === 0) return safeAck(ack, false, 'Выберите хотя бы один юнит или список слов')
+        const fetched = await fetchWordsForUnits(unitIds)
+        if (!fetched) {
+          return safeAck(ack, false, 'Не удалось загрузить слова. Проверьте, что основное приложение запущено.')
+        }
+        if (fetched.words.length < 5) {
+          return safeAck(ack, false, 'В выбранных юнитах слишком мало слов (нужно минимум 5)')
+        }
+        words = fetched.words
+        settings.courseName = fetched.courseName
+        settings.courseEmoji = fetched.courseEmoji
+        settings.unitTitles = fetched.unitTitles
       }
 
       const code = generateRoomCode()
       const room: Room = {
         code,
         status: 'WAITING',
-        settings: {
-          courseName: fetched.courseName,
-          courseEmoji: fetched.courseEmoji,
-          unitTitles: fetched.unitTitles,
-          totalWaves: TOTAL_WAVES,
-        },
-        words: fetched.words,
+        settings,
+        words,
         bag: [],
         players: [
           {
@@ -625,7 +685,7 @@ io.on('connection', (socket) => {
       socket.join(code)
       emitLobby(room)
       console.log(
-        `[broccoli] room created code=${code} units=${unitIds.length} words=${room.words.length}`,
+        `[broccoli] room created code=${code} source=${listId !== '' ? `list=${listId}` : `units=${unitIds.length}`} words=${room.words.length}`,
       )
       safeAck(ack, true, undefined, { code })
     } catch (err) {

@@ -1,0 +1,884 @@
+     1→// БРОкколи диета от Галлины — кооперативная мини-игра на 2 игроков (tower defense).
+     2→// Два игрока останавливают выпечку на конвеерах, вводя перевод слова.
+     3→// Каждая булочка, доехавшая до лягушки: +1000 ккал. 30 000 ккал — ожирение и проигрыш.
+     4→// Пережить все волны — победа.
+     5→//
+     6→// Подключение: io('/?XTransformPort=3004') через шлюз, path '/' — НЕ менять.
+     7→
+     8→import { createServer } from 'http'
+     9→import { Server } from 'socket.io'
+    10→import { isTextAnswerCorrect } from './answer-match'
+    11→
+    12→const PORT = 3004
+    13→
+    14→// ---------------------------------------------------------------------------
+    15→// Константы баланса (можно переопределить env для быстрых тестов)
+    16→// ---------------------------------------------------------------------------
+    17→
+    18→const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    19→const UNITS_API_BASE = 'http://localhost:3000/api'
+    20→const FETCH_TIMEOUT_MS = 15_000
+    21→const TICK_MS = 150
+    22→const COUNTDOWN_MS = 3_000
+    23→const CLEANUP_INTERVAL_MS = 10 * 60 * 1000
+    24→const ROOM_MAX_AGE_MS = 3 * 60 * 60 * 1000
+    25→const FINISHED_TTL_MS = 30 * 60 * 1000
+    26→const DISCONNECT_GRACE_MS = 15_000
+    27→const WRONG_COOLDOWN_MS = 400
+    28→
+    29→const MAX_CALORIES = Number(process.env.BROCCOLI_MAX_CAL ?? 30_000)
+    30→const CAL_PER_PASTRY = 1000
+    31→const TOTAL_WAVES = Math.max(1, Math.min(30, Number(process.env.BROCCOLI_WAVES ?? 10)))
+    32→
+    33→// Выпечки в волне: волна 1 → 4, волна 10 → 12
+    34→const WAVE_COUNTS = [4, 5, 6, 6, 7, 8, 9, 10, 11, 12]
+    35→const BASE_TRAVEL_MS = 15_000 // волна 1: булочка едет до лягушки 15 секунд
+    36→const INTERMISSION_MS = 3_500
+    37→
+    38→// Скорость волн: экспоненциальный разгон (ease-in/гиперболическая кривая).
+    39→// speed(w) = 1 + (SPEED_MAX - 1) * (1 - e^(-k*(w-1)))
+    40→// Первые 2-3 волны почти на минималке, к 10-й — рабочий максимум, дальше потолок.
+    41→const SPEED_MAX = 2.1 // потолок скорости (×), чтобы темп не улетал в бесконечность
+    42→const SPEED_K = 0.22 // коэффициент разгона: рост ощущается с 4-5 волны
+    43→
+    44→// Спавн: задержка именно МЕЖДУ СЛОВАМИ (по количеству слов, не по линиям).
+    45→// spawnInterval(w) = max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (w - 1))
+    46→// Человек должен успеть прочитать слово и ввести перевод.
+    47→const SPAWN_START_MS = 3_800 // волна 1: новое слово каждые 3.8с
+    48→const SPAWN_STEP_MS = 300 // каждую волну интервал короче на 300мс
+    49→const SPAWN_MIN_MS = 1_800 // пол плотности: слова не чаще чем раз в 1.8с
+    50→
+    51→// Зазор на конвеере: новое слово ставится на линию только если ближайшее слово
+    52→// на ней уже проехало MIN_LANE_GAP арены — слова не слипаются и не идут подряд.
+    53→// 0.75 покрывает чип до 30cqw на горизонтальном конвеере (центры дальше
+    54→// полширины двух чипов: 0.30/0.47 = 0.64 + запас) и высоту wrapper'а
+    55→// с эмодзи и 3-строчным чипом (~81px) на вертикали десктопа 4:3:
+    56→// 0.75 × 0.47 × 0.75 = 92px арены — эмодзи и текст не перекрываются.
+    57→const MIN_LANE_GAP = 0.75
+    58→const LANE_RETRY_MS = 600 // если все линии заняты — повторяем через полсекунды
+    59→
+    60→// Rubber-banding: живая подстройка под текущую игру.
+    61→const RUBBER_ACTIVE_LIMIT = 6 // столько булочек одновременно на арене — притормозим спавн
+    62→const RUBBER_PAUSE_MS = 1_800 // передышка при заторе, чтобы разгрести лавину
+    63→const PERFECT_WAVE_MUL = 0.93 // волна без единой потери → следующая чуть плотнее
+    64→const STRUGGLE_WAVE_MUL = 1.12 // много съедено → волну поласковее
+    65→const STRUGGLE_EATEN = 3 // порог «игрокам тяжело» (съеденных за волну)
+    66→const HARD_INTERVAL_FLOOR_MS = 1_500 // абсолютный пол интервала с учётом бонусов
+    67→
+    68→const PASTRY_EMOJI = ['🥐', '🧁', '🍩', '🍪', '🥖', '🍰', '🥨', '🎂']
+    69→
+    70→// ---------------------------------------------------------------------------
+    71→// Типы
+    72→// ---------------------------------------------------------------------------
+    73→
+    74→type Lane = 0 | 1 | 2 | 3 // 0=сверху, 1=справа, 2=снизу, 3=слева
+    75→type Ack = (response: Record<string, unknown>) => void
+    76→
+    77→interface GameWord {
+    78→  term: string
+    79→  translation: string
+    80→}
+    81→
+    82→interface BroccoliPlayer {
+    83→  playerId: string
+    84→  name: string
+    85→  avatar: string
+    86→  slot: 1 | 2
+    87→  socketId: string
+    88→  destroyed: number
+    89→  wrongAt: number // последний неверный ответ (антиспам)
+    90→}
+    91→
+    92→interface Pastry {
+    93→  id: string
+    94→  term: string
+    95→  translation: string
+    96→  lane: Lane
+    97→  emoji: string
+    98→  spawnedAt: number
+    99→  travelMs: number
+   100→}
+   101→
+   102→interface RoomSettings {
+   103→  courseName: string
+   104→  courseEmoji: string
+   105→  unitTitles: string[]
+   106→  totalWaves: number
+   107→}
+   108→
+   109→interface Room {
+   110→  code: string
+   111→  status: 'WAITING' | 'ACTIVE' | 'FINISHED'
+   112→  settings: RoomSettings
+   113→  words: GameWord[]
+   114→  bag: number[] // перемешанные индексы слов — без повторов, пока не кончатся
+   115→  players: BroccoliPlayer[]
+   116→  pastries: Pastry[]
+   117→  calories: number
+   118→  wave: number // 0 — до старта, 1..N — во время игры
+   119→  waveState: 'idle' | 'spawning' | 'clearing' | 'intermission'
+   120→  spawnedInWave: number
+   121→  nextSpawnAt: number
+   122→  intermissionUntil: number
+   123→  eatenInWave: number // съедено лягухой в текущей волне (rubber-band)
+   124→  perfectStreak: number // волн подряд без потерь
+   125→  intervalMul: number // множитель интервала спавна текущей волны (rubber-band)
+   126→  throttled: boolean // включён анти-затор (слишком много булочек на арене)
+   127→  pastrySeq: number
+   128→  startedAt?: number
+   129→  finishedAt?: number
+   130→  outcome: 'victory' | 'obesity' | null
+   131→  epoch: number
+   132→  createdAt: number
+   133→}
+   134→
+   135→// ---------------------------------------------------------------------------
+   136→// In-memory state
+   137→// ---------------------------------------------------------------------------
+   138→
+   139→const rooms = new Map<string, Room>()
+   140→const socketSessions = new Map<string, { code: string; playerId: string }>()
+   141→
+   142→// ---------------------------------------------------------------------------
+   143→// HTTP + socket.io (path '/' используется шлюзом, НЕ менять)
+   144→// ---------------------------------------------------------------------------
+   145→
+   146→const httpServer = createServer()
+   147→const io = new Server(httpServer, {
+   148→  path: '/',
+   149→  cors: { origin: '*', methods: ['GET', 'POST'] },
+   150→  pingTimeout: 60_000,
+   151→  pingInterval: 25_000,
+   152→})
+   153→
+   154→// ---------------------------------------------------------------------------
+   155→// Helpers
+   156→// ---------------------------------------------------------------------------
+   157→
+   158→function safeAck(ack: unknown, ok: boolean, error?: string, data?: Record<string, unknown>): void {
+   159→  if (typeof ack !== 'function') return
+   160→  try {
+   161→    if (ok) ack({ ok: true, ...(data ?? {}) })
+   162→    else ack({ ok: false, error })
+   163→  } catch (err) {
+   164→    console.error('[broccoli] failed to send ack:', err)
+   165→  }
+   166→}
+   167→
+   168→function generateRoomCode(): string {
+   169→  let code = ''
+   170→  do {
+   171→    code = ''
+   172→    for (let i = 0; i < 4; i++) {
+   173→      code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)]
+   174→    }
+   175→  } while (rooms.has(code))
+   176→  return code
+   177→}
+   178→
+   179→function waveCount(wave: number): number {
+   180→  if (wave <= WAVE_COUNTS.length) return WAVE_COUNTS[wave - 1]
+   181→  return Math.min(14, 4 + Math.floor(wave * 0.85))
+   182→}
+   183→
+   184→// Экспоненциальный разгон: плавный старт, потолок на поздних волнах
+   185→function speedMul(wave: number): number {
+   186→  if (wave <= 1) return 1
+   187→  return 1 + (SPEED_MAX - 1) * (1 - Math.exp(-SPEED_K * (wave - 1)))
+   188→}
+   189→
+   190→// Единая скорость для всей волны: слова не догоняют друг друга и не слипаются,
+   191→// зазор между ними равен интервалу спавна на протяжении всей поездки.
+   192→function travelMsFor(wave: number): number {
+   193→  return Math.round(BASE_TRAVEL_MS / speedMul(wave))
+   194→}
+   195→
+   196→// Интервал между словами: линейное сжатие до пола, с rubber-band множителем
+   197→function spawnIntervalFor(wave: number, intervalMul = 1): number {
+   198→  const linear = Math.max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (wave - 1))
+   199→  return Math.round(Math.max(HARD_INTERVAL_FLOOR_MS, linear * intervalMul))
+   200→}
+   201→
+   202→// Слова из юнитов: server-to-server запрос к основному приложению
+   203→async function fetchWordsForUnits(unitIds: string[]): Promise<{
+   204→  words: GameWord[]
+   205→  unitTitles: string[]
+   206→  courseName: string
+   207→  courseEmoji: string
+   208→} | null> {
+   209→  const words: GameWord[] = []
+   210→  const unitTitles: string[] = []
+   211→  let courseName = ''
+   212→  let courseEmoji = ''
+   213→  for (const unitId of unitIds) {
+   214→    const controller = new AbortController()
+   215→    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+   216→    try {
+   217→      const res = await fetch(`${UNITS_API_BASE}/units/${encodeURIComponent(unitId)}`, {
+   218→        signal: controller.signal,
+   219→      })
+   220→      if (!res.ok) throw new Error(`units API HTTP ${res.status}`)
+   221→      const data = await res.json()
+   222→      const unit = data?.unit
+   223→      if (!unit) throw new Error('units API: пустой ответ')
+   224→      unitTitles.push(String(unit.title ?? ''))
+   225→      if (!courseName) {
+   226→        courseName = String(unit.course?.name ?? '')
+   227→        courseEmoji = String(unit.course?.emoji ?? '')
+   228→      }
+   229→      const list = Array.isArray(unit.words) ? unit.words : []
+   230→      for (const w of list) {
+   231→        const term = String(w?.term ?? '').trim()
+   232→        const translation = String(w?.translation ?? '').trim()
+   233→        if (term && translation) words.push({ term, translation })
+   234→      }
+   235→    } catch (err) {
+   236→      console.error(`[broccoli] failed to fetch unit ${unitId}:`, err)
+   237→      return null
+   238→    } finally {
+   239→      clearTimeout(timer)
+   240→    }
+   241→  }
+   242→  return { words, unitTitles, courseName, courseEmoji }
+   243→}
+   244→
+   245→// Следующее слово: перемешанный «мешок» без повторов; стараемся не дублировать
+   246→// слово, которое уже едет по конвееру (если слов хватает)
+   247→function pickWord(room: Room): GameWord {
+   248→  if (room.bag.length === 0) {
+   249→    room.bag = room.words.map((_, i) => i)
+   250→    for (let i = room.bag.length - 1; i > 0; i--) {
+   251→      const j = Math.floor(Math.random() * (i + 1))
+   252→      ;[room.bag[i], room.bag[j]] = [room.bag[j], room.bag[i]]
+   253→    }
+   254→  }
+   255→  const activeTerms = new Set(room.pastries.map((p) => p.term))
+   256→  for (let tries = 0; tries < room.bag.length; tries++) {
+   257→    const idx = room.bag.shift() as number
+   258→    const word = room.words[idx]
+   259→    if (word && !activeTerms.has(word.term)) return word
+   260→    room.bag.push(idx)
+   261→  }
+   262→  return room.words[room.bag.shift() ?? 0] ?? room.words[0]
+   263→}
+   264→
+   265→// Линия с наибольшим свободным местом у входа: новое слово ставится только на
+   266→// ту полосу, где ближайшее слово уже проехало MIN_LANE_GAP арены.
+   267→// Возвращаем null, если свободных линий нет — спавн откладывается.
+   268→function pickLane(room: Room, now: number): Lane | null {
+   269→  const empty: Lane[] = []
+   270→  const usable: { lane: Lane; space: number }[] = []
+   271→  for (const lane of [0, 1, 2, 3] as Lane[]) {
+   272→    let nearest = Infinity
+   273→    for (const p of room.pastries) {
+   274→      if (p.lane !== lane) continue
+   275→      const progress = Math.min(1, (now - p.spawnedAt) / p.travelMs)
+   276→      if (progress < nearest) nearest = progress
+   277→    }
+   278→    if (nearest === Infinity) empty.push(lane)
+   279→    else if (nearest >= MIN_LANE_GAP) usable.push({ lane, space: nearest })
+   280→  }
+   281→  if (empty.length > 0) return empty[Math.floor(Math.random() * empty.length)]
+   282→  if (usable.length === 0) return null
+   283→  const maxSpace = Math.max(...usable.map((u) => u.space))
+   284→  const best = usable.filter((u) => u.space >= maxSpace - 0.05)
+   285→  return best[Math.floor(Math.random() * best.length)].lane
+   286→}
+   287→
+   288→function spawnPastry(room: Room, now: number, lane: Lane): void {
+   289→  const word = pickWord(room)
+   290→  room.pastrySeq += 1
+   291→  const pastry: Pastry = {
+   292→    id: `p${room.pastrySeq}-${now.toString(36)}`,
+   293→    term: word.term,
+   294→    translation: word.translation,
+   295→    lane,
+   296→    emoji: PASTRY_EMOJI[Math.floor(Math.random() * PASTRY_EMOJI.length)],
+   297→    spawnedAt: now,
+   298→    travelMs: travelMsFor(room.wave),
+   299→  }
+   300→  room.pastries.push(pastry)
+   301→  room.spawnedInWave += 1
+   302→}
+   303→
+   304→function playersPayload(room: Room) {
+   305→  return room.players.map((p) => ({
+   306→    playerId: p.playerId,
+   307→    name: p.name,
+   308→    avatar: p.avatar,
+   309→    slot: p.slot,
+   310→    destroyed: p.destroyed,
+   311→  }))
+   312→}
+   313→
+   314→function lobbyPayload(room: Room) {
+   315→  return {
+   316→    code: room.code,
+   317→    status: room.status,
+   318→    settings: room.settings,
+   319→    players: playersPayload(room),
+   320→  }
+   321→}
+   322→
+   323→function emitLobby(room: Room): void {
+   324→  io.to(room.code).emit('broccoli:lobby', { room: lobbyPayload(room) })
+   325→}
+   326→
+   327→function snapshotPayload(room: Room, now: number) {
+   328→  return {
+   329→    calories: room.calories,
+   330→    maxCalories: MAX_CALORIES,
+   331→    calPerPastry: CAL_PER_PASTRY,
+   332→    wave: room.wave,
+   333→    totalWaves: room.settings.totalWaves,
+   334→    speedMul: Number(speedMul(room.wave).toFixed(2)),
+   335→    waveState: room.waveState,
+   336→    intermissionMsLeft:
+   337→      room.waveState === 'intermission' ? Math.max(0, room.intermissionUntil - now) : 0,
+   338→    spawnedInWave: room.spawnedInWave,
+   339→    waveTotal: waveCount(room.wave),
+   340→    spawnIntervalMs: spawnIntervalFor(room.wave, room.intervalMul),
+   341→    activeWords: room.pastries.length,
+   342→    throttled: room.throttled,
+   343→    pastries: room.pastries.map((p) => ({
+   344→      id: p.id,
+   345→      term: p.term,
+   346→      lane: p.lane,
+   347→      emoji: p.emoji,
+   348→      spawnedAt: p.spawnedAt,
+   349→      travelMs: p.travelMs,
+   350→      progress: Math.min(0.999, (now - p.spawnedAt) / p.travelMs),
+   351→    })),
+   352→    players: playersPayload(room),
+   353→    startedAt: room.startedAt,
+   354→  }
+   355→}
+   356→
+   357→function emitState(room: Room): void {
+   358→  io.to(room.code).emit('broccoli:state', snapshotPayload(room, Date.now()))
+   359→}
+   360→
+   361→function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
+   362→  room.status = 'FINISHED'
+   363→  room.finishedAt = Date.now()
+   364→  room.outcome = outcome
+   365→  room.epoch += 1
+   366→  room.pastries = []
+   367→  room.waveState = 'idle'
+   368→  const payload = {
+   369→    outcome,
+   370→    calories: room.calories,
+   371→    maxCalories: MAX_CALORIES,
+   372→    wavesSurvived: outcome === 'victory' ? room.settings.totalWaves : room.wave,
+   373→    totalWaves: room.settings.totalWaves,
+   374→    totalDestroyed: room.players.reduce((acc, p) => acc + p.destroyed, 0),
+   375→    players: playersPayload(room),
+   376→    settings: room.settings,
+   377→    finishedAt: room.finishedAt,
+   378→  }
+   379→  io.to(room.code).emit('broccoli:finished', payload)
+   380→  console.log(
+   381→    `[broccoli] finished code=${room.code} outcome=${outcome} calories=${room.calories}`,
+   382→  )
+   383→}
+   384→
+   385→// --- основной игровой тик ---------------------------------------------------
+   386→
+   387→function tickRoom(room: Room, now: number): void {
+   388→  if (room.status !== 'ACTIVE') return
+   389→
+   390→  // Спавн волны: задержка между словами + зазор на линии + анти-затор
+   391→  if (room.waveState === 'spawning') {
+   392→    const total = waveCount(room.wave)
+   393→    if (room.spawnedInWave < total && now >= room.nextSpawnAt) {
+   394→      if (room.pastries.length >= RUBBER_ACTIVE_LIMIT) {
+   395→        // На арене скопилась лавина — даём игрокам время её разгрести
+   396→        room.nextSpawnAt = now + RUBBER_PAUSE_MS
+   397→        if (!room.throttled) {
+   398→          room.throttled = true
+   399→          console.log(`[broccoli] rubber-band: spawn paused code=${room.code} active=${room.pastries.length}`)
+   400→        }
+   401→      } else {
+   402→        const lane = pickLane(room, now)
+   403→        if (lane === null) {
+   404→          // Все линии заняты ближе MIN_LANE_GAP — ждём свободного места,
+   405→          // чтобы слова не шли вплотную друг к другу
+   406→          room.nextSpawnAt = now + LANE_RETRY_MS
+   407→        } else {
+   408→          room.throttled = false
+   409→          spawnPastry(room, now, lane)
+   410→          room.nextSpawnAt = now + spawnIntervalFor(room.wave, room.intervalMul)
+   411→        }
+   412→      }
+   413→    }
+   414→    if (room.spawnedInWave >= total) room.waveState = 'clearing'
+   415→  }
+   416→
+   417→  // Движение выпечки: доехала — лягушка съедает
+   418→  const eaten: Pastry[] = []
+   419→  for (const p of room.pastries) {
+   420→    if (now - p.spawnedAt >= p.travelMs) eaten.push(p)
+   421→  }
+   422→  if (eaten.length > 0) {
+   423→    for (const p of eaten) {
+   424→      room.eatenInWave += 1
+   425→      room.calories += CAL_PER_PASTRY
+   426→      io.to(room.code).emit('broccoli:eaten', {
+   427→        pastryId: p.id,
+   428→        term: p.term,
+   429→        translation: p.translation,
+   430→        calories: room.calories,
+   431→        maxCalories: MAX_CALORIES,
+   432→      })
+   433→      console.log(`[broccoli] eaten code=${room.code} term="${p.term}" calories=${room.calories}`)
+   434→    }
+   435→    const eatenIds = new Set(eaten.map((p) => p.id))
+   436→    room.pastries = room.pastries.filter((p) => !eatenIds.has(p.id))
+   437→    if (room.calories >= MAX_CALORIES) {
+   438→      finishGame(room, 'obesity')
+   439→      return
+   440→    }
+   441→  }
+   442→
+   443→  // Волна очищена → пауза → следующая волна, либо победа
+   444→  if (room.waveState === 'clearing' && room.pastries.length === 0) {
+   445→    if (room.wave >= room.settings.totalWaves) {
+   446→      finishGame(room, 'victory')
+   447→      return
+   448→    }
+   449→    // Rubber-band по итогам волны: идеально → чуть плотнее, тяжело → передышка
+   450→    const perfect = room.eatenInWave === 0
+   451→    let intervalMul = 1
+   452→    let breather = false
+   453→    if (perfect) {
+   454→      room.perfectStreak += 1
+   455→      intervalMul = PERFECT_WAVE_MUL - (room.perfectStreak - 1) * 0.04
+   456→    } else {
+   457→      room.perfectStreak = 0
+   458→      if (room.eatenInWave >= STRUGGLE_EATEN) {
+   459→        intervalMul = STRUGGLE_WAVE_MUL
+   460→        breather = true
+   461→      }
+   462→    }
+   463→    room.intervalMul = Number(Math.max(0.8, intervalMul).toFixed(3))
+   464→    room.waveState = 'intermission'
+   465→    room.intermissionUntil = now + (breather ? INTERMISSION_MS + 2_000 : INTERMISSION_MS)
+   466→    io.to(room.code).emit('broccoli:waveClear', {
+   467→      clearedWave: room.wave,
+   468→      nextWave: room.wave + 1,
+   469→      nextWaveSpeedMul: Number(speedMul(room.wave + 1).toFixed(2)),
+   470→      nextWaveIntervalMs: spawnIntervalFor(room.wave + 1, room.intervalMul),
+   471→      perfect,
+   472→      breather,
+   473→      calories: room.calories,
+   474→    })
+   475→  }
+   476→  if (room.waveState === 'intermission' && now >= room.intermissionUntil) {
+   477→    room.wave += 1
+   478→    room.waveState = 'spawning'
+   479→    room.spawnedInWave = 0
+   480→    room.eatenInWave = 0
+   481→    room.throttled = false
+   482→    room.nextSpawnAt = now
+   483→    console.log(`[broccoli] wave ${room.wave} started code=${room.code} speed=x${speedMul(room.wave).toFixed(2)}`)
+   484→  }
+   485→
+   486→  emitState(room)
+   487→}
+   488→
+   489→const gameTimer = setInterval(() => {
+   490→  const now = Date.now()
+   491→  for (const room of rooms.values()) tickRoom(room, now)
+   492→}, TICK_MS)
+   493→gameTimer.unref?.()
+   494→
+   495→// ---------------------------------------------------------------------------
+   496→// Leave / disconnect
+   497→// ---------------------------------------------------------------------------
+   498→
+   499→function registerSession(socketId: string, code: string, playerId: string): void {
+   500→  socketSessions.set(socketId, { code, playerId })
+   501→}
+   502→
+   503→function leaveRoom(code: string, playerId: string, socketId?: string): void {
+   504→  const room = rooms.get(code)
+   505→  if (!room) return
+   506→  const player = room.players.find((p) => p.playerId === playerId)
+   507→  if (!player) return
+   508→  if (socketId && player.socketId && player.socketId !== socketId) return
+   509→
+   510→  player.socketId = ''
+   511→  console.log(`[broccoli] socket lost code=${code} playerId=${playerId} (grace ${DISCONNECT_GRACE_MS}ms)`)
+   512→
+   513→  if (room.status === 'WAITING') {
+   514→    room.epoch += 1
+   515→  }
+   516→
+   517→  setTimeout(() => {
+   518→    const cur = rooms.get(code)
+   519→    if (!cur) return
+   520→    const p = cur.players.find((x) => x.playerId === playerId)
+   521→    if (!p) return
+   522→    if (p.socketId !== '') return // переподключился
+   523→
+   524→    cur.epoch += 1
+   525→    cur.players = cur.players.filter((x) => x.playerId !== playerId)
+   526→
+   527→    if (cur.players.length === 0) {
+   528→      rooms.delete(cur.code)
+   529→      console.log(`[broccoli] room deleted (empty) code=${cur.code}`)
+   530→      return
+   531→    }
+   532→
+   533→    // Кооп: игра продолжается без выбывшего
+   534→    if (cur.status === 'WAITING') cur.epoch += 1
+   535→    emitLobby(cur)
+   536→    if (cur.status === 'ACTIVE') emitState(cur)
+   537→    console.log(`[broccoli] player left code=${cur.code} playerId=${playerId}`)
+   538→  }, DISCONNECT_GRACE_MS)
+   539→}
+   540→
+   541→// ---------------------------------------------------------------------------
+   542→// Socket handlers
+   543→// ---------------------------------------------------------------------------
+   544→
+   545→function validatePlayer(player: any): string | null {
+   546→  if (!player || typeof player.id !== 'string' || player.id.trim() === '') {
+   547→    return 'Некорректные данные игрока'
+   548→  }
+   549→  if (
+   550→    typeof player.name !== 'string' ||
+   551→    player.name.trim().length < 1 ||
+   552→    player.name.trim().length > 24
+   553→  ) {
+   554→    return 'Имя игрока должно быть от 1 до 24 символов'
+   555→  }
+   556→  if (typeof player.avatar !== 'string') return 'Некорректные данные игрока'
+   557→  return null
+   558→}
+   559→
+   560→io.on('connection', (socket) => {
+   561→  console.log(`[broccoli] socket connected id=${socket.id}`)
+   562→
+   563→  // --- broccoli:create -----------------------------------------------------
+   564→  socket.on('broccoli:create', async (payload: any, ack: Ack) => {
+   565→    try {
+   566→      const unitIds: string[] = Array.isArray(payload?.unitIds)
+   567→        ? payload.unitIds.map((u: any) => String(u)).filter(Boolean)
+   568→        : []
+   569→      if (unitIds.length === 0) return safeAck(ack, false, 'Выберите хотя бы один юнит')
+   570→      const playerError = validatePlayer(payload?.player)
+   571→      if (playerError) return safeAck(ack, false, playerError)
+   572→      const player = payload.player
+   573→
+   574→      const fetched = await fetchWordsForUnits(unitIds)
+   575→      if (!fetched) {
+   576→        return safeAck(ack, false, 'Не удалось загрузить слова. Проверьте, что основное приложение запущено.')
+   577→      }
+   578→      if (fetched.words.length < 5) {
+   579→        return safeAck(ack, false, 'В выбранных юнитах слишком мало слов (нужно минимум 5)')
+   580→      }
+   581→
+   582→      const code = generateRoomCode()
+   583→      const room: Room = {
+   584→        code,
+   585→        status: 'WAITING',
+   586→        settings: {
+   587→          courseName: fetched.courseName,
+   588→          courseEmoji: fetched.courseEmoji,
+   589→          unitTitles: fetched.unitTitles,
+   590→          totalWaves: TOTAL_WAVES,
+   591→        },
+   592→        words: fetched.words,
+   593→        bag: [],
+   594→        players: [
+   595→          {
+   596→            playerId: String(player.id),
+   597→            name: String(player.name).trim(),
+   598→            avatar: String(player.avatar),
+   599→            slot: 1,
+   600→            socketId: socket.id,
+   601→            destroyed: 0,
+   602→            wrongAt: 0,
+   603→          },
+   604→        ],
+   605→        pastries: [],
+   606→        calories: 0,
+   607→        wave: 0,
+   608→        waveState: 'idle',
+   609→        spawnedInWave: 0,
+   610→        nextSpawnAt: 0,
+   611→        intermissionUntil: 0,
+   612→        eatenInWave: 0,
+   613→        perfectStreak: 0,
+   614→        intervalMul: 1,
+   615→        throttled: false,
+   616→        pastrySeq: 0,
+   617→        startedAt: undefined,
+   618→        finishedAt: undefined,
+   619→        outcome: null,
+   620→        epoch: 0,
+   621→        createdAt: Date.now(),
+   622→      }
+   623→      rooms.set(code, room)
+   624→      registerSession(socket.id, code, room.players[0].playerId)
+   625→      socket.join(code)
+   626→      emitLobby(room)
+   627→      console.log(
+   628→        `[broccoli] room created code=${code} units=${unitIds.length} words=${room.words.length}`,
+   629→      )
+   630→      safeAck(ack, true, undefined, { code })
+   631→    } catch (err) {
+   632→      console.error('[broccoli] create failed:', err)
+   633→      safeAck(ack, false, 'Внутренняя ошибка сервера')
+   634→    }
+   635→  })
+   636→
+   637→  // --- broccoli:join -------------------------------------------------------
+   638→  socket.on('broccoli:join', async (payload: any, ack: Ack) => {
+   639→    try {
+   640→      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+   641→      const room = code !== '' ? rooms.get(code) : undefined
+   642→      if (!room) return safeAck(ack, false, 'Комната не найдена')
+   643→      const playerError = validatePlayer(payload?.player)
+   644→      if (playerError) return safeAck(ack, false, playerError)
+   645→      const player = payload.player
+   646→      const playerId = String(player.id)
+   647→
+   648→      // Rejoin (переподключение): обновляем сокет
+   649→      const existing = room.players.find((p) => p.playerId === playerId)
+   650→      if (existing) {
+   651→        existing.socketId = socket.id
+   652→        registerSession(socket.id, room.code, existing.playerId)
+   653→        socket.join(room.code)
+   654→        console.log(`[broccoli] player rejoined code=${room.code} playerId=${existing.playerId}`)
+   655→        safeAck(ack, true, undefined, { rejoined: true, status: room.status })
+   656→        if (room.status === 'ACTIVE') emitState(room)
+   657→        else emitLobby(room)
+   658→        return
+   659→      }
+   660→
+   661→      if (room.players.length >= 2) return safeAck(ack, false, 'В комнате уже два игрока')
+   662→      if (room.status === 'FINISHED') return safeAck(ack, false, 'Игра уже завершена — создайте новую')
+   663→
+   664→      const newPlayer: BroccoliPlayer = {
+   665→        playerId,
+   666→        name: String(player.name).trim(),
+   667→        avatar: String(player.avatar),
+   668→        slot: room.players.some((p) => p.slot === 1) ? 2 : 1,
+   669→        socketId: socket.id,
+   670→        destroyed: 0,
+   671→        wrongAt: 0,
+   672→      }
+   673→      room.players.push(newPlayer)
+   674→      registerSession(socket.id, room.code, newPlayer.playerId)
+   675→      socket.join(room.code)
+   676→      emitLobby(room)
+   677→      if (room.status === 'ACTIVE') emitState(room)
+   678→      console.log(
+   679→        `[broccoli] player joined code=${room.code} playerId=${newPlayer.playerId} name="${newPlayer.name}"`,
+   680→      )
+   681→      safeAck(ack, true, undefined, { status: room.status })
+   682→    } catch (err) {
+   683→      console.error('[broccoli] join failed:', err)
+   684→      safeAck(ack, false, 'Внутренняя ошибка сервера')
+   685→    }
+   686→  })
+   687→
+   688→  // --- broccoli:start ------------------------------------------------------
+   689→  socket.on('broccoli:start', (payload: any, ack: Ack) => {
+   690→    try {
+   691→      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+   692→      const room = code !== '' ? rooms.get(code) : undefined
+   693→      if (!room) return safeAck(ack, false, 'Комната не найдена')
+   694→      if (room.status !== 'WAITING') return safeAck(ack, false, 'Игра уже началась')
+   695→      const player = room.players.find((p) => p.playerId === payload?.playerId)
+   696→      if (!player) return safeAck(ack, false, 'Игрок не найден в комнате')
+   697→
+   698→      room.epoch += 1
+   699→      const epoch = room.epoch
+   700→      console.log(`[broccoli] countdown code=${room.code} by=${player.playerId}`)
+   701→      safeAck(ack, true)
+   702→
+   703→      const ticks = [3, 2, 1]
+   704→      ticks.forEach((sec, i) => {
+   705→        setTimeout(() => {
+   706→          const current = rooms.get(room.code)
+   707→          if (!current || current.epoch !== epoch) return
+   708→          if (current.status !== 'WAITING') return
+   709→          io.to(current.code).emit('broccoli:countdown', { seconds: sec })
+   710→        }, i * 1_000)
+   711→      })
+   712→      setTimeout(() => {
+   713→        const current = rooms.get(room.code)
+   714→        if (!current || current.epoch !== epoch) return
+   715→        if (current.status !== 'WAITING') return
+   716→        current.status = 'ACTIVE'
+   717→        current.startedAt = Date.now()
+   718→        current.wave = 1
+   719→        current.waveState = 'spawning'
+   720→        current.spawnedInWave = 0
+   721→        current.eatenInWave = 0
+   722→        current.perfectStreak = 0
+   723→        current.intervalMul = 1
+   724→        current.throttled = false
+   725→        current.nextSpawnAt = Date.now() + 600 // полсекунды до первого слова
+   726→        io.to(current.code).emit('broccoli:start', {
+   727→          startedAt: current.startedAt,
+   728→          totalWaves: current.settings.totalWaves,
+   729→          maxCalories: MAX_CALORIES,
+   730→        })
+   731→        console.log(`[broccoli] started code=${current.code}`)
+   732→      }, COUNTDOWN_MS)
+   733→    } catch (err) {
+   734→      console.error('[broccoli] start failed:', err)
+   735→      safeAck(ack, false, 'Внутренняя ошибка сервера')
+   736→    }
+   737→  })
+   738→
+   739→  // --- broccoli:answer -----------------------------------------------------
+   740→  socket.on('broccoli:answer', (payload: any, ack: Ack) => {
+   741→    try {
+   742→      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+   743→      const room = code !== '' ? rooms.get(code) : undefined
+   744→      if (!room) return safeAck(ack, false, 'Комната не найдена')
+   745→      if (room.status !== 'ACTIVE') return safeAck(ack, false, 'Игра не активна')
+   746→      const player = room.players.find((p) => p.playerId === payload?.playerId)
+   747→      if (!player) return safeAck(ack, false, 'Игрок не найден в комнате')
+   748→
+   749→      const answer = String(payload?.answer ?? '')
+   750→      if (!answer.trim()) return safeAck(ack, false, 'Пустой ответ')
+   751→
+   752→      // Проверяем все булочки: правильный перевод любой из них засчитывается.
+   753→      // Приоритет — булочка, которая ближе всех к лягушке (максимальный прогресс).
+   754→      const now = Date.now()
+   755→      let target: Pastry | null = null
+   756→      let bestProgress = -1
+   757→      for (const p of room.pastries) {
+   758→        if (isTextAnswerCorrect(answer, p.translation)) {
+   759→          const progress = (now - p.spawnedAt) / p.travelMs
+   760→          if (progress > bestProgress) {
+   761→            bestProgress = progress
+   762→            target = p
+   763→          }
+   764→        }
+   765→      }
+   766→
+   767→      if (!target) {
+   768→        // Неверный ответ: лёгкий антиспам
+   769→        if (now - player.wrongAt < WRONG_COOLDOWN_MS) {
+   770→          return safeAck(ack, false, 'Слишком быстро — подождите мгновение')
+   771→        }
+   772→        player.wrongAt = now
+   773→        return safeAck(ack, true, undefined, { correct: false })
+   774→      }
+   775→
+   776→      // Булочка превращается в БРОкколи
+   777→      room.pastries = room.pastries.filter((p) => p.id !== target.id)
+   778→      player.destroyed += 1
+   779→      const destroyedPayload = {
+   780→        pastryId: target.id,
+   781→        term: target.term,
+   782→        translation: target.translation,
+   783→        byPlayerId: player.playerId,
+   784→        byName: player.name,
+   785→        lane: target.lane,
+   786→        progress: bestProgress,
+   787→        destroyed: player.destroyed,
+   788→      }
+   789→      safeAck(ack, true, undefined, {
+   790→        correct: true,
+   791→        term: target.term,
+   792→        translation: target.translation,
+   793→        destroyed: player.destroyed,
+   794→      })
+   795→      io.to(room.code).emit('broccoli:destroyed', destroyedPayload)
+   796→      console.log(
+   797→        `[broccoli] destroyed code=${room.code} by=${player.name} term="${target.term}" total=${player.destroyed}`,
+   798→      )
+   799→    } catch (err) {
+   800→      console.error('[broccoli] answer failed:', err)
+   801→      safeAck(ack, false, 'Внутренняя ошибка сервера')
+   802→    }
+   803→  })
+   804→
+   805→  // --- broccoli:leave ------------------------------------------------------
+   806→  socket.on('broccoli:leave', (payload: any) => {
+   807→    try {
+   808→      const code = typeof payload?.code === 'string' ? payload.code.trim().toUpperCase() : ''
+   809→      const playerId = typeof payload?.playerId === 'string' ? payload.playerId : ''
+   810→      if (code === '' || playerId === '') return
+   811→      socketSessions.delete(socket.id)
+   812→      socket.leave(code)
+   813→      const room = rooms.get(code)
+   814→      if (!room) return
+   815→      // Явный выход: удаляем сразу, без grace-периода
+   816→      room.players = room.players.filter((p) => p.playerId !== playerId)
+   817→      if (room.players.length === 0) {
+   818→        rooms.delete(code)
+   819→        console.log(`[broccoli] room deleted code=${code} (last player left)`)
+   820→        return
+   821→      }
+   822→      room.epoch += 1
+   823→      emitLobby(room)
+   824→      if (room.status === 'ACTIVE') emitState(room)
+   825→    } catch (err) {
+   826→      console.error('[broccoli] leave failed:', err)
+   827→    }
+   828→  })
+   829→
+   830→  // --- disconnect ----------------------------------------------------------
+   831→  socket.on('disconnect', (reason) => {
+   832→    const session = socketSessions.get(socket.id)
+   833→    socketSessions.delete(socket.id)
+   834→    console.log(`[broccoli] socket disconnected id=${socket.id} reason=${reason}`)
+   835→    if (!session) return
+   836→    try {
+   837→      leaveRoom(session.code, session.playerId, socket.id)
+   838→    } catch (err) {
+   839→      console.error('[broccoli] disconnect handling failed:', err)
+   840→    }
+   841→  })
+   842→
+   843→  socket.on('error', (err) => {
+   844→    console.error(`[broccoli] socket error id=${socket.id}:`, err)
+   845→  })
+   846→})
+   847→
+   848→// ---------------------------------------------------------------------------
+   849→// Cleanup
+   850→// ---------------------------------------------------------------------------
+   851→
+   852→const cleanupTimer = setInterval(() => {
+   853→  const now = Date.now()
+   854→  for (const [code, room] of rooms) {
+   855→    const tooOld = now - room.createdAt > ROOM_MAX_AGE_MS
+   856→    const finishedTooLongAgo =
+   857→      room.status === 'FINISHED' &&
+   858→      typeof room.finishedAt === 'number' &&
+   859→      now - room.finishedAt > FINISHED_TTL_MS
+   860→    if (tooOld || finishedTooLongAgo) {
+   861→      rooms.delete(code)
+   862→      console.log(`[broccoli] room expired code=${code}`)
+   863→    }
+   864→  }
+   865→}, CLEANUP_INTERVAL_MS)
+   866→cleanupTimer.unref?.()
+   867→
+   868→// ---------------------------------------------------------------------------
+   869→// Start
+   870→// ---------------------------------------------------------------------------
+   871→
+   872→httpServer.listen(PORT, () => {
+   873→  console.log(`broccoli-service running on port ${PORT}`)
+   874→})
+   875→
+   876→function shutdown(signal: string): void {
+   877→  console.log(`[broccoli] received ${signal}, shutting down...`)
+   878→  gameTimer.unref?.()
+   879→  httpServer.close(() => process.exit(0))
+   880→  setTimeout(() => process.exit(0), 2000).unref()
+   881→}
+   882→process.on('SIGTERM', () => shutdown('SIGTERM'))
+   883→process.on('SIGINT', () => shutdown('SIGINT'))
+   884→

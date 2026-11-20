@@ -7,6 +7,8 @@ import type {
   UnitDetail,
   WordItem,
   QuestionTopic,
+  BroccoliListSummary,
+  BroccoliListDetail,
 } from './types'
 import type { ServerStats, BunDto, PublicProfile } from './player'
 
@@ -187,6 +189,35 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ids }),
     }),
+
+  // --- списки слов для мини-игры «БРОкколи диета» -------------------------
+
+  getBroccoliLists: () => json<{ lists: BroccoliListSummary[] }>('/api/broccoli-lists'),
+
+  getBroccoliList: (id: string) =>
+    json<{ list: BroccoliListDetail }>(`/api/broccoli-lists/${encodeURIComponent(id)}`),
+
+  createBroccoliList: (data: {
+    name: string
+    emoji?: string
+    words: { term: string; translation: string }[]
+  }) =>
+    json<{ list: BroccoliListSummary }>('/api/broccoli-lists', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  updateBroccoliList: (
+    id: string,
+    data: { name?: string; emoji?: string; words?: { term: string; translation: string }[] },
+  ) =>
+    json<{ list: BroccoliListSummary }>(`/api/broccoli-lists/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+
+  deleteBroccoliList: (id: string) =>
+    json<{ ok: boolean }>(`/api/broccoli-lists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }
 
 export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {

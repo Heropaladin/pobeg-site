@@ -4,11 +4,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { BroccoliMatch } from './broccoli-match'
+import { BroccoliListManager } from './broccoli-lists'
 import { BroccoliClient, type BroccoliLobby } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
 import { usePlayer } from '@/lib/player'
-import type { CourseWithUnits } from '@/lib/types'
-import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Users } from 'lucide-react'
+import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
+import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
 
 // ─── БРОкколи диета от Галлины: кооп-мини-игра на 2 игрока ──────────────────
 
@@ -46,6 +47,18 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   const [countdown, setCountdown] = useState<number | null>(null)
   const [copied, setCopied] = useState(false)
   const [linkCopied, setLinkCopied] = useState(false)
+  // Источник слов: юниты курса или собственные списки (запоминаем последний выбор)
+  const [sourceMode, setSourceMode] = useState<'units' | 'lists'>(() => {
+    if (typeof window === 'undefined') return 'units'
+    return window.localStorage.getItem('broccoliSource') === 'lists' ? 'lists' : 'units'
+  })
+  const [lists, setLists] = useState<BroccoliListSummary[] | null>(null)
+  const [listId, setListId] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    return window.localStorage.getItem('broccoliListId') ?? ''
+  })
+  const [managerOpen, setManagerOpen] = useState(false)
+  const [managerEditId, setManagerEditId] = useState<string | null>(null)
 
   stageRef.current = stage
 
@@ -80,6 +93,49 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       alive = false
     }
   }, [])
+
+  // Свои списки слов: грузим при первом переключении на вкладку «Мои списки»
+  useEffect(() => {
+    if (sourceMode !== 'lists' || lists !== null) return
+    let alive = true
+    api
+      .getBroccoliLists()
+      .then((res) => {
+        if (alive) setLists(res.lists)
+      })
+      .catch(() => {
+        if (alive) setLists([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [sourceMode, lists])
+
+  // Каждый раз при открытии менеджера подтягиваем свежий список списков
+  useEffect(() => {
+    if (!managerOpen) return
+    let alive = true
+    api
+      .getBroccoliLists()
+      .then((res) => {
+        if (alive) setLists(res.lists)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [managerOpen])
+
+  // Запоминаем выбранный источник слов между сессиями
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('broccoliSource', sourceMode)
+      if (listId) window.localStorage.setItem('broccoliListId', listId)
+      else window.localStorage.removeItem('broccoliListId')
+    } catch {
+      // localStorage недоступен — не критично
+    }
+  }, [sourceMode, listId])
 
   // Socket-события лобби
   useEffect(() => {
@@ -158,6 +214,8 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       .reduce((acc, u) => acc + u.wordsCount, 0)
   }, [selectedCourse, unitIds])
 
+  const selectedList = useMemo(() => lists?.find((l) => l.id === listId) ?? null, [lists, listId])
+
   // ── Действия ──────────────────────────────────────────────────────────────
 
   async function doJoin(rawCode: string) {
@@ -181,7 +239,16 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   }
 
   async function handleCreate() {
-    if (unitIds.length === 0) {
+    if (sourceMode === 'lists') {
+      if (!selectedList) {
+        setError('Выберите или создайте список слов')
+        return
+      }
+      if (selectedList.wordsCount < 5) {
+        setError('В списке должно быть минимум 5 слов')
+        return
+      }
+    } else if (unitIds.length === 0) {
       setError('Выберите хотя бы один юнит со словами')
       return
     }
@@ -189,7 +256,8 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setBusy(true)
     try {
       const client = getClient()
-      const { code } = await client.create(unitIds, {
+      const source = sourceMode === 'lists' && selectedList ? { listId: selectedList.id } : { unitIds }
+      const { code } = await client.create(source, {
         id: profile.id,
         name: profile.name,
         avatar: profile.avatar,
@@ -201,6 +269,21 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     } finally {
       setBusy(false)
     }
+  }
+
+  function handleListSaved(saved: BroccoliListSummary) {
+    setLists((prev) => {
+      const rest = (prev ?? []).filter((l) => l.id !== saved.id)
+      return [saved, ...rest]
+    })
+    setListId(saved.id)
+    setManagerEditId(null)
+    setManagerOpen(false)
+  }
+
+  function handleListDeleted(id: string) {
+    setLists((prev) => (prev ? prev.filter((l) => l.id !== id) : prev))
+    setListId((prev) => (prev === id ? '' : prev))
   }
 
   async function handleStart() {
@@ -421,9 +504,35 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
         </ul>
       </div>
 
-      {/* Выбор юнитов */}
+      {/* Источник слов: юниты курса или свои списки */}
       <div className="mt-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
-        <p className="text-sm font-bold text-gray-700">1. Выберите курс</p>
+        {/* Переключатель источника слов */}
+        <div className="flex gap-1 rounded-2xl bg-gray-100 p-1" role="tablist" aria-label="Источник слов для игры">
+          <button
+            role="tab"
+            aria-selected={sourceMode === 'units'}
+            onClick={() => setSourceMode('units')}
+            className={`min-h-[40px] flex-1 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+              sourceMode === 'units' ? 'bg-white text-teal-700 shadow' : 'text-gray-400 hover:text-gray-600'
+            }`}
+          >
+            📚 Из юнитов
+          </button>
+          <button
+            role="tab"
+            aria-selected={sourceMode === 'lists'}
+            onClick={() => setSourceMode('lists')}
+            className={`min-h-[40px] flex-1 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+              sourceMode === 'lists' ? 'bg-white text-emerald-700 shadow' : 'text-gray-400 hover:text-gray-600'
+            }`}
+          >
+            🥦 Мои списки
+          </button>
+        </div>
+
+        {sourceMode === 'units' && (
+        <>
+        <p className="mt-4 text-sm font-bold text-gray-700">1. Выберите курс</p>
         <div className="mt-2 flex flex-wrap gap-2">
           {(courses ?? []).map((c) => (
             <button
@@ -498,12 +607,106 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
             </div>
           </>
         )}
+        </>
+        )}
+
+        {sourceMode === 'lists' && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-bold text-gray-700">Свой список слов</p>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-8 px-2 text-xs font-bold text-teal-600 hover:bg-teal-50"
+                onClick={() => {
+                  setManagerEditId(null)
+                  setManagerOpen(true)
+                }}
+              >
+                <Settings2 className="h-3.5 w-3.5" /> Управление
+              </Button>
+            </div>
+
+            <div className="nice-scroll mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+              {(lists ?? []).map((l) => {
+                const checked = listId === l.id
+                return (
+                  <button
+                    key={l.id}
+                    onClick={() => setListId(l.id)}
+                    className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                      checked ? 'border-emerald-500 bg-emerald-50' : 'border-gray-200 hover:border-gray-300'
+                    }`}
+                  >
+                    <span
+                      className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border ${
+                        checked ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-gray-300 bg-white'
+                      }`}
+                    >
+                      {checked && <Check className="h-3.5 w-3.5" />}
+                    </span>
+                    <span className="text-lg">{l.emoji}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-gray-700">{l.name}</span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                        l.wordsCount < 5 ? 'bg-rose-100 text-rose-600' : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
+                      {l.wordsCount} слов
+                    </span>
+                  </button>
+                )
+              })}
+              {lists === null && (
+                <span className="flex items-center gap-2 px-1 py-2 text-sm font-semibold text-gray-400">
+                  <Loader2 className="h-4 w-4 animate-spin" /> Загружаем списки…
+                </span>
+              )}
+              {lists !== null && lists.length === 0 && (
+                <div className="rounded-xl border border-dashed border-orange-200 px-3 py-5 text-center">
+                  <p className="text-xs font-semibold text-gray-400">
+                    Нет своих списков. Создайте список слов или фразовых глаголов!
+                  </p>
+                  <Button
+                    onClick={() => {
+                      setManagerEditId('new')
+                      setManagerOpen(true)
+                    }}
+                    size="sm"
+                    className="mt-2 h-9 bg-teal-600 font-bold hover:bg-teal-700"
+                  >
+                    <Plus className="h-4 w-4" /> Создать список
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {selectedList && (
+              <p
+                className={`mt-2 text-xs font-bold ${
+                  selectedList.wordsCount >= 5 ? 'text-emerald-600' : 'text-rose-500'
+                }`}
+              >
+                Выбрано: {selectedList.emoji} {selectedList.name} · {selectedList.wordsCount} слов
+                {selectedList.wordsCount < 5 && ' — нужно минимум 5'}
+              </p>
+            )}
+            <p className="mt-1.5 text-[11px] leading-snug text-gray-400">
+              Свои слова вместо фраз из юнита: соберите список слов или фразовых глаголов и играйте только по нему
+            </p>
+          </div>
+        )}
 
         {error && <p className="mt-3 text-center text-sm font-semibold text-rose-500">{error}</p>}
 
         <Button
           onClick={() => void handleCreate()}
-          disabled={busy || unitIds.length === 0 || selectedWords < 5}
+          disabled={
+            busy ||
+            (sourceMode === 'units'
+              ? unitIds.length === 0 || selectedWords < 5
+              : !selectedList || selectedList.wordsCount < 5)
+          }
           className="mt-3 h-12 w-full bg-teal-600 text-base font-bold hover:bg-teal-700"
         >
           {busy ? (
@@ -542,6 +745,20 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
           </Button>
         </form>
       </div>
+
+      {/* Управление своими списками слов */}
+      <BroccoliListManager
+        open={managerOpen}
+        onOpenChange={(o) => {
+          setManagerOpen(o)
+          if (!o) setManagerEditId(null)
+        }}
+        lists={lists}
+        editingId={managerEditId}
+        onEdit={setManagerEditId}
+        onSaved={handleListSaved}
+        onDeleted={handleListDeleted}
+      />
     </div>
   )
 }

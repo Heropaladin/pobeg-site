@@ -49,13 +49,16 @@ interface BroccoliMatchProps {
 const FX_LIFETIME_MS = 1300
 
 // Ширина игровой колонки (и арены): упирается в свободную высоту экрана.
-// Резерв ~360px — шапка, HUD, шкала калорий, ввод и нижняя навигация.
-const COLUMN_WIDTH = 'min(100%, calc(max(46vh, 100dvh - 360px) * 4 / 3), 1064px)'
+// Во время матча нижняя навигация скрыта, поэтому резерв всего ~250px —
+// шапка, HUD, шкала калорий и ввод. Потолок 1400px — арена крупная, но без гигантомании.
+const COLUMN_WIDTH = 'min(100%, calc(max(52vh, 100dvh - 250px) * 4 / 3), 1400px)'
 
-// Позиция булочки на конвеере, % арены (p=0 — край, p=1 — центр с лягушкой)
+// Позиция булочки на конвеере, % арены (p=0 — край, p=1 — центр с лягушкой).
+// Старт не вплотную к краю (9%), иначе чип слова на спавне наполовину срезается
+// краем арены и слово не прочитать.
 function lanePos(lane: number, p: number): { x: number; y: number } {
-  const start = 3
-  const span = 47
+  const start = 9
+  const span = 41
   switch (lane) {
     case 0:
       return { x: 50, y: start + p * span }
@@ -316,7 +319,7 @@ export function BroccoliMatch({
   const renderedFx = useMemo(() => fx.filter((f) => now - f.at < FX_LIFETIME_MS), [fx, now])
 
   return (
-    <div className="mx-auto w-full max-w-[1100px] px-3 pb-4">
+    <div className="mx-auto w-full max-w-[1440px] px-3 pb-4">
       {/* Игровая колонка: по ширине арены, чтобы HUD и ввод не разъезжались */}
       <div className="mx-auto flex w-full flex-col" style={{ width: COLUMN_WIDTH }}>
         {/* HUD: волна, скорость, интервал слов, игроки */}
@@ -368,7 +371,7 @@ export function BroccoliMatch({
 
         {/* Арена: на десктопе 4/3 от колонки, на узких экранах выше (до бюджета высоты) */}
         <div
-          className="relative aspect-[4/3] w-full max-[640px]:aspect-auto max-[640px]:h-[min(calc(100dvh_-_360px),calc((100vw_-_24px)_*_5_/_4))] select-none overflow-hidden rounded-3xl border-4 border-[#EADFC3] bg-[#FAF3E3]"
+          className="relative aspect-[4/3] w-full max-[640px]:aspect-auto max-[640px]:h-[min(calc(100dvh_-_250px),calc((100vw_-_24px)_*_5_/_4))] select-none overflow-hidden rounded-3xl border-4 border-[#EADFC3] bg-[#FAF3E3]"
           role="img"
           aria-label="Арена: четыре конвеера с выпечкой едут к лягушке в центре"
           style={{ containerType: 'inline-size' }}
@@ -458,7 +461,7 @@ export function BroccoliMatch({
               >
                 {p.emoji}
               </span>
-              <span className="mt-1 max-w-[30cqw] rounded-xl border border-stone-300/90 bg-white px-2 py-0.5 text-center text-[max(12px,2.1cqw)] font-bold leading-tight text-gray-800 shadow-md line-clamp-3 break-words">
+              <span className="mt-1 max-w-[30cqw] rounded-xl border border-stone-300/90 bg-white px-2 py-0.5 text-center text-[max(12px,2.1cqw)] font-bold leading-tight text-gray-800 shadow-[0_1px_3px_rgba(0,0,0,0.18),0_0_0_3px_rgba(255,255,255,0.8)] line-clamp-3 break-words">
                 {p.term}
               </span>
             </div>

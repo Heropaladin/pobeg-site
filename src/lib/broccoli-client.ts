@@ -139,8 +139,12 @@ export class BroccoliClient {
     })
   }
 
-  async create(unitIds: string[], player: BroccoliPlayerInfo): Promise<{ code: string }> {
-    const res = await this.emitAck<{ ok: true; code: string }>('broccoli:create', { unitIds, player })
+  // Источник слов для комнаты: юниты курса или пользовательский список
+  async create(
+    source: { unitIds?: string[]; listId?: string },
+    player: BroccoliPlayerInfo,
+  ): Promise<{ code: string }> {
+    const res = await this.emitAck<{ ok: true; code: string }>('broccoli:create', { ...source, player })
     return { code: res.code }
   }
 

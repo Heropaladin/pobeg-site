@@ -68,9 +68,13 @@ export default function App() {
   const onDuelBusyChange = useCallback((busy: boolean) => setDuelBusy(busy), [])
   const onBroccoliBusyChange = useCallback((busy: boolean) => setBroccoliBusy(busy), [])
 
+  // Во время матча/лобби мини-игры прячем нижнюю навигацию: игровое окно крупнее,
+  // а случайные тапы по вкладкам всё равно заблокированы гейтом
+  const hideNav = duelBusy || broccoliBusy
+
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1]">
-      <main className="flex-1 pb-24 pt-5">
+      <main className={`flex-1 ${hideNav ? 'pb-4' : 'pb-24'} pt-5`}>
         {!mounted ? (
           <div className="grid place-items-center py-24 text-teal-500">
             <div className="text-center">
@@ -100,7 +104,7 @@ export default function App() {
           </>
         )}
       </main>
-      <BottomNav active={tab} onTabChange={handleTabChange} />
+      {!hideNav && <BottomNav active={tab} onTabChange={handleTabChange} />}
     </div>
   )
 }
