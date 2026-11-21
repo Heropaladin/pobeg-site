@@ -300,13 +300,15 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
   )
 }
 
-// ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ─────────────────────────
+// ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ────────────────────────
 // Элементар не может знать слова, которые мы просим вставить в упражнениях.
-// Сначала — карточки со словами (с озвучкой), затем тест: раунды по 5 вопросов
-// в трёх форматах (выбор перевода, ввод по-английски, ввод по-русски). Ошибки
-// собираются, между раундами показываются карточки пропущенных слов, раунд без
-// ошибок завершает тест и открывает задания. Варианты перевода равнозначны:
-// «cold» — холод или холодно, засчитывается любой.
+// Сначала — карточки со словами (с озвучкой), затем тест-очередь в трёх
+// форматах (выбор перевода, ввод по-английски, ввод по-русски). Старт —
+// 30 слов из списка; за каждое неверное слово в очередь добавляются ещё 5
+// слов из списка (когда список исчерпан — повторение уже отвеченных), а
+// пропущенное слово вернётся в конце очереди. Очередь закрывается только
+// безошибочными ответами — так открываются задания. Варианты перевода
+// равнозначны: «cold» — холод или холодно, засчитывается любой.
 
 type VocabQKind = 'EN_RU_CHOICE' | 'RU_EN_INPUT' | 'EN_RU_INPUT'
 
@@ -320,7 +322,8 @@ interface VocabQ {
   answer: string
 }
 
-const VOCAB_BATCH = 5
+const VOCAB_BASE_SIZE = 30 // стартовая очередь теста (минимум 30 слов)
+const VOCAB_PENALTY = 5 // сколько новых слов из списка добавляется за каждую ошибку
 
 function pickTranslation(word: VocabWord): string {
   const list = word.translations.length > 0 ? word.translations : ['']
@@ -336,7 +339,9 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
 
   if (kind === 'EN_RU_CHOICE') {
     const correct = pickTranslation(word)
-    const used = new Set([correct.toLowerCase()])
+    // Дистракторы не совпадают ни с одним переводом слова — иначе верный,
+    // но другой перевод этого же слова выглядел бы как ошибка
+    const used = new Set(word.translations.map((t) => t.toLowerCase()))
     const options: string[] = []
     for (const t of shuffleArr(translationsPool)) {
       if (options.length >= 3) break
@@ -377,32 +382,18 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
   }
 }
 
-// Составление раунда: приоритет — слова, где ошиблись в прошлом раунде,
-// затем ещё не отвеченные верно, затем повторение освоенного
-function buildVocabRound(
+// Стартовая очередь теста: перемешиваем весь список и берём первые VOCAB_BASE_SIZE
+// слов; остаток списка — резерв, из которого штраф добавляет новые слова.
+function buildVocabQueue(
   all: VocabWord[],
-  priorityTerms: Set<string>,
-  correctTerms: Set<string>,
-  lastRoundTerms: Set<string>,
   prevKindByTerm: Map<string, VocabQKind>,
-): VocabQ[] {
+): { queue: VocabQ[]; remaining: VocabWord[]; translationsPool: string[] } {
   const translationsPool = Array.from(new Set(all.flatMap((w) => w.translations)))
-  const chosen: VocabWord[] = []
-  const push = (list: VocabWord[], max?: number) => {
-    for (const w of shuffleArr(list)) {
-      if (chosen.length >= VOCAB_BATCH) return
-      if (max !== undefined && max <= 0) return
-      if (chosen.some((c) => c.term === w.term)) continue
-      chosen.push(w)
-      if (max !== undefined) max -= 1
-    }
-  }
-  push(all.filter((w) => priorityTerms.has(w.term)), 2)
-  push(all.filter((w) => !lastRoundTerms.has(w.term) && !correctTerms.has(w.term)))
-  push(all.filter((w) => !lastRoundTerms.has(w.term) && correctTerms.has(w.term)), 2)
-  if (chosen.length < VOCAB_BATCH) push(all.filter((w) => !lastRoundTerms.has(w.term)))
-  if (chosen.length < VOCAB_BATCH) push(all)
-  return chosen.map((w) => makeVocabQuestion(w, prevKindByTerm.get(w.term), translationsPool))
+  const shuffled = shuffleArr(all)
+  const base = shuffled.slice(0, Math.min(VOCAB_BASE_SIZE, shuffled.length))
+  const remaining = shuffled.slice(base.length)
+  const queue = base.map((w) => makeVocabQuestion(w, prevKindByTerm.get(w.term), translationsPool))
+  return { queue, remaining, translationsPool }
 }
 
 interface VocabTestProps {
@@ -415,21 +406,19 @@ interface VocabTestProps {
 function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProps) {
   const settings = usePlayer((s) => s.settings)
   const words = body.words ?? []
-  const [stage, setStage] = useState<'study' | 'test' | 'cards' | 'done'>('study')
+  const [stage, setStage] = useState<'study' | 'test' | 'done'>('study')
   const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
-  const [roundNumber, setRoundNumber] = useState(1)
   const [queue, setQueue] = useState<VocabQ[]>([])
   const [index, setIndex] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
   const [reveal, setReveal] = useState<QuizRevealData | null>(null)
-  const [roundCorrect, setRoundCorrect] = useState(0)
-  const [wrongTerms, setWrongTerms] = useState<Set<string>>(new Set())
   const [totalCorrect, setTotalCorrect] = useState(0)
   const [totalAnswered, setTotalAnswered] = useState(0)
+  const [seenCount, setSeenCount] = useState(0) // уникальных слов встречено в тесте
   const correctTerms = useRef<Set<string>>(new Set())
-  const lastRoundTerms = useRef<Set<string>>(new Set())
-  const priorityTerms = useRef<Set<string>>(new Set())
+  const remainingWords = useRef<VocabWord[]>([])
+  const translationsPool = useRef<string[]>([])
   const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
 
   const soundOn = settings.sound
@@ -437,22 +426,49 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
 
   const startTest = () => {
     correctTerms.current = new Set()
-    lastRoundTerms.current = new Set()
-    priorityTerms.current = new Set()
     prevKindByTerm.current = new Map()
-    setRoundNumber(1)
-    setQueue(buildVocabRound(words, new Set(), new Set(), new Set(), new Map()))
+    const { queue: first, remaining, translationsPool: pool } = buildVocabQueue(words, prevKindByTerm.current)
+    translationsPool.current = pool
+    remainingWords.current = remaining
+    setQueue(first)
     setIndex(0)
     setQPhase('answering')
     setSelected(null)
     setTyped('')
     setReveal(null)
-    setRoundCorrect(0)
-    setWrongTerms(new Set())
     setTotalCorrect(0)
     setTotalAnswered(0)
+    setSeenCount(0)
     setStage('test')
     if (soundOn) sfx.start()
+  }
+
+  // Штраф за ошибку: в конец очереди добавляются VOCAB_PENALTY новых слов из
+  // списка (когда список исчерпан — повторение уже отвеченных верно), а
+  // пропущенное слово вернётся ещё раз в конце очереди. Очередь закрывается
+  // только безошибочным ответом на каждое слово.
+  const applyPenalty = (missedTerm: string) => {
+    const pending = new Set(queue.map((x) => x.term))
+    const added: VocabQ[] = []
+    const take = (w: VocabWord) => {
+      if (pending.has(w.term) || added.some((x) => x.term === w.term)) return
+      added.push(makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current))
+    }
+    while (added.length < VOCAB_PENALTY && remainingWords.current.length > 0) {
+      const nextWord = remainingWords.current.shift()
+      if (nextWord) take(nextWord)
+    }
+    if (added.length < VOCAB_PENALTY) {
+      for (const w of shuffleArr(words.filter((x) => correctTerms.current.has(x.term)))) {
+        if (added.length >= VOCAB_PENALTY) break
+        take(w)
+      }
+    }
+    const missedWord = words.find((w) => w.term === missedTerm)
+    if (missedWord) {
+      added.push(makeVocabQuestion(missedWord, prevKindByTerm.current.get(missedTerm), translationsPool.current))
+    }
+    if (added.length > 0) setQueue((prev) => [...prev, ...added])
   }
 
   const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
@@ -467,15 +483,14 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
     })
     setQPhase('revealed')
     setTotalAnswered((n) => n + 1)
+    const seenBefore = prevKindByTerm.current.has(q.term)
     prevKindByTerm.current.set(q.term, q.kind)
+    if (!seenBefore) setSeenCount((n) => n + 1)
     if (isCorrect) {
       setTotalCorrect((n) => n + 1)
-      setRoundCorrect((n) => n + 1)
       correctTerms.current.add(q.term)
-      priorityTerms.current.delete(q.term)
     } else {
-      priorityTerms.current.add(q.term)
-      setWrongTerms((prev) => new Set(prev).add(q.term))
+      applyPenalty(q.term)
     }
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
   }
@@ -489,30 +504,10 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
       setReveal(null)
       return
     }
-    // Раунд завершён
-    lastRoundTerms.current = new Set(queue.map((x) => x.term))
-    if (wrongTerms.size === 0) {
-      setStage('done')
-      onFinish(totalCorrect, totalAnswered)
-      if (soundOn) sfx.finish()
-    } else {
-      setStage('cards')
-    }
-  }
-
-  const nextRound = () => {
-    setRoundNumber((n) => n + 1)
-    setQueue(
-      buildVocabRound(words, priorityTerms.current, correctTerms.current, lastRoundTerms.current, prevKindByTerm.current),
-    )
-    setIndex(0)
-    setQPhase('answering')
-    setSelected(null)
-    setTyped('')
-    setReveal(null)
-    setRoundCorrect(0)
-    setWrongTerms(new Set())
-    setStage('test')
+    // Очередь исчерпана: все пропущенные слова возвращались и закрыты без ошибок
+    setStage('done')
+    onFinish(totalCorrect, totalAnswered)
+    if (soundOn) sfx.finish()
   }
 
   if (words.length === 0) {
@@ -570,7 +565,7 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
     )
   }
 
-  // ── Этап 4: тест пройден ──
+  // ── Этап 3: очередь закрыта без ошибок ──
   if (stage === 'done') {
     const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
     return (
@@ -578,60 +573,17 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
         <div className="text-5xl" aria-hidden>
           {pct >= 80 ? '🔤' : '💪'}
         </div>
-        <h3 className="mt-2 text-xl font-black text-gray-900">Слова выучены!</h3>
+        <h3 className="mt-2 text-xl font-black text-gray-900">Все слова отвечены!</h3>
         <p className="mt-1 font-bold text-gray-600">
-          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+          Слов пройдено: {seenCount} из {words.length}
         </p>
-        <p className="mt-1 text-sm text-gray-400">
-          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
-        </p>
+        <p className="mt-1 text-sm text-gray-400">Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%)</p>
         <p className="mt-2 text-sm font-semibold text-teal-700">Теперь эти слова встретятся в заданиях юнита.</p>
       </div>
     )
   }
 
-  // ── Этап 3: карточки пропущенных слов между раундами ──
-  if (stage === 'cards') {
-    const missed = words.filter((w) => wrongTerms.has(w.term))
-    return (
-      <div className="space-y-3">
-        <div className="rounded-3xl border border-orange-200 bg-white p-5 shadow-sm">
-          <div className="text-center">
-            <div className="text-4xl" aria-hidden>
-              📚
-            </div>
-            <h3 className="mt-1 text-lg font-black text-gray-900">
-              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
-            </h3>
-            <p className="mt-1 text-sm font-semibold text-gray-500">Повторите пропущенные слова и пройдите новый раунд из {VOCAB_BATCH} вопросов.</p>
-          </div>
-          <div className="mt-4 space-y-2">
-            {missed.map((w) => (
-              <div key={w.term} className="flex items-center gap-3 rounded-2xl border border-teal-100 bg-teal-50/50 p-3">
-                <button
-                  type="button"
-                  onClick={() => speak(w.term, speechLang, speechRate)}
-                  aria-label={`Прослушать: ${w.term}`}
-                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-teal-500 text-white transition hover:bg-teal-600 active:scale-95"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-                <div className="min-w-0 flex-1">
-                  <div className="font-black text-gray-900">{w.term}</div>
-                  <div className="text-sm font-bold text-teal-700">{w.translations.join(', ')}</div>
-                </div>
-              </div>
-            ))}
-          </div>
-          <Button onClick={nextRound} className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
-            Пройти ещё {VOCAB_BATCH} вопросов →
-          </Button>
-        </div>
-      </div>
-    )
-  }
-
-  // ── Этап 2: тест (раунды по VOCAB_BATCH вопросов) ──
+  // ── Этап 2: тест-очередь (растёт на VOCAB_PENALTY слов за каждую ошибку) ──
   if (!q) {
     return (
       <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
@@ -656,10 +608,13 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
     <div className="space-y-3">
       <div className="flex items-center justify-between rounded-2xl bg-teal-50/80 px-4 py-2 text-xs font-black text-teal-700">
         <span>
-          Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
+          Слово {index + 1} из {queue.length} · в списке {words.length}
         </span>
-        <span>✓ {roundCorrect} в раунде</span>
+        <span>✓ {totalCorrect}</span>
       </div>
+      <p className="px-1 text-[11px] font-semibold text-gray-400">
+        За ошибку в очередь добавятся ещё {VOCAB_PENALTY} слов из списка, а пропущенное слово вернётся в конце.
+      </p>
       <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
         <QuestionCard
           q={quizQuestion}
@@ -682,7 +637,7 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
         {qPhase === 'revealed' && reveal && (
           <QuizReveal
             reveal={reveal}
-            nextLabel={index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+            nextLabel={index + 1 >= queue.length ? 'Завершить тест' : 'Далее →'}
             onNext={next}
           />
         )}

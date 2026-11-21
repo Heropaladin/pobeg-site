@@ -356,7 +356,9 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       const rest = (prev ?? []).filter((l) => l.id !== saved.id)
       return [saved, ...rest]
     })
-    setListId(saved.id)
+    // Новый/обновлённый список сразу выбираем для игры (мультивыбор списков)
+    setSourceMode('lists')
+    setListIds((prev) => (prev.includes(saved.id) ? prev : [...prev, saved.id]))
     setManagerEditId(null)
     setManagerOpen(false)
     // Свежий бэкап со словами — защита от сброса базы при обновлении приложения

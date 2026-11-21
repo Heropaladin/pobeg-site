@@ -1,0 +1,1521 @@
+     1→'use client'
+     2→
+     3→import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+     4→import { Button } from '@/components/ui/button'
+     5→import { Progress } from '@/components/ui/progress'
+     6→import { QuestionCard } from './question-card'
+     7→import { speak } from '@/lib/speech'
+     8→import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
+     9→import { api } from '@/lib/api'
+    10→import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
+    11→import { useToast } from '@/hooks/use-toast'
+    12→import { evaluateTextAnswer, type AnswerEvaluation } from '@/lib/answer-match'
+    13→import { sfx } from '@/lib/sound'
+    14→import type {
+    15→  IntroBody,
+    16→  LessonStepItem,
+    17→  QuestionItem,
+    18→  QuizBody,
+    19→  QuizQuestion,
+    20→  QuizRule,
+    21→  TheoryBody,
+    22→  TheorySection,
+    23→  UnitDetail,
+    24→  VocabTestBody,
+    25→  VocabWord,
+    26→  VocabularyBody,
+    27→} from '@/lib/types'
+    28→import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
+    29→
+    30→interface LessonStepperProps {
+    31→  unit: UnitDetail
+    32→  onStartPractice: (courseId: string, unitId: string) => void
+    33→}
+    34→
+    35→const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: string }> = {
+    36→  INTRO: { label: 'Обзор', icon: '🎯' },
+    37→  THEORY: { label: 'Теория', icon: '📘' },
+    38→  QUIZ: { label: 'Проверка', icon: '✏️' },
+    39→  VOCABULARY: { label: 'Вокабуляр', icon: '📖' },
+    40→  VOCAB_TEST: { label: 'Слова', icon: '🔤' },
+    41→}
+    42→
+    43→// Фрагменты в **двойных звёздочках** → жирный текст
+    44→function RichText({ text }: { text: string }) {
+    45→  const parts = text.split('**')
+    46→  return (
+    47→    <>
+    48→      {parts.map((p, i) =>
+    49→        i % 2 === 1 ? (
+    50→          <strong key={i} className="font-black text-gray-900">
+    51→            {p}
+    52→          </strong>
+    53→        ) : (
+    54→          <span key={i}>{p}</span>
+    55→        ),
+    56→      )}
+    57→    </>
+    58→  )
+    59→}
+    60→
+    61→// Тапабельный пример: английский текст озвучивается, серым — перевод
+    62→function ExampleLine({
+    63→  text,
+    64→  translation,
+    65→  speechLang,
+    66→  speechRate,
+    67→  size = 'md',
+    68→}: {
+    69→  text: string
+    70→  translation?: string
+    71→  speechLang: string
+    72→  speechRate: number
+    73→  size?: 'md' | 'sm'
+    74→}) {
+    75→  return (
+    76→    <li className="flex items-start gap-1.5">
+    77→      <button
+    78→        type="button"
+    79→        onClick={() => speak(text, speechLang, speechRate)}
+    80→        className={`text-left font-bold text-gray-800 transition hover:text-teal-600 ${size === 'sm' ? 'text-sm' : 'text-base'}`}
+    81→        aria-label={`Прослушать: ${text}`}
+    82→      >
+    83→        {text}
+    84→      </button>
+    85→      {translation && <span className={`text-gray-400 ${size === 'sm' ? 'text-xs' : 'text-sm'}`}>— {translation}</span>}
+    86→    </li>
+    87→  )
+    88→}
+    89→
+    90→// ─── Рендер теории ────────────────────────────────────────────────────────────
+    91→
+    92→function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speechLang: string; speechRate: number }) {
+    93→  return (
+    94→    <div className="space-y-4">
+    95→      {body.sections?.map((section: TheorySection, si) => (
+    96→        <div key={si} className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+    97→          {section.heading && (
+    98→            <h3 className="mb-2 flex items-center gap-2 text-base font-black text-teal-700">
+    99→              <span className="inline-block h-2 w-2 rounded-full bg-teal-400" aria-hidden />
+   100→              {section.heading}
+   101→            </h3>
+   102→          )}
+   103→
+   104→          {section.paragraphs?.map((p, i) => (
+   105→            <p key={i} className="mb-2 text-sm leading-relaxed text-gray-700 sm:text-base">
+   106→              <RichText text={p} />
+   107→            </p>
+   108→          ))}
+   109→
+   110→          {section.bullets && (
+   111→            <ul className="space-y-3">
+   112→              {section.bullets.map((b, i) => (
+   113→                <li key={i} className="rounded-2xl bg-orange-50/50 p-3">
+   114→                  <div className="flex flex-wrap items-baseline gap-x-2">
+   115→                    <span className="rounded-lg bg-teal-500 px-2.5 py-0.5 font-mono text-sm font-black text-white">{b.lead}</span>
+   116→                    <span className="text-sm text-gray-700 sm:text-base">{b.text}</span>
+   117→                  </div>
+   118→                  {b.examples && b.examples.length > 0 && (
+   119→                    <ul className="mt-2 space-y-1 border-l-2 border-teal-200 pl-3">
+   120→                      {b.examples.map((ex, i) => (
+   121→                        <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} size="sm" />
+   122→                      ))}
+   123→                    </ul>
+   124→                  )}
+   125→                </li>
+   126→              ))}
+   127→            </ul>
+   128→          )}
+   129→
+   130→          {section.examples && section.examples.length > 0 && (
+   131→            <ul className="mt-2 space-y-1 border-l-2 border-orange-200 pl-3">
+   132→              {section.examples.map((ex, i) => (
+   133→                <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} />
+   134→              ))}
+   135→            </ul>
+   136→          )}
+   137→
+   138→          {section.table && (
+   139→            <div className="mt-3 overflow-x-auto rounded-2xl ring-1 ring-orange-100">
+   140→              <table className="w-full min-w-[420px] border-collapse text-sm">
+   141→                <thead>
+   142→                  <tr className="bg-teal-50/80">
+   143→                    {section.table.headers.map((h, i) => (
+   144→                      <th key={i} className="px-3 py-2 text-left text-xs font-black uppercase tracking-wide text-teal-700">
+   145→                        {h}
+   146→                      </th>
+   147→                    ))}
+   148→                  </tr>
+   149→                </thead>
+   150→                <tbody>
+   151→                  {section.table.rows.map((row, ri) => (
+   152→                    <tr key={ri} className={ri % 2 === 1 ? 'bg-orange-50/30' : 'bg-white'}>
+   153→                      {row.map((cell, ci) => (
+   154→                        <td key={ci} className={`px-3 py-2 align-top ${ci === 0 ? 'font-bold text-gray-800' : 'text-gray-700'}`}>
+   155→                          {cell}
+   156→                        </td>
+   157→                      ))}
+   158→                    </tr>
+   159→                  ))}
+   160→                </tbody>
+   161→              </table>
+   162→            </div>
+   163→          )}
+   164→
+   165→          {section.callout && (
+   166→            <div className="mt-3 rounded-2xl border-l-4 border-orange-400 bg-orange-50/60 p-3">
+   167→              {section.callout.title && <div className="text-sm font-black text-orange-600">{section.callout.title}:</div>}
+   168→              <div className="text-sm italic text-gray-700">{section.callout.text}</div>
+   169→            </div>
+   170→          )}
+   171→        </div>
+   172→      ))}
+   173→    </div>
+   174→  )
+   175→}
+   176→
+   177→// ─── Обзор: два раскрывающихся блока-кнопки, чтобы не грузить страницу стеной текста ─────
+   178→
+   179→function IntroView({ body }: { body: IntroBody }) {
+   180→  const [open, setOpen] = useState({ learn: false, apply: false })
+   181→  const objectives = body.objectives ?? []
+   182→  const applications = body.applications ?? []
+   183→
+   184→  return (
+   185→    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+   186→      <p className="mb-3 text-sm font-semibold text-gray-500">
+   187→        Нажмите на кнопку — список раскроется. Так на экране только то, что вам сейчас нужно.
+   188→      </p>
+   189→
+   190→      {objectives.length > 0 && (
+   191→        <div className="mb-2.5">
+   192→          <button
+   193→            type="button"
+   194→            onClick={() => setOpen((o) => ({ ...o, learn: !o.learn }))}
+   195→            aria-expanded={open.learn}
+   196→            className="flex w-full items-center gap-3 rounded-2xl border-2 border-teal-100 bg-teal-50/50 px-4 py-3.5 font-black text-teal-700 transition hover:border-teal-300 hover:bg-teal-50"
+   197→          >
+   198→            <span className="text-xl" aria-hidden>
+   199→              🎓
+   200→            </span>
+   201→            <span className="flex-1 text-left">Чему вы научитесь</span>
+   202→            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-xs font-black text-teal-600">{objectives.length}</span>
+   203→            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.learn ? 'rotate-180' : ''}`} aria-hidden />
+   204→          </button>
+   205→          {open.learn && (
+   206→            <ul className="mt-2.5 space-y-2">
+   207→              {objectives.map((o, i) => (
+   208→                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-teal-50/50 p-3">
+   209→                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-500 text-white" aria-hidden>
+   210→                    <Check className="h-3.5 w-3.5" />
+   211→                  </span>
+   212→                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{o}</span>
+   213→                </li>
+   214→              ))}
+   215→            </ul>
+   216→          )}
+   217→        </div>
+   218→      )}
+   219→
+   220→      {applications.length > 0 && (
+   221→        <div>
+   222→          <button
+   223→            type="button"
+   224→            onClick={() => setOpen((o) => ({ ...o, apply: !o.apply }))}
+   225→            aria-expanded={open.apply}
+   226→            className="flex w-full items-center gap-3 rounded-2xl border-2 border-orange-100 bg-orange-50/50 px-4 py-3.5 font-black text-orange-600 transition hover:border-orange-300 hover:bg-orange-50"
+   227→          >
+   228→            <span className="text-xl" aria-hidden>
+   229→              🌍
+   230→            </span>
+   231→            <span className="flex-1 text-left">Где применить эти знания</span>
+   232→            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-black text-orange-600">{applications.length}</span>
+   233→            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.apply ? 'rotate-180' : ''}`} aria-hidden />
+   234→          </button>
+   235→          {open.apply && (
+   236→            <ul className="mt-2.5 space-y-2">
+   237→              {applications.map((a, i) => (
+   238→                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-orange-50/60 p-3">
+   239→                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-orange-400 text-white" aria-hidden>
+   240→                    <Globe className="h-3.5 w-3.5" />
+   241→                  </span>
+   242→                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{a}</span>
+   243→                </li>
+   244→              ))}
+   245→            </ul>
+   246→          )}
+   247→        </div>
+   248→      )}
+   249→    </div>
+   250→  )
+   251→}
+   252→
+   253→// ─── Вокабулярный шаг ─────────────────────────────────────────────────────────
+   254→
+   255→function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail }) {
+   256→  const settings = usePlayer((s) => s.settings)
+   257→  return (
+   258→    <div className="space-y-3">
+   259→      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+   260→        <div className="mb-3 flex items-center gap-3">
+   261→          <span className="grid h-12 w-12 place-items-center rounded-2xl bg-orange-100 text-2xl" aria-hidden>
+   262→            📖
+   263→          </span>
+   264→          <div>
+   265→            <h2 className="text-lg font-black text-gray-900">Ваш список фраз ({unit.words.length})</h2>
+   266→            <p className="text-xs text-gray-400">{body.intro || 'Нажмите 🔊, чтобы прослушать фразу'}</p>
+   267→          </div>
+   268→        </div>
+   269→        <div className="max-h-96 space-y-2 overflow-y-auto rounded-3xl bg-orange-50/30 p-3">
+   270→          {unit.words.map((w) => (
+   271→            <div key={w.id} className="flex items-start gap-3 rounded-2xl bg-white p-2 transition hover:bg-orange-50/60">
+   272→              <button
+   273→                type="button"
+   274→                onClick={() => playWordAudio(w, unit.course.speechLang, settings.speechRate)}
+   275→                aria-label={`Прослушать ${w.term}`}
+   276→                className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
+   277→              >
+   278→                <Volume2 className="h-4 w-4" />
+   279→              </button>
+   280→              <div className="min-w-0 flex-1">
+   281→                <div className="flex flex-wrap items-baseline gap-x-2">
+   282→                  <span className="font-black text-gray-900">{w.term}</span>
+   283→                  {w.audioUrl && (
+   284→                    <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-600" title="Озвучено голосом автора курса">
+   285→                      🎧 голос
+   286→                    </span>
+   287→                  )}
+   288→                </div>
+   289→                <div className="text-sm font-bold text-teal-700">{w.translation}</div>
+   290→                {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
+   291→              </div>
+   292→            </div>
+   293→          ))}
+   294→          {unit.words.length === 0 && (
+   295→            <p className="p-2 text-sm text-gray-400">В юните пока нет слов — добавьте их во вкладке «Редактор».</p>
+   296→          )}
+   297→        </div>
+   298→      </div>
+   299→    </div>
+   300→  )
+   301→}
+   302→
+   303→// ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ─────────────────────────
+   304→// Элементар не может знать слова, которые мы просим вставить в упражнениях.
+   305→// Сначала — карточки со словами (с озвучкой), затем тест: раунды по 5 вопросов
+   306→// в трёх форматах (выбор перевода, ввод по-английски, ввод по-русски). Ошибки
+   307→// собираются, между раундами показываются карточки пропущенных слов, раунд без
+   308→// ошибок завершает тест и открывает задания. Варианты перевода равнозначны:
+   309→// «cold» — холод или холодно, засчитывается любой.
+   310→
+   311→type VocabQKind = 'EN_RU_CHOICE' | 'RU_EN_INPUT' | 'EN_RU_INPUT'
+   312→
+   313→interface VocabQ {
+   314→  key: string
+   315→  term: string
+   316→  translations: string[]
+   317→  kind: VocabQKind
+   318→  prompt: string
+   319→  options: string[] | null
+   320→  answer: string
+   321→}
+   322→
+   323→const VOCAB_BATCH = 5
+   324→
+   325→function pickTranslation(word: VocabWord): string {
+   326→  const list = word.translations.length > 0 ? word.translations : ['']
+   327→  return list[Math.floor(Math.random() * list.length)] ?? list[0]
+   328→}
+   329→
+   330→// Вопрос по слову: случайный формат, отличный от прошлого (похожие, но другие вопросы)
+   331→function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, translationsPool: string[]): VocabQ {
+   332→  const kinds: VocabQKind[] = ['EN_RU_CHOICE', 'RU_EN_INPUT', 'EN_RU_INPUT']
+   333→  const candidates = kinds.filter((k) => k !== prevKind)
+   334→  const kind = candidates[Math.floor(Math.random() * candidates.length)]
+   335→  const salt = Math.random().toString(36).slice(2, 8)
+   336→
+   337→  if (kind === 'EN_RU_CHOICE') {
+   338→    const correct = pickTranslation(word)
+   339→    const used = new Set([correct.toLowerCase()])
+   340→    const options: string[] = []
+   341→    for (const t of shuffleArr(translationsPool)) {
+   342→      if (options.length >= 3) break
+   343→      const key = t.toLowerCase()
+   344→      if (used.has(key)) continue
+   345→      used.add(key)
+   346→      options.push(t)
+   347→    }
+   348→    return {
+   349→      key: `${word.term}|choice|${salt}`,
+   350→      term: word.term,
+   351→      translations: word.translations,
+   352→      kind,
+   353→      prompt: `Как переводится «${word.term}»?`,
+   354→      options: shuffleArr([correct, ...options]),
+   355→      answer: correct,
+   356→    }
+   357→  }
+   358→  if (kind === 'RU_EN_INPUT') {
+   359→    return {
+   360→      key: `${word.term}|ru-en|${salt}`,
+   361→      term: word.term,
+   362→      translations: word.translations,
+   363→      kind,
+   364→      prompt: `Как сказать по-английски: ${word.translations.join(', ')}?`,
+   365→      options: null,
+   366→      answer: word.term,
+   367→    }
+   368→  }
+   369→  return {
+   370→    key: `${word.term}|en-ru|${salt}`,
+   371→    term: word.term,
+   372→    translations: word.translations,
+   373→    kind,
+   374→    prompt: `Переведите на русский: ${word.term}`,
+   375→    options: null,
+   376→    answer: word.translations.join('|'),
+   377→  }
+   378→}
+   379→
+   380→// Составление раунда: приоритет — слова, где ошиблись в прошлом раунде,
+   381→// затем ещё не отвеченные верно, затем повторение освоенного
+   382→function buildVocabRound(
+   383→  all: VocabWord[],
+   384→  priorityTerms: Set<string>,
+   385→  correctTerms: Set<string>,
+   386→  lastRoundTerms: Set<string>,
+   387→  prevKindByTerm: Map<string, VocabQKind>,
+   388→): VocabQ[] {
+   389→  const translationsPool = Array.from(new Set(all.flatMap((w) => w.translations)))
+   390→  const chosen: VocabWord[] = []
+   391→  const push = (list: VocabWord[], max?: number) => {
+   392→    for (const w of shuffleArr(list)) {
+   393→      if (chosen.length >= VOCAB_BATCH) return
+   394→      if (max !== undefined && max <= 0) return
+   395→      if (chosen.some((c) => c.term === w.term)) continue
+   396→      chosen.push(w)
+   397→      if (max !== undefined) max -= 1
+   398→    }
+   399→  }
+   400→  push(all.filter((w) => priorityTerms.has(w.term)), 2)
+   401→  push(all.filter((w) => !lastRoundTerms.has(w.term) && !correctTerms.has(w.term)))
+   402→  push(all.filter((w) => !lastRoundTerms.has(w.term) && correctTerms.has(w.term)), 2)
+   403→  if (chosen.length < VOCAB_BATCH) push(all.filter((w) => !lastRoundTerms.has(w.term)))
+   404→  if (chosen.length < VOCAB_BATCH) push(all)
+   405→  return chosen.map((w) => makeVocabQuestion(w, prevKindByTerm.get(w.term), translationsPool))
+   406→}
+   407→
+   408→interface VocabTestProps {
+   409→  body: VocabTestBody
+   410→  speechLang: string
+   411→  speechRate: number
+   412→  onFinish: (correct: number, total: number) => void
+   413→}
+   414→
+   415→function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProps) {
+   416→  const settings = usePlayer((s) => s.settings)
+   417→  const words = body.words ?? []
+   418→  const [stage, setStage] = useState<'study' | 'test' | 'cards' | 'done'>('study')
+   419→  const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
+   420→  const [roundNumber, setRoundNumber] = useState(1)
+   421→  const [queue, setQueue] = useState<VocabQ[]>([])
+   422→  const [index, setIndex] = useState(0)
+   423→  const [selected, setSelected] = useState<string | null>(null)
+   424→  const [typed, setTyped] = useState('')
+   425→  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
+   426→  const [roundCorrect, setRoundCorrect] = useState(0)
+   427→  const [wrongTerms, setWrongTerms] = useState<Set<string>>(new Set())
+   428→  const [totalCorrect, setTotalCorrect] = useState(0)
+   429→  const [totalAnswered, setTotalAnswered] = useState(0)
+   430→  const correctTerms = useRef<Set<string>>(new Set())
+   431→  const lastRoundTerms = useRef<Set<string>>(new Set())
+   432→  const priorityTerms = useRef<Set<string>>(new Set())
+   433→  const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
+   434→
+   435→  const soundOn = settings.sound
+   436→  const q = queue[index]
+   437→
+   438→  const startTest = () => {
+   439→    correctTerms.current = new Set()
+   440→    lastRoundTerms.current = new Set()
+   441→    priorityTerms.current = new Set()
+   442→    prevKindByTerm.current = new Map()
+   443→    setRoundNumber(1)
+   444→    setQueue(buildVocabRound(words, new Set(), new Set(), new Set(), new Map()))
+   445→    setIndex(0)
+   446→    setQPhase('answering')
+   447→    setSelected(null)
+   448→    setTyped('')
+   449→    setReveal(null)
+   450→    setRoundCorrect(0)
+   451→    setWrongTerms(new Set())
+   452→    setTotalCorrect(0)
+   453→    setTotalAnswered(0)
+   454→    setStage('test')
+   455→    if (soundOn) sfx.start()
+   456→  }
+   457→
+   458→  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+   459→    if (qPhase !== 'answering' || !q) return
+   460→    setReveal({
+   461→      correct: isCorrect,
+   462→      strict: evaluation ? evaluation.strict : true,
+   463→      answer: q.answer,
+   464→      explanation: `${q.term} — ${q.translations.join(', ')}`,
+   465→      typed: answer,
+   466→      evaluation,
+   467→    })
+   468→    setQPhase('revealed')
+   469→    setTotalAnswered((n) => n + 1)
+   470→    prevKindByTerm.current.set(q.term, q.kind)
+   471→    if (isCorrect) {
+   472→      setTotalCorrect((n) => n + 1)
+   473→      setRoundCorrect((n) => n + 1)
+   474→      correctTerms.current.add(q.term)
+   475→      priorityTerms.current.delete(q.term)
+   476→    } else {
+   477→      priorityTerms.current.add(q.term)
+   478→      setWrongTerms((prev) => new Set(prev).add(q.term))
+   479→    }
+   480→    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+   481→  }
+   482→
+   483→  const next = () => {
+   484→    if (index + 1 < queue.length) {
+   485→      setIndex((i) => i + 1)
+   486→      setQPhase('answering')
+   487→      setSelected(null)
+   488→      setTyped('')
+   489→      setReveal(null)
+   490→      return
+   491→    }
+   492→    // Раунд завершён
+   493→    lastRoundTerms.current = new Set(queue.map((x) => x.term))
+   494→    if (wrongTerms.size === 0) {
+   495→      setStage('done')
+   496→      onFinish(totalCorrect, totalAnswered)
+   497→      if (soundOn) sfx.finish()
+   498→    } else {
+   499→      setStage('cards')
+   500→    }
+   501→  }
+   502→
+   503→  const nextRound = () => {
+   504→    setRoundNumber((n) => n + 1)
+   505→    setQueue(
+   506→      buildVocabRound(words, priorityTerms.current, correctTerms.current, lastRoundTerms.current, prevKindByTerm.current),
+   507→    )
+   508→    setIndex(0)
+   509→    setQPhase('answering')
+   510→    setSelected(null)
+   511→    setTyped('')
+   512→    setReveal(null)
+   513→    setRoundCorrect(0)
+   514→    setWrongTerms(new Set())
+   515→    setStage('test')
+   516→  }
+   517→
+   518→  if (words.length === 0) {
+   519→    return (
+   520→      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+   521→        Для теста пока нет слов.
+   522→      </div>
+   523→    )
+   524→  }
+   525→
+   526→  // ── Этап 1: изучение слов ──
+   527→  if (stage === 'study') {
+   528→    return (
+   529→      <div className="space-y-3">
+   530→        <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+   531→          <div className="mb-1 flex items-center gap-3">
+   532→            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-teal-100 text-2xl" aria-hidden>
+   533→              🔤
+   534→            </span>
+   535→            <div>
+   536→              <h2 className="text-lg font-black text-gray-900">Слова юнита ({words.length})</h2>
+   537→              <p className="text-xs text-gray-400">
+   538→                Они понадобятся в заданиях — познакомьтесь с ними до проверки. Нажмите на слово, чтобы прослушать.
+   539→              </p>
+   540→            </div>
+   541→          </div>
+   542→          {body.intro && <p className="mt-2 rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{body.intro}</p>}
+   543→
+   544→          <div className="nice-scroll mt-3 max-h-96 space-y-1.5 overflow-y-auto rounded-2xl bg-orange-50/30 p-3">
+   545→            {words.map((w) => (
+   546→              <div key={w.term} className="flex items-start gap-2 rounded-xl bg-white p-2 transition hover:bg-orange-50/60">
+   547→                <button
+   548→                  type="button"
+   549→                  onClick={() => speak(w.term, speechLang, speechRate)}
+   550→                  aria-label={`Прослушать: ${w.term}`}
+   551→                  className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
+   552→                >
+   553→                  <Volume2 className="h-3.5 w-3.5" />
+   554→                </button>
+   555→                <div className="min-w-0 flex-1">
+   556→                  <span className="font-black text-gray-900">{w.term}</span>
+   557→                  <span className="ml-2 text-sm font-bold text-teal-700">{w.translations.join(', ')}</span>
+   558→                </div>
+   559→              </div>
+   560→            ))}
+   561→          </div>
+   562→        </div>
+   563→        <Button
+   564→          onClick={startTest}
+   565→          className="h-12 w-full rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
+   566→        >
+   567→          Пройти тест слов →
+   568→        </Button>
+   569→      </div>
+   570→    )
+   571→  }
+   572→
+   573→  // ── Этап 4: тест пройден ──
+   574→  if (stage === 'done') {
+   575→    const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+   576→    return (
+   577→      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+   578→        <div className="text-5xl" aria-hidden>
+   579→          {pct >= 80 ? '🔤' : '💪'}
+   580→        </div>
+   581→        <h3 className="mt-2 text-xl font-black text-gray-900">Слова выучены!</h3>
+   582→        <p className="mt-1 font-bold text-gray-600">
+   583→          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+   584→        </p>
+   585→        <p className="mt-1 text-sm text-gray-400">
+   586→          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
+   587→        </p>
+   588→        <p className="mt-2 text-sm font-semibold text-teal-700">Теперь эти слова встретятся в заданиях юнита.</p>
+   589→      </div>
+   590→    )
+   591→  }
+   592→
+   593→  // ── Этап 3: карточки пропущенных слов между раундами ──
+   594→  if (stage === 'cards') {
+   595→    const missed = words.filter((w) => wrongTerms.has(w.term))
+   596→    return (
+   597→      <div className="space-y-3">
+   598→        <div className="rounded-3xl border border-orange-200 bg-white p-5 shadow-sm">
+   599→          <div className="text-center">
+   600→            <div className="text-4xl" aria-hidden>
+   601→              📚
+   602→            </div>
+   603→            <h3 className="mt-1 text-lg font-black text-gray-900">
+   604→              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
+   605→            </h3>
+   606→            <p className="mt-1 text-sm font-semibold text-gray-500">Повторите пропущенные слова и пройдите новый раунд из {VOCAB_BATCH} вопросов.</p>
+   607→          </div>
+   608→          <div className="mt-4 space-y-2">
+   609→            {missed.map((w) => (
+   610→              <div key={w.term} className="flex items-center gap-3 rounded-2xl border border-teal-100 bg-teal-50/50 p-3">
+   611→                <button
+   612→                  type="button"
+   613→                  onClick={() => speak(w.term, speechLang, speechRate)}
+   614→                  aria-label={`Прослушать: ${w.term}`}
+   615→                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-teal-500 text-white transition hover:bg-teal-600 active:scale-95"
+   616→                >
+   617→                  <Volume2 className="h-4 w-4" />
+   618→                </button>
+   619→                <div className="min-w-0 flex-1">
+   620→                  <div className="font-black text-gray-900">{w.term}</div>
+   621→                  <div className="text-sm font-bold text-teal-700">{w.translations.join(', ')}</div>
+   622→                </div>
+   623→              </div>
+   624→            ))}
+   625→          </div>
+   626→          <Button onClick={nextRound} className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
+   627→            Пройти ещё {VOCAB_BATCH} вопросов →
+   628→          </Button>
+   629→        </div>
+   630→      </div>
+   631→    )
+   632→  }
+   633→
+   634→  // ── Этап 2: тест (раунды по VOCAB_BATCH вопросов) ──
+   635→  if (!q) {
+   636→    return (
+   637→      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+   638→        Для теста пока нет вопросов.
+   639→      </div>
+   640→    )
+   641→  }
+   642→
+   643→  const quizQuestion: QuizQuestion = {
+   644→    id: q.key,
+   645→    type: q.kind === 'EN_RU_CHOICE' ? 'MULTIPLE_CHOICE' : 'TEXT_INPUT',
+   646→    topic: 'VOCABULARY',
+   647→    prompt: q.prompt,
+   648→    options: q.options,
+   649→    audioText: q.term,
+   650→    speechLang,
+   651→    correctAnswer: q.answer,
+   652→    explanation: '',
+   653→  }
+   654→
+   655→  return (
+   656→    <div className="space-y-3">
+   657→      <div className="flex items-center justify-between rounded-2xl bg-teal-50/80 px-4 py-2 text-xs font-black text-teal-700">
+   658→        <span>
+   659→          Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
+   660→        </span>
+   661→        <span>✓ {roundCorrect} в раунде</span>
+   662→      </div>
+   663→      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+   664→        <QuestionCard
+   665→          q={quizQuestion}
+   666→          phase={qPhase}
+   667→          selected={selected}
+   668→          typed={typed}
+   669→          revealedAnswer={reveal?.answer}
+   670→          onSelect={(option) => {
+   671→            if (qPhase !== 'answering') return
+   672→            setSelected(option)
+   673→            settle(option === q.answer, option)
+   674→          }}
+   675→          onTypedChange={setTyped}
+   676→          onSubmitTyped={() => {
+   677→            const ev = evaluateTextAnswer(typed, q.answer)
+   678→            settle(ev.correct, typed, ev)
+   679→          }}
+   680→          onReplay={() => speak(q.term, speechLang, speechRate)}
+   681→        />
+   682→        {qPhase === 'revealed' && reveal && (
+   683→          <QuizReveal
+   684→            reveal={reveal}
+   685→            nextLabel={index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+   686→            onNext={next}
+   687→          />
+   688→        )}
+   689→      </div>
+   690→      <div className="flex items-center gap-3">
+   691→        <span className="shrink-0 text-xs font-bold text-gray-400">
+   692→          {index + 1}/{queue.length}
+   693→        </span>
+   694→        <Progress value={(index / queue.length) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+   695→        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {totalCorrect}</span>
+   696→      </div>
+   697→    </div>
+   698→  )
+   699→}
+   700→
+   701→// ─── Шаг-проверка: лёгкий встроенный квиз ─────────────────────────────────────
+   702→
+   703→interface LessonQuizProps {
+   704→  questions: QuizQuestion[]
+   705→  intro?: string
+   706→  onFinish: (correct: number, total: number) => void
+   707→}
+   708→
+   709→function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
+   710→  const settings = usePlayer((s) => s.settings)
+   711→  const addMistakes = usePlayer((s) => s.addMistakes)
+   712→  const clearMistake = usePlayer((s) => s.clearMistake)
+   713→  const [index, setIndex] = useState(0)
+   714→  const [phase, setPhase] = useState<'answering' | 'revealed'>('answering')
+   715→  const [selected, setSelected] = useState<string | null>(null)
+   716→  const [typed, setTyped] = useState('')
+   717→  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
+   718→  const [correctCount, setCorrectCount] = useState(0)
+   719→  const [finished, setFinished] = useState(false)
+   720→
+   721→  const q = questions[index]
+   722→  const total = questions.length
+   723→  const soundOn = settings.sound
+   724→
+   725→  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+   726→    if (phase === 'revealed' || !q) return
+   727→    setReveal({
+   728→      correct: isCorrect,
+   729→      strict: evaluation ? evaluation.strict : true,
+   730→      answer: q.correctAnswer ?? '',
+   731→      explanation: q.explanation ?? '',
+   732→      typed: answer,
+   733→      evaluation,
+   734→    })
+   735→    setPhase('revealed')
+   736→    if (isCorrect) {
+   737→      setCorrectCount((c) => c + 1)
+   738→      clearMistake(q.id)
+   739→    } else {
+   740→      addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+   741→    }
+   742→    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+   743→    stopQuestionAudio()
+   744→  }
+   745→
+   746→  // Озвучка аудирования (если в проверку попали listening-вопросы)
+   747→  useEffect(() => {
+   748→    if (!q || q.type !== 'LISTENING' || phase !== 'answering') return
+   749→    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, settings.speechRate), 350)
+   750→    return () => clearTimeout(t)
+   751→  }, [index])
+   752→
+   753→  const next = () => {
+   754→    if (index + 1 >= total) {
+   755→      setFinished(true)
+   756→      onFinish(correctCount + 0, total)
+   757→      if (soundOn) sfx.finish()
+   758→    } else {
+   759→      setIndex((i) => i + 1)
+   760→      setPhase('answering')
+   761→      setSelected(null)
+   762→      setTyped('')
+   763→      setReveal(null)
+   764→    }
+   765→  }
+   766→
+   767→  if (!q) {
+   768→    return (
+   769→      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+   770→        Для проверки пока нет вопросов.
+   771→      </div>
+   772→    )
+   773→  }
+   774→
+   775→  if (finished) {
+   776→    const pct = total ? Math.round((correctCount / total) * 100) : 0
+   777→    return (
+   778→      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+   779→        <div className="text-5xl" aria-hidden>
+   780→          {pct >= 80 ? '🏆' : pct >= 50 ? '💪' : '📚'}
+   781→        </div>
+   782→        <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
+   783→        <p className="mt-1 font-bold text-gray-600">
+   784→          Верно {correctCount} из {total} ({pct}%)
+   785→        </p>
+   786→        <p className="mt-2 text-sm text-gray-400">{pct >= 80 ? 'Отлично — можно двигаться дальше!' : 'Ничего страшного: нажмите «Назад» и повторите шаги теории.'}</p>
+   787→      </div>
+   788→    )
+   789→  }
+   790→
+   791→  return (
+   792→    <div className="space-y-3">
+   793→      {intro && index === 0 && phase === 'answering' && (
+   794→        <p className="rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{intro}</p>
+   795→      )}
+   796→      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+   797→        <QuestionCard
+   798→          q={q}
+   799→          phase={phase}
+   800→          selected={selected}
+   801→          typed={typed}
+   802→          revealedAnswer={reveal?.answer}
+   803→          onSelect={(option) => {
+   804→            if (phase !== 'answering') return
+   805→            setSelected(option)
+   806→            settle(option === q.correctAnswer, option)
+   807→          }}
+   808→          onTypedChange={setTyped}
+   809→          onSubmitTyped={() => {
+   810→            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+   811→            settle(ev.correct, typed, ev)
+   812→          }}
+   813→          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
+   814→        />
+   815→        {phase === 'revealed' && reveal && (
+   816→          <QuizReveal
+   817→            reveal={reveal}
+   818→            nextLabel={index + 1 >= total ? 'Завершить проверку' : 'Далее →'}
+   819→            onNext={next}
+   820→          />
+   821→        )}
+   822→      </div>
+   823→      <div className="flex items-center gap-3">
+   824→        <span className="shrink-0 text-xs font-bold text-gray-400">
+   825→          {index + 1}/{total}
+   826→        </span>
+   827→        <Progress value={(index / total) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+   828→        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {correctCount}</span>
+   829→      </div>
+   830→    </div>
+   831→  )
+   832→}
+   833→
+   834→// ─── Шаг-проверка с адаптивным пулом: раунды по N вопросов ───────────────────
+   835→// Ученик отвечает на batchSize вопросов за раунд. Если в раунде есть ошибки —
+   836→// показываем правила, которые надо знать, и даём новый раунд из похожих, но
+   837→// других вопросов (приоритет — вопросы «слабых» правил). Раунд без ошибок
+   838→// завершает проверку.
+   839→
+   840→// Эталон с вариантами через «|» показываем красиво: «I'm working или I am working»
+   841→function formatAnswer(answer: string): string {
+   842→  return String(answer ?? '')
+   843→    .split('|')
+   844→    .map((s) => s.trim())
+   845→    .filter(Boolean)
+   846→    .join(' или ')
+   847→}
+   848→
+   849→// Данные результата вопроса: верность + мягкие расхождения (артикли, слова-маячки)
+   850→interface QuizRevealData {
+   851→  correct: boolean
+   852→  strict: boolean
+   853→  answer: string
+   854→  explanation: string
+   855→  typed: string
+   856→  evaluation: AnswerEvaluation | null
+   857→}
+   858→
+   859→// Единый блок результата: строго верно / засчитано с подсветкой мелочей / ошибка.
+   860→// Мягкая засчитка: костяк предложения верный (предмет урока), расхождения —
+   861→// артикли и лишние слова-маячки. Они подсвечиваются волнистой линией и объясняются,
+   862→// но не роняют ответ — элементар не знает артиклей на этом этапе.
+   863→function QuizReveal({ reveal, nextLabel, onNext }: { reveal: QuizRevealData; nextLabel: string; onNext: () => void }) {
+   864→  const soft = reveal.correct && !reveal.strict && reveal.evaluation
+   865→  const typedWords = soft ? reveal.typed.split(/\s+/).filter(Boolean) : []
+   866→  return (
+   867→    <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
+   868→      <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
+   869→        {reveal.correct ? (soft ? '✓ Засчитано!' : '✓ Верно!') : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
+   870→      </div>
+   871→
+   872→      {soft && (
+   873→        <div className="mt-2 rounded-2xl border border-amber-200 bg-amber-50 p-3">
+   874→          <div className="text-[11px] font-black uppercase tracking-wide text-amber-600">
+   875→            Грамматика урока верная — мелочи подсвечены и не считаются ошибкой
+   876→          </div>
+   877→          <p className="mt-1.5 text-base font-bold leading-relaxed text-gray-800" aria-label="Ваш ответ с подсветкой мелких расхождений">
+   878→            {typedWords.map((w, i) => {
+   879→              const isSoft = reveal.evaluation?.softWordIndexes.includes(i) ?? false
+   880→              return (
+   881→                <span key={i}>
+   882→                  <span
+   883→                    className={
+   884→                      isSoft
+   885→                        ? 'rounded bg-amber-200/80 px-1 underline decoration-amber-500 decoration-wavy decoration-2 underline-offset-4'
+   886→                        : undefined
+   887→                    }
+   888→                  >
+   889→                    {w}
+   890→                  </span>{' '}
+   891→                </span>
+   892→              )
+   893→            })}
+   894→          </p>
+   895→          <ul className="mt-2 space-y-1">
+   896→            {reveal.evaluation?.issues.map((issue, i) => (
+   897→              <li key={i} className="text-xs font-semibold leading-snug text-amber-700">
+   898→                {issue.message}
+   899→              </li>
+   900→            ))}
+   901→          </ul>
+   902→          {reveal.evaluation?.matched && (
+   903→            <div className="mt-1.5 text-xs font-bold text-gray-500">В учебнике: {reveal.evaluation.matched}</div>
+   904→          )}
+   905→        </div>
+   906→      )}
+   907→
+   908→      {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
+   909→      <div className="mt-3 text-center">
+   910→        <Button onClick={onNext} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
+   911→          {nextLabel}
+   912→        </Button>
+   913→      </div>
+   914→    </div>
+   915→  )
+   916→}
+   917→
+   918→function shuffleArr<T>(arr: T[]): T[] {
+   919→  const a = [...arr]
+   920→  for (let i = a.length - 1; i > 0; i--) {
+   921→    const j = Math.floor(Math.random() * (i + 1))
+   922→    ;[a[i], a[j]] = [a[j], a[i]]
+   923→  }
+   924→  return a
+   925→}
+   926→
+   927→/**
+   928→ * Составление раунда из пула:
+   929→ *  1. «Слабые» правила (ошибки прошлого раунда), ещё не отвеченные верно — до 2 шт.
+   930→ *  2. Свежие вопросы (ни разу не отвечены верно) — остальное.
+   931→ *  3. Закрепление слабого правила (уже отвечено верно) — до 1 шт.
+   932→ *  4. Повторение освоенного — если не хватает нового.
+   933→ * Вопросы последнего раунда не повторяются, чтобы не решать одно и то же подряд.
+   934→ */
+   935→function buildRound(
+   936→  pool: QuizQuestion[],
+   937→  weakTags: string[],
+   938→  correctEver: Set<string>,
+   939→  lastRound: Set<string>,
+   940→  size: number,
+   941→): QuizQuestion[] {
+   942→  const candidates = pool.filter((q) => !lastRound.has(q.id))
+   943→  const weak = new Set(weakTags)
+   944→  const isWeak = (q: QuizQuestion) => Boolean(q.ruleTag) && weak.has(q.ruleTag!)
+   945→  const chosen: QuizQuestion[] = []
+   946→  const chosenIds = new Set<string>()
+   947→  const push = (list: QuizQuestion[], max?: number) => {
+   948→    for (const q of list) {
+   949→      if (chosen.length >= size) return
+   950→      if (max !== undefined && max <= 0) return
+   951→      if (chosenIds.has(q.id)) continue
+   952→      chosenIds.add(q.id)
+   953→      chosen.push(q)
+   954→      if (max !== undefined) max -= 1
+   955→    }
+   956→  }
+   957→  push(shuffleArr(candidates.filter((q) => isWeak(q) && !correctEver.has(q.id))), 2)
+   958→  push(shuffleArr(candidates.filter((q) => !isWeak(q) && !correctEver.has(q.id))))
+   959→  push(shuffleArr(candidates.filter((q) => isWeak(q) && correctEver.has(q.id))), 1)
+   960→  push(shuffleArr(candidates.filter((q) => !isWeak(q) && correctEver.has(q.id))))
+   961→  if (chosen.length < size) push(shuffleArr(pool)) // пул исчерпан — добираем любыми
+   962→  return chosen
+   963→}
+   964→
+   965→interface AdaptiveQuizProps {
+   966→  questions: QuizQuestion[]
+   967→  rules: QuizRule[]
+   968→  batchSize: number
+   969→  intro?: string
+   970→  speechLang: string
+   971→  speechRate: number
+   972→  onFinish: (correct: number, total: number) => void
+   973→}
+   974→
+   975→function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish }: AdaptiveQuizProps) {
+   976→  const settings = usePlayer((s) => s.settings)
+   977→  const addMistakes = usePlayer((s) => s.addMistakes)
+   978→  const clearMistake = usePlayer((s) => s.clearMistake)
+   979→  const [roundNumber, setRoundNumber] = useState(1)
+   980→  const [queue, setQueue] = useState<QuizQuestion[]>(() => buildRound(questions, [], new Set(), new Set(), batchSize))
+   981→  const [index, setIndex] = useState(0)
+   982→  const [phase, setPhase] = useState<'answering' | 'revealed' | 'rules' | 'finished'>('answering')
+   983→  const [selected, setSelected] = useState<string | null>(null)
+   984→  const [typed, setTyped] = useState('')
+   985→  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
+   986→  const [roundCorrect, setRoundCorrect] = useState(0)
+   987→  const [wrongTags, setWrongTags] = useState<string[]>([])
+   988→  const [shownRules, setShownRules] = useState<QuizRule[]>([])
+   989→  const [totalCorrect, setTotalCorrect] = useState(0)
+   990→  const [totalAnswered, setTotalAnswered] = useState(0)
+   991→  const correctEver = useRef<Set<string>>(new Set())
+   992→  const lastRound = useRef<Set<string>>(new Set())
+   993→
+   994→  const q = queue[index]
+   995→  const soundOn = settings.sound
+   996→
+   997→  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+   998→    if (phase !== 'answering' || !q) return
+   999→    setReveal({
+  1000→      correct: isCorrect,
+  1001→      strict: evaluation ? evaluation.strict : true,
+  1002→      answer: q.correctAnswer ?? '',
+  1003→      explanation: q.explanation ?? '',
+  1004→      typed: answer,
+  1005→      evaluation,
+  1006→    })
+  1007→    setPhase('revealed')
+  1008→    setTotalAnswered((n) => n + 1)
+  1009→    if (isCorrect) {
+  1010→      setTotalCorrect((n) => n + 1)
+  1011→      setRoundCorrect((n) => n + 1)
+  1012→      correctEver.current.add(q.id)
+  1013→      clearMistake(q.id)
+  1014→    } else {
+  1015→      addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+  1016→      if (q.ruleTag) setWrongTags((tags) => (tags.includes(q.ruleTag!) ? tags : [...tags, q.ruleTag!]))
+  1017→    }
+  1018→    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+  1019→    stopQuestionAudio()
+  1020→  }
+  1021→
+  1022→  // Озвучка аудирования (если в раунде попались listening-вопросы)
+  1023→  useEffect(() => {
+  1024→    if (!q || q.type !== 'LISTENING' || phase !== 'answering') return
+  1025→    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, settings.speechRate), 350)
+  1026→    return () => clearTimeout(t)
+  1027→  }, [queue, index, phase])
+  1028→
+  1029→  const next = () => {
+  1030→    if (index + 1 < queue.length) {
+  1031→      setIndex((i) => i + 1)
+  1032→      setPhase('answering')
+  1033→      setSelected(null)
+  1034→      setTyped('')
+  1035→      setReveal(null)
+  1036→      return
+  1037→    }
+  1038→    // Раунд завершён
+  1039→    lastRound.current = new Set(queue.map((x) => x.id))
+  1040→    if (wrongTags.length === 0) {
+  1041→      // Раунд без ошибок — проверка пройдена
+  1042→      setPhase('finished')
+  1043→      onFinish(totalCorrect, totalAnswered)
+  1044→      if (soundOn) sfx.finish()
+  1045→    } else {
+  1046→      const tags = new Set(wrongTags)
+  1047→      setShownRules(rules.filter((r) => tags.has(r.tag)))
+  1048→      setPhase('rules')
+  1049→    }
+  1050→  }
+  1051→
+  1052→  const startNextRound = () => {
+  1053→    setRoundNumber((n) => n + 1)
+  1054→    setQueue(buildRound(questions, wrongTags, correctEver.current, lastRound.current, batchSize))
+  1055→    setIndex(0)
+  1056→    setPhase('answering')
+  1057→    setSelected(null)
+  1058→    setTyped('')
+  1059→    setReveal(null)
+  1060→    setRoundCorrect(0)
+  1061→    setWrongTags([])
+  1062→    setShownRules([])
+  1063→  }
+  1064→
+  1065→  if (!q) {
+  1066→    return (
+  1067→      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+  1068→        Для проверки пока нет вопросов.
+  1069→      </div>
+  1070→    )
+  1071→  }
+  1072→
+  1073→  if (phase === 'finished') {
+  1074→    const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+  1075→    return (
+  1076→      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+  1077→        <div className="text-5xl" aria-hidden>
+  1078→          {pct >= 80 ? '🏆' : pct >= 50 ? '💪' : '📚'}
+  1079→        </div>
+  1080→        <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
+  1081→        <p className="mt-1 font-bold text-gray-600">
+  1082→          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+  1083→        </p>
+  1084→        <p className="mt-1 text-sm text-gray-400">
+  1085→          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
+  1086→        </p>
+  1087→      </div>
+  1088→    )
+  1089→  }
+  1090→
+  1091→  if (phase === 'rules') {
+  1092→    return (
+  1093→      <div className="space-y-3">
+  1094→        <div className="rounded-3xl border border-orange-200 bg-white p-5 shadow-sm">
+  1095→          <div className="text-center">
+  1096→            <div className="text-4xl" aria-hidden>
+  1097→              📚
+  1098→            </div>
+  1099→            <h3 className="mt-1 text-lg font-black text-gray-900">
+  1100→              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
+  1101→            </h3>
+  1102→            <p className="mt-1 text-sm font-semibold text-gray-500">
+  1103→              Повторите правила, которые нужно знать, и пройдите новый раунд из {batchSize} похожих вопросов.
+  1104→            </p>
+  1105→          </div>
+  1106→          <div className="mt-4 space-y-3">
+  1107→            {shownRules.map((rule) => (
+  1108→              <div key={rule.tag} className="rounded-2xl border border-teal-100 bg-teal-50/50 p-4">
+  1109→                <div className="font-black text-teal-800">{rule.title}</div>
+  1110→                <div className="mt-1 text-sm leading-relaxed text-gray-700">
+  1111→                  <RichText text={rule.text} />
+  1112→                </div>
+  1113→                {rule.examples && rule.examples.length > 0 && (
+  1114→                  <ul className="mt-2 space-y-1">
+  1115→                    {rule.examples.map((ex) => {
+  1116→                      const dash = ex.indexOf(' — ')
+  1117→                      const en = dash > 0 ? ex.slice(0, dash) : ex
+  1118→                      const ru = dash > 0 ? ex.slice(dash + 3) : ''
+  1119→                      return (
+  1120→                        <li key={ex} className="flex items-start gap-1.5 text-sm">
+  1121→                          <button
+  1122→                            type="button"
+  1123→                            onClick={() => speak(en, speechLang, speechRate)}
+  1124→                            className="text-left font-bold text-gray-800 transition hover:text-teal-600"
+  1125→                            aria-label={`Прослушать: ${en}`}
+  1126→                          >
+  1127→                            {en}
+  1128→                          </button>
+  1129→                          {ru && <span className="text-gray-400">— {ru}</span>}
+  1130→                        </li>
+  1131→                      )
+  1132→                    })}
+  1133→                  </ul>
+  1134→                )}
+  1135→              </div>
+  1136→            ))}
+  1137→          </div>
+  1138→          <Button
+  1139→            onClick={startNextRound}
+  1140→            className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+  1141→          >
+  1142→            Пройти ещё {batchSize} вопросов →
+  1143→          </Button>
+  1144→        </div>
+  1145→      </div>
+  1146→    )
+  1147→  }
+  1148→
+  1149→  return (
+  1150→    <div className="space-y-3">
+  1151→      {intro && roundNumber === 1 && index === 0 && phase === 'answering' && (
+  1152→        <p className="rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{intro}</p>
+  1153→      )}
+  1154→      <div className="flex items-center justify-between rounded-2xl bg-orange-50/80 px-4 py-2 text-xs font-black text-orange-600">
+  1155→        <span>
+  1156→          Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
+  1157→        </span>
+  1158→        <span>✓ {roundCorrect} в раунде</span>
+  1159→      </div>
+  1160→      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+  1161→        <QuestionCard
+  1162→          q={q}
+  1163→          phase={phase}
+  1164→          selected={selected}
+  1165→          typed={typed}
+  1166→          revealedAnswer={reveal?.answer}
+  1167→          onSelect={(option) => {
+  1168→            if (phase !== 'answering') return
+  1169→            setSelected(option)
+  1170→            settle(option === q.correctAnswer, option)
+  1171→          }}
+  1172→          onTypedChange={setTyped}
+  1173→          onSubmitTyped={() => {
+  1174→            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+  1175→            settle(ev.correct, typed, ev)
+  1176→          }}
+  1177→          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
+  1178→        />
+  1179→        {phase === 'revealed' && reveal && (
+  1180→          <QuizReveal
+  1181→            reveal={reveal}
+  1182→            nextLabel={index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+  1183→            onNext={next}
+  1184→          />
+  1185→        )}
+  1186→      </div>
+  1187→      <div className="flex items-center gap-3">
+  1188→        <span className="shrink-0 text-xs font-bold text-gray-400">
+  1189→          {index + 1}/{queue.length}
+  1190→        </span>
+  1191→        <Progress value={(index / queue.length) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+  1192→        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {totalCorrect}</span>
+  1193→      </div>
+  1194→    </div>
+  1195→  )
+  1196→}
+  1197→
+  1198→// Восстановление прогресса урока из localStorage (per-unit).
+  1199→// Храним также сигнатуру шагов: если состав шагов изменился (пересид/правка урока),
+  1200→// старый прогресс сбрасывается — индексы больше не соответствуют тем же шагам.
+  1201→// Вызывается в ленивой инициализации state: LessonStepper монтируется только после
+  1202→// загрузки юнита на клиенте, поэтому localStorage здесь безопасен.
+  1203→function loadProgress(unitId: string, signature: string, total: number): { completed: number[]; current: number } {
+  1204→  try {
+  1205→    const raw = localStorage.getItem(`idioma-lesson-${unitId}`)
+  1206→    if (raw) {
+  1207→      const data = JSON.parse(raw) as { completed?: number[]; sig?: string }
+  1208→      if (!data.sig || data.sig !== signature) return { completed: [], current: 0 }
+  1209→      const done = (data.completed ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < total)
+  1210→      const firstUn = Array.from({ length: total }, (_, i) => i).find((i) => !done.includes(i))
+  1211→      return { completed: done, current: firstUn === undefined ? total : firstUn }
+  1212→    }
+  1213→  } catch {
+  1214→    // повреждённый прогресс — начинаем с начала
+  1215→  }
+  1216→  return { completed: [], current: 0 }
+  1217→}
+  1218→
+  1219→// ─── Степпер урока ─────────────────────────────────────���──────────────────────
+  1220→
+  1221→export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
+  1222→  const settings = usePlayer((s) => s.settings)
+  1223→  const speechLang = unit.course.speechLang
+  1224→  const speechRate = settings.speechRate
+  1225→  const steps = unit.steps
+  1226→
+  1227→  // Сигнатура шагов: меняется при пересоздании/перестановке шагов → прогресс сбросится
+  1228→  const signature = useMemo(() => steps.map((s) => s.id).join(','), [steps])
+  1229→  // Ленивая гидрация прогресса из localStorage (один раз при монтировании).
+  1230→  // LessonStepper монтируется только после загрузки юнита на клиенте, поэтому
+  1231→  // localStorage безопасен, а смена юнита обрабатывается key={unit.id} (ремаунт).
+  1232→  const [initial] = useState(() => loadProgress(unit.id, signature, steps.length))
+  1233→  const [current, setCurrent] = useState(initial.current)
+  1234→  const [completed, setCompleted] = useState<number[]>(initial.completed)
+  1235→  const [quizResults, setQuizResults] = useState<Record<number, { correct: number; total: number }>>({})
+  1236→
+  1237→  // Сохранение прогресса при изменениях
+  1238→  useEffect(() => {
+  1239→    try {
+  1240→      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed, sig: signature }))
+  1241→    } catch {
+  1242→      // ignore
+  1243→    }
+  1244→  }, [completed, unit.id, signature])
+  1245→
+  1246→  const markCompleted = useCallback(
+  1247→    (i: number) => setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b))),
+  1248→    [],
+  1249→  )
+  1250→
+  1251→  // ── Бипки: юнит пройден — отмечаем учебный день на сервере ──
+  1252→  const [studyNote, setStudyNote] = useState<string | null>(null)
+  1253→  const [bunAwarded, setBunAwarded] = useState<BunDto | null>(null)
+  1254→  const { toast } = useToast()
+  1255→
+  1256→  const finishLesson = useCallback(() => {
+  1257→    const p = usePlayer.getState().profile
+  1258→    api
+  1259→      .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id })
+  1260→      .then((res) => {
+  1261→        applyServerStats(res.stats)
+  1262→        const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
+  1263→        if (res.bun) {
+  1264→          const awarded = bunKind(res.bun.index)
+  1265→          setBunAwarded(res.bun)
+  1266→          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Стрик: ${res.streak} дней подряд`)
+  1267→          toast({
+  1268→            title: `${awarded.emoji} ${awarded.name} — ваша!`,
+  1269→            description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
+  1270→          })
+  1271→        } else if (res.countedToday) {
+  1272→          setStudyNote(`⚡ Бипка за сегодня! Стрик: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
+  1273→        } else {
+  1274→          setStudyNote(`⚡ Бипка за сегодня уже получена · стрик: ${res.streak}`)
+  1275→        }
+  1276→      })
+  1277→      .catch(() => undefined)
+  1278→  }, [unit.id, toast])
+  1279→
+  1280→  const goNext = useCallback(() => {
+  1281→    markCompleted(current)
+  1282→    // Завершение последнего шага = юнит пройден → учебный день в копилку бипок
+  1283→    if (current === steps.length - 1) finishLesson()
+  1284→    setCurrent((c) => Math.min(c + 1, steps.length))
+  1285→    window.scrollTo({ top: 0, behavior: 'smooth' })
+  1286→  }, [current, markCompleted, steps.length, finishLesson])
+  1287→
+  1288→  const goBack = useCallback(() => {
+  1289→    setCurrent((c) => Math.max(0, c - 1))
+  1290→    window.scrollTo({ top: 0, behavior: 'smooth' })
+  1291→  }, [])
+  1292→
+  1293→  const restart = useCallback(() => {
+  1294→    setCompleted([])
+  1295→    setQuizResults({})
+  1296→    setStudyNote(null)
+  1297→    setBunAwarded(null)
+  1298→    setCurrent(0)
+  1299→    window.scrollTo({ top: 0, behavior: 'smooth' })
+  1300→  }, [])
+  1301→
+  1302→  const finished = current >= steps.length
+  1303→  const progressValue = steps.length ? (completed.length / steps.length) * 100 : 0
+  1304→
+  1305→  // Вопросы для QUIZ-шага
+  1306→  const questionsById = useMemo(() => new Map(unit.questions.map((q) => [q.id, q])), [unit.questions])
+  1307→
+  1308→  const toQuizQuestion = useCallback(
+  1309→    (q: QuestionItem): QuizQuestion => ({
+  1310→      id: q.id,
+  1311→      type: q.type,
+  1312→      topic: q.topic,
+  1313→      prompt: q.prompt,
+  1314→      options: q.options,
+  1315→      audioText: q.audioText,
+  1316→      audioUrl: q.audioUrl,
+  1317→      imageUrl: q.imageUrl,
+  1318→      correctAnswer: q.correctAnswer,
+  1319→      explanation: q.explanation,
+  1320→      ruleTag: q.ruleTag,
+  1321→      speechLang,
+  1322→    }),
+  1323→    [speechLang],
+  1324→  )
+  1325→
+  1326→  if (steps.length === 0) {
+  1327→    return (
+  1328→      <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+  1329→        Урок пока пуст — добавьте слова, грамматику и вопросы во вкладке «Редактор».
+  1330→      </div>
+  1331→    )
+  1332→  }
+  1333→
+  1334→  const step = steps[Math.min(current, steps.length - 1)]
+  1335→  const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
+  1336→  const quizQuestions = quizBody ? (quizBody.questionIds ?? []).map((id) => questionsById.get(id)).filter(Boolean).map((q) => toQuizQuestion(q!)) : []
+  1337→  // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST)
+  1338→  const stepBlocked = (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
+  1339→  const isLast = current === steps.length - 1
+  1340→
+  1341→  return (
+  1342→    <div className="space-y-4">
+  1343→      {/* ── Прогресс-шкала (сверху) ── */}
+  1344→      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+  1345→        <div className="mb-2 flex items-baseline justify-between gap-2">
+  1346→          <span className="text-sm font-black text-gray-800">
+  1347→            {finished ? '🎉 Урок пройден' : step.kind === 'INTRO' ? '🎯 Обзор' : `Шаг ${current} из ${steps.length - 1}`}
+  1348→          </span>
+  1349→          <span className="text-xs font-bold text-teal-600">
+  1350→            {Math.round(progressValue)}% · {completed.length}/{steps.length} шагов
+  1351→          </span>
+  1352→        </div>
+  1353→        <Progress value={progressValue} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" aria-label="Прогресс урока" />
+  1354→        <div className="sr-only" aria-live="polite">
+  1355→          {finished ? 'Урок пройден полностью.' : `Пройдено ${completed.length} из ${steps.length} шагов.`}
+  1356→        </div>
+  1357→
+  1358→        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди */}
+  1359→        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+  1360→          {steps.map((s, i) => {
+  1361→            const done = completed.includes(i)
+  1362→            const isCurrent = i === current
+  1363→            const clickable = done || isCurrent
+  1364→            return (
+  1365→              <button
+  1366→                key={s.id}
+  1367→                type="button"
+  1368→                onClick={() => {
+  1369→                  if (!clickable) return
+  1370→                  setCurrent(i)
+  1371→                  window.scrollTo({ top: 0, behavior: 'smooth' })
+  1372→                }}
+  1373→                aria-label={`${STEP_KIND_META[s.kind].label}: ${s.title}${done ? ' (пройден)' : ''}`}
+  1374→                aria-current={isCurrent ? 'step' : undefined}
+  1375→                className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
+  1376→                  isCurrent
+  1377→                    ? 'bg-orange-500 text-white shadow-sm'
+  1378→                    : done
+  1379→                      ? 'bg-teal-100 text-teal-700 hover:bg-teal-200'
+  1380→                      : 'bg-gray-100 text-gray-400'
+  1381→                } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
+  1382→              >
+  1383→                {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
+  1384→                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`}
+  1385→              </button>
+  1386→            )
+  1387→          })}
+  1388→        </div>
+  1389→      </div>
+  1390→
+  1391→      {/* ── Контент шага ── */}
+  1392→      {finished ? (
+  1393→        <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+  1394→          <div className="text-6xl" aria-hidden>
+  1395→            🥐
+  1396→          </div>
+  1397→          <h2 className="mt-2 text-2xl font-black text-gray-900">Урок пройден!</h2>
+  1398→          <p className="mt-1 text-sm font-semibold text-gray-500">
+  1399→            Все {steps.length} шагов юнита «{unit.title}» завершены
+  1400→          </p>
+  1401→          {Object.entries(quizResults).length > 0 && (
+  1402→            <div className="mt-3 inline-block rounded-2xl bg-teal-50 px-5 py-2 font-black text-teal-700">
+  1403→              {Object.values(quizResults)
+  1404→                .map((r) => `Проверка: ${r.correct}/${r.total}`)
+  1405→                .join(' · ')}
+  1406→            </div>
+  1407→          )}
+  1408→          {bunAwarded && (
+  1409→            <div className="mx-auto mt-4 max-w-sm rounded-3xl border-2 border-orange-300 bg-orange-50 p-4">
+  1410→              <img
+  1411→                src={bunKind(bunAwarded.index).img}
+  1412→                alt={bunKind(bunAwarded.index).name}
+  1413→                className="mx-auto h-20 w-20 object-contain drop-shadow-[0_4px_10px_rgba(234,88,12,0.3)]"
+  1414→                aria-hidden
+  1415→              />
+  1416→              <div className="mt-1 font-black text-orange-600">{bunKind(bunAwarded.index).name} — ваша!</div>
+  1417→              <div className="mt-1 text-xs font-semibold text-gray-500">
+  1418→                30 бипок подряд! Булочка на складе в профиле — выберите награду, которую хотите получить.
+  1419→              </div>
+  1420→            </div>
+  1421→          )}
+  1422→          {studyNote && !bunAwarded && (
+  1423→            <div className="mt-3 inline-block rounded-2xl bg-orange-50 px-5 py-2 text-sm font-bold text-orange-600">{studyNote}</div>
+  1424→          )}
+  1425→          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
+  1426→            <Button
+  1427→              onClick={() => onStartPractice(unit.courseId, unit.id)}
+  1428→              className="h-12 rounded-2xl bg-orange-500 px-6 font-black shadow-lg shadow-orange-200 hover:bg-orange-600"
+  1429→            >
+  1430→              <Zap className="mr-1 h-5 w-5" /> Практика юнита
+  1431→            </Button>
+  1432→            <Button onClick={restart} variant="outline" className="h-12 rounded-2xl px-6 font-black">
+  1433→              Пройти урок заново
+  1434→            </Button>
+  1435→          </div>
+  1436→        </div>
+  1437→      ) : (
+  1438→        <>
+  1439→          <header className="flex items-center gap-3">
+  1440→            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
+  1441→              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : '📘'}
+  1442→            </span>
+  1443→            <div className="min-w-0">
+  1444→              <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
+  1445→              {step.subtitle && <p className="truncate text-xs text-gray-400">{step.subtitle}</p>}
+  1446→            </div>
+  1447→          </header>
+  1448→
+  1449→          {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
+  1450→          {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
+  1451→          {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
+  1452→          {step.kind === 'VOCAB_TEST' && (
+  1453→            <VocabTestView
+  1454→              key={step.id}
+  1455→              body={step.body as VocabTestBody}
+  1456→              speechLang={speechLang}
+  1457→              speechRate={speechRate}
+  1458→              onFinish={(correct, total) => {
+  1459→                setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+  1460→                markCompleted(current)
+  1461→              }}
+  1462→            />
+  1463→          )}
+  1464→          {step.kind === 'QUIZ' &&
+  1465→            (quizBody?.batchSize && quizBody.rules?.length ? (
+  1466→              <AdaptiveQuiz
+  1467→                key={step.id}
+  1468→                questions={quizQuestions}
+  1469→                rules={quizBody.rules}
+  1470→                batchSize={quizBody.batchSize}
+  1471→                intro={quizBody.intro}
+  1472→                speechLang={speechLang}
+  1473→                speechRate={speechRate}
+  1474→                onFinish={(correct, total) => {
+  1475→                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+  1476→                  markCompleted(current)
+  1477→                }}
+  1478→              />
+  1479→            ) : (
+  1480→              <LessonQuiz
+  1481→                key={step.id}
+  1482→                questions={quizQuestions}
+  1483→                intro={quizBody?.intro}
+  1484→                onFinish={(correct, total) => {
+  1485→                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+  1486→                  markCompleted(current)
+  1487→                }}
+  1488→              />
+  1489→            ))}
+  1490→
+  1491→          {/* ── Навигация шагов ── */}
+  1492→          <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">
+  1493→            <Button
+  1494→              onClick={goBack}
+  1495→              disabled={current === 0}
+  1496→              variant="outline"
+  1497→              className="h-14 flex-1 rounded-2xl border-2 border-orange-100 font-black text-gray-500 hover:bg-orange-50 disabled:opacity-30"
+  1498→            >
+  1499→              <ChevronLeft className="h-5 w-5" /> Назад
+  1500→            </Button>
+  1501→            <Button
+  1502→              onClick={goNext}
+  1503→              disabled={stepBlocked}
+  1504→              className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
+  1505→            >
+  1506→              {stepBlocked
+  1507→                ? step.kind === 'VOCAB_TEST'
+  1508→                  ? 'Пройдите тест слов'
+  1509→                  : 'Пройдите проверку'
+  1510→                : isLast
+  1511→                  ? 'Завершить урок'
+  1512→                  : 'Дальше'}
+  1513→              {!stepBlocked && <ChevronRight className="ml-1 h-5 w-5" />}
+  1514→            </Button>
+  1515→          </nav>
+  1516→        </>
+  1517→      )}
+  1518→    </div>
+  1519→  )
+  1520→}
+  1521→
