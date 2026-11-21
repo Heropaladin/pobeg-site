@@ -28,6 +28,8 @@ export interface Profile {
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
   bunsEarned: number // сколько булочек Галлины заработано — с сервера
+  unitsCompleted: number // сколько уникальных юнитов пройдено — с сервера
+  wordsLearned: number // сколько слов выучено — с сервера
   // ── Рейтинговая система: лиги и дивизионы ──
   rankLeague: number // 0=Бронза 1=Серебро 2=Золото 3=Магическая
   rankDiv: number // 0=IV 1=III 2=II 3=I
@@ -195,6 +197,8 @@ const DEFAULT_PROFILE: Profile = {
   bestStudyStreak: 0,
   bips: 0,
   bunsEarned: 0,
+  unitsCompleted: 0,
+  wordsLearned: 0,
   rankLeague: 0,
   rankDiv: 0,
   lp: 0,
@@ -305,6 +309,8 @@ export interface ServerStats {
   bestStudyStreak: number
   bips: number
   bunsEarned: number
+  unitsCompleted: number
+  wordsLearned: number
   rankLeague: number
   rankDiv: number
   lp: number
@@ -348,6 +354,8 @@ export interface PublicProfile {
   bestStudyStreak: number
   bips: number
   bunsEarned: number
+  unitsCompleted: number
+  wordsLearned: number
   bunsCount: number
   rankLeague: number
   rankDiv: number
@@ -393,6 +401,8 @@ export function applyServerStats(stats: ServerStats) {
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
     bunsEarned: stats.bunsEarned ?? 0,
+    unitsCompleted: stats.unitsCompleted ?? 0,
+    wordsLearned: stats.wordsLearned ?? 0,
     rankLeague: stats.rankLeague ?? 0,
     rankDiv: stats.rankDiv ?? 0,
     lp: stats.lp ?? 0,

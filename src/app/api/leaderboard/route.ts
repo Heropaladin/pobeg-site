@@ -2,25 +2,41 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { effectiveBunsEarned } from '@/lib/server/players'
 
-// GET /api/leaderboard?mode=ranked|rating|xp — таблица лидеров
-const MODES = ['ranked', 'rating', 'xp'] as const
+// GET /api/leaderboard?mode=ranked|rating|xp|bips|bipsBest|units|words — таблица лидеров
+const MODES = ['ranked', 'rating', 'xp', 'bips', 'bipsBest', 'units', 'words'] as const
 
 export async function GET(req: NextRequest) {
   const requested = req.nextUrl.searchParams.get('mode') ?? 'ranked'
-  const mode = (MODES as readonly string[]).includes(requested) ? requested : 'ranked'
+  const mode = ((MODES as readonly string[]).includes(requested) ? requested : 'ranked') as (typeof MODES)[number]
 
-  const orderBy =
-    mode === 'xp'
-      ? ([{ totalXp: 'desc' as const }, { wins: 'desc' as const }])
-      : mode === 'rating'
-        ? ([{ rating: 'desc' as const }, { wins: 'desc' as const }])
-        : // Ранговый ладдер: лига → дивизион → LP → скрытый mmr
-          ([{ rankLeague: 'desc' as const }, { rankDiv: 'desc' as const }, { lp: 'desc' as const }, { mmr: 'desc' as const }, { wins: 'desc' as const }])
+  const orderBy: Record<string, object[]> = {
+    xp: [{ totalXp: 'desc' as const }, { wins: 'desc' as const }],
+    rating: [{ rating: 'desc' as const }, { wins: 'desc' as const }],
+    // Бипки: текущая серия учёбы (сбрасывается при пропуске дня)…
+    bips: [{ studyStreak: 'desc' as const }, { bestStudyStreak: 'desc' as const }],
+    // …и рекорд: стрик мог сорваться, но лучшая серия осталась
+    bipsBest: [{ bestStudyStreak: 'desc' as const }, { studyStreak: 'desc' as const }],
+    units: [{ unitsCompleted: 'desc' as const }, { wordsLearned: 'desc' as const }],
+    words: [{ wordsLearned: 'desc' as const }, { unitsCompleted: 'desc' as const }],
+    // Ранговый ладдер: лига → дивизион → LP → скрытый mmr
+    ranked: [{ rankLeague: 'desc' as const }, { rankDiv: 'desc' as const }, { lp: 'desc' as const }, { mmr: 'desc' as const }, { wins: 'desc' as const }],
+  }
 
   const players = await db.playerStats.findMany({
     // Показываем только тех, кто уже проявил активность (иначе на доске шум из «пустых» профилей)
-    where: { OR: [{ rating: { gt: 0 } }, { totalXp: { gt: 0 } }, { lp: { gt: 0 } }, { mmr: { gt: 0 } }, { bips: { gt: 0 } }] },
-    orderBy,
+    where: {
+      OR: [
+        { rating: { gt: 0 } },
+        { totalXp: { gt: 0 } },
+        { lp: { gt: 0 } },
+        { mmr: { gt: 0 } },
+        { bips: { gt: 0 } },
+        { bestStudyStreak: { gt: 0 } },
+        { unitsCompleted: { gt: 0 } },
+        { wordsLearned: { gt: 0 } },
+      ],
+    },
+    orderBy: orderBy[mode] ?? orderBy.ranked,
     take: 50,
   })
 
@@ -54,7 +70,10 @@ export async function GET(req: NextRequest) {
         demotionShield: p.demotionShield,
         promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins, losses: p.promoLosses } : null,
         studyStreak: p.studyStreak,
+        bestStudyStreak: p.bestStudyStreak,
         bips: p.bips,
+        unitsCompleted: p.unitsCompleted,
+        wordsLearned: p.wordsLearned,
         bunsCount: bunsById.get(p.id) ?? 0,
         lastSeen: p.lastSeen,
       }

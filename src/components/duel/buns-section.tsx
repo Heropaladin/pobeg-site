@@ -538,7 +538,10 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <ProfileStat emoji="⏱" label="спринт" value={p.bestSpeedrun} />
               <ProfileStat emoji="⚡" label="бипок" value={p.bips} />
               <ProfileStat emoji="📅" label="стрик учёбы" value={p.studyStreak} />
+              <ProfileStat emoji="🏆" label="рекорд бипок" value={p.bestStudyStreak} />
               <ProfileStat emoji="🥐" label="булочек" value={p.bunsCount} />
+              <ProfileStat emoji="📗" label="юнитов" value={p.unitsCompleted} />
+              <ProfileStat emoji="🔤" label="слов" value={p.wordsLearned} />
             </div>
 
             {p.studyStreak > 0 && (

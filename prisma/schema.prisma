@@ -152,6 +152,10 @@ model PlayerStats {
   bips            Int      @default(0) // всего заработано бипок
   bunsEarned      Int      @default(0) // сколько булочек Галлины заработано (растёт каждые 30 бипок, не сбрасывается)
   lastStudyDay    String   @default("") // последний учебный день (UTC, YYYY-MM-DD)
+  // ── Учебный прогресс: пройденные юниты и выученные слова (лидерборд) ──
+  unitsCompleted  Int      @default(0) // сколько уникальных юнитов пройдено полностью
+  wordsLearned    Int      @default(0) // сколько слов выучено (сумма слов пройденных юнитов)
+  unitsDone       Json     @default("[]") // id пройденных юнитов — юнит считается один раз, даже при повторном прохождении
   weekStart       DateTime @default(now())
   lastSeen        DateTime @default(now())
   createdAt       DateTime @default(now())

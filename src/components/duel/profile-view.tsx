@@ -254,6 +254,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
         <StatCard label="Бипок всего" value={profile.bips} emoji="⚡" />
         <StatCard label="Стрик учёбы" value={profile.studyStreak} emoji="📅" />
+        <StatCard label="Рекорд бипок" value={profile.bestStudyStreak} emoji="🏆" />
+        <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
+        <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
       </div>
 
       {/* Склад булочек Галлины: 4 именные булочки, заполняются цветом от стрика бипок */}

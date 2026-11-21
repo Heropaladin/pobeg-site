@@ -241,7 +241,7 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  leaderboard: (mode: 'ranked' | 'rating' | 'xp') =>
+  leaderboard: (mode: 'ranked' | 'rating' | 'xp' | 'bips' | 'bipsBest' | 'units' | 'words') =>
     json<{
       mode: string
       players: (ServerStats & {

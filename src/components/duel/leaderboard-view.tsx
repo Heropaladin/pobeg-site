@@ -10,9 +10,9 @@ import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { PlayerProfileDialog } from './buns-section'
-import { Crown, Flame, Loader2, RefreshCw } from 'lucide-react'
+import { Crown, Flame, Loader2, RefreshCw, Trophy, Zap } from 'lucide-react'
 
-type Mode = 'ranked' | 'rating' | 'xp'
+type Mode = 'ranked' | 'rating' | 'xp' | 'bips' | 'bipsBest' | 'units' | 'words'
 
 interface Row {
   rank: number
@@ -32,7 +32,10 @@ interface Row {
   mmr: number
   promo: PromoState | null
   studyStreak: number
+  bestStudyStreak: number
   bips: number
+  unitsCompleted: number
+  wordsLearned: number
   bunsCount: number
 }
 
@@ -40,9 +43,13 @@ const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: 'ranked', label: 'Ранг', hint: 'лиги и дивизионы: 100 LP → промо-серия' },
   { id: 'rating', label: 'Рейтинг', hint: 'очки за победы в дуэлях' },
   { id: 'xp', label: 'Опыт', hint: 'всего накоплено XP' },
+  { id: 'bips', label: 'Бипки', hint: 'бипки сейчас: за юнит каждый день без пропуска · пропуск обнуляет серию' },
+  { id: 'bipsBest', label: 'Рекорд', hint: 'бипки-рекорд: стрик сорвался, а лучшая серия осталась' },
+  { id: 'units', label: 'Юниты', hint: 'сколько юнитов пройдено полностью' },
+  { id: 'words', label: 'Слова', hint: 'сколько слов выучено в пройденных юнитах' },
 ]
 
-// Вкладка «Топ»: ранговый ладдер (лиги и дивизионы), рейтинг очков и опыт
+// Вкладка «Топ»: дуальные (ранг, рейтинг, опыт) и учебные (бипки, рекорд, юниты, слова) лидерборды
 export function LeaderboardView() {
   const mounted = useMounted()
   const profile = usePlayer((s) => s.profile)
@@ -85,14 +92,42 @@ export function LeaderboardView() {
       .catch(() => undefined)
   }, [mounted, profile.id, profile.name, profile.avatar])
 
-  const valueOf = (r: Row) => (mode === 'xp' ? r.totalXp : mode === 'rating' ? r.rating : r.lp)
+  const valueOf = (r: Row) =>
+    mode === 'xp'
+      ? r.totalXp
+      : mode === 'rating'
+        ? r.rating
+        : mode === 'bips'
+          ? r.studyStreak
+          : mode === 'bipsBest'
+            ? r.bestStudyStreak
+            : mode === 'units'
+              ? r.unitsCompleted
+              : mode === 'words'
+                ? r.wordsLearned
+                : r.lp
+  const valueLabel =
+    mode === 'ranked'
+      ? 'LP'
+      : mode === 'xp'
+        ? 'XP'
+        : mode === 'rating'
+          ? 'рейтинг'
+          : mode === 'bips'
+            ? 'сейчас'
+            : mode === 'bipsBest'
+              ? 'рекорд'
+              : mode === 'units'
+                ? 'юнитов'
+                : 'слов'
+  const isDuelMode = mode === 'ranked' || mode === 'rating' || mode === 'xp'
   const myRow = rows?.find((r) => r.id === profile.id)
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">🏆 Таблица лидеров</h1>
-        <p className="text-sm text-gray-500">Ранговый ладдер: поднимайтесь из Бронзы IV к Магической I</p>
+        <p className="text-sm text-gray-500">Ранг, рейтинг, опыт, бипки, юниты и слова — 7 способов сравнить прогресс</p>
       </div>
 
       {/* Мой ранг и прогресс LP */}
@@ -111,6 +146,26 @@ export function LeaderboardView() {
               {profile.streak > 0 && (
                 <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-orange-600">🔥 {profile.streak}</span>
               )}
+              {mode === 'bips' && (
+                <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-orange-600" title="Бипки сейчас">
+                  ⚡ {profile.studyStreak}
+                </span>
+              )}
+              {mode === 'bipsBest' && (
+                <span className="rounded-full bg-orange-100 px-2.5 py-0.5 text-orange-600" title="Рекорд бипок">
+                  🏆 {profile.bestStudyStreak}
+                </span>
+              )}
+              {mode === 'units' && (
+                <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-teal-700" title="Пройдено юнитов">
+                  📗 {profile.unitsCompleted}
+                </span>
+              )}
+              {mode === 'words' && (
+                <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-teal-700" title="Выучено слов">
+                  🔤 {profile.wordsLearned}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -126,14 +181,27 @@ export function LeaderboardView() {
         </div>
       </div>
 
-      {/* Переключатель режима */}
-      <div className="mb-3 flex gap-2">
-        {MODES.map((m) => (
+      {/* Переключатель режима: 3 дуальных + 4 учебных показателя */}
+      <div className="mb-2 grid grid-cols-3 gap-2">
+        {MODES.slice(0, 3).map((m) => (
           <button
             key={m.id}
             onClick={() => setMode(m.id)}
-            className={`h-10 flex-1 rounded-2xl border-2 text-sm font-black transition ${
+            className={`h-10 rounded-2xl border-2 text-sm font-black transition ${
               mode === m.id ? 'border-teal-500 bg-teal-500 text-white' : 'border-orange-100 bg-white text-gray-600 hover:border-teal-300'
+            }`}
+          >
+            {m.label}
+          </button>
+        ))}
+      </div>
+      <div className="mb-3 grid grid-cols-4 gap-2">
+        {MODES.slice(3).map((m) => (
+          <button
+            key={m.id}
+            onClick={() => setMode(m.id)}
+            className={`h-10 rounded-2xl border-2 text-xs font-black transition sm:text-sm ${
+              mode === m.id ? 'border-orange-400 bg-orange-400 text-white' : 'border-orange-100 bg-white text-gray-600 hover:border-orange-300'
             }`}
           >
             {m.label}
@@ -188,9 +256,29 @@ export function LeaderboardView() {
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
                         <RankBadge league={r.rankLeague} division={r.rankDiv} promo={r.promo} />
-                        {r.streak > 0 && (
+                        {isDuelMode && r.streak > 0 && (
                           <span className="inline-flex items-center gap-0.5 text-orange-500">
                             <Flame className="h-3 w-3" /> {r.streak}
+                          </span>
+                        )}
+                        {mode === 'bips' && r.bestStudyStreak > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-orange-500" title="Рекорд бипок">
+                            <Trophy className="h-3 w-3" /> {r.bestStudyStreak}
+                          </span>
+                        )}
+                        {mode === 'bipsBest' && r.studyStreak > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-orange-500" title="Бипки сейчас">
+                            <Zap className="h-3 w-3" /> {r.studyStreak}
+                          </span>
+                        )}
+                        {mode === 'units' && r.wordsLearned > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-teal-50 px-1.5 py-0.5 text-teal-700" title="Выучено слов">
+                            🔤 {r.wordsLearned}
+                          </span>
+                        )}
+                        {mode === 'words' && r.unitsCompleted > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-teal-50 px-1.5 py-0.5 text-teal-700" title="Пройдено юнитов">
+                            📗 {r.unitsCompleted}
                           </span>
                         )}
                         {r.bunsCount > 0 && (
@@ -214,7 +302,7 @@ export function LeaderboardView() {
                         )}
                       </div>
                       <div className="text-[10px] font-bold uppercase text-gray-400">
-                        {mode === 'ranked' ? (r.promo ? `промо Bo${r.promo.bestOf}` : 'LP') : mode === 'xp' ? 'XP' : 'рейтинг'}
+                        {mode === 'ranked' ? (r.promo ? `промо Bo${r.promo.bestOf}` : 'LP') : valueLabel}
                       </div>
                     </div>
                   </button>
@@ -226,7 +314,7 @@ export function LeaderboardView() {
       </div>
 
       {myRow && myRow.rank > (rows?.length ?? 0) && (
-        <p className="mt-2 text-center text-xs text-gray-400">Вы вне топ-50 — играйте дуэли, чтобы подняться!</p>
+        <p className="mt-2 text-center text-xs text-gray-400">Вы вне топ-50 — прогрессируйте, чтобы подняться!</p>
       )}
 
       {/* Просмотр профиля другого игрока */}

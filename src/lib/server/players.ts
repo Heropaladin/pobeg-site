@@ -26,6 +26,8 @@ export interface PlayerStatsDto {
   bestStudyStreak: number
   bips: number // всего бипок
   bunsEarned: number // сколько булочек Галлины заработано (не сбрасывается)
+  unitsCompleted: number // сколько уникальных юнитов пройдено полностью
+  wordsLearned: number // сколько слов выучено (сумма слов пройденных юнитов)
   // ── Рейтинговая система: лиги и дивизионы ──
   rankLeague: number // 0=Бронза 1=Серебро 2=Золото 3=Магическая
   rankDiv: number // 0=IV 1=III 2=II 3=I
@@ -80,6 +82,9 @@ function toDto(p: {
   bestStudyStreak?: number
   bips?: number
   bunsEarned?: number
+  unitsCompleted?: number
+  wordsLearned?: number
+  unitsDone?: unknown
   rankLeague?: number
   rankDiv?: number
   lp?: number
@@ -110,6 +115,8 @@ function toDto(p: {
     bestStudyStreak: p.bestStudyStreak ?? 0,
     bips: p.bips ?? 0,
     bunsEarned: p.bunsEarned ?? 0,
+    unitsCompleted: p.unitsCompleted ?? 0,
+    wordsLearned: p.wordsLearned ?? 0,
     rankLeague: p.rankLeague ?? 0,
     rankDiv: p.rankDiv ?? 0,
     lp: p.lp ?? 0,
@@ -397,6 +404,10 @@ export interface StudyDayResult {
  * Отметить учебный день (юнит пройден). Один день = одна бипка.
  * Стрик растёт, если вчера тоже был учебный день; пропуск сбрасывает.
  * Каждые 30 бипок подряд выдаёт булочку Галлины.
+ *
+ * Отдельно учитывается учебный прогресс для лидерборда: уникальный юнит
+ * засчитывается один раз (даже если бипка за день уже выдана), вместе с ним
+ * в копилку идёт сумма слов этого юнита.
  */
 export async function recordStudyDay(params: {
   playerId: string
@@ -410,25 +421,36 @@ export async function recordStudyDay(params: {
     avatar: params.avatar,
   })
   const today = dayKey()
-  if (ensured.lastStudyDay === today) {
-    // Сегодняшняя бипка уже начислена — повторное прохождение юнита не даёт вторую
-    return { stats: toDto(ensured), countedToday: false, streak: ensured.studyStreak, bun: null }
-  }
-  const continued = ensured.lastStudyDay === dayKeyOffset(-1)
-  const prevStreak = Number(ensured.studyStreak) || 0
-  const streak = continued ? prevStreak + 1 : 1
-  const bips = (Number(ensured.bips) || 0) + 1
-  const bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)
+  const countedToday = ensured.lastStudyDay === today
 
-  const updated = await db.playerStats.update({
-    where: { id: ensured.id },
-    data: { studyStreak: streak, bestStudyStreak, bips, lastStudyDay: today, lastSeen: new Date() },
-  })
+  // ── Бипка за день ──
+  let streak = Number(ensured.studyStreak) || 0
+  const data: Record<string, unknown> = { lastSeen: new Date() }
+  if (!countedToday) {
+    const continued = ensured.lastStudyDay === dayKeyOffset(-1)
+    streak = continued ? streak + 1 : 1
+    data.studyStreak = streak
+    data.bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)
+    data.bips = (Number(ensured.bips) || 0) + 1
+    data.lastStudyDay = today
+  }
+
+  // ── Пройденные юниты и выученные слова: юнит считается один раз ──
+  const unitId = params.unitId ? String(params.unitId) : ''
+  const unitsDone: string[] = Array.isArray(ensured.unitsDone) ? (ensured.unitsDone as string[]) : []
+  if (unitId && !unitsDone.includes(unitId)) {
+    const wordCount = await db.word.count({ where: { unitId } })
+    data.unitsDone = [...unitsDone, unitId].slice(-500) // защита от бесконтрольного роста массива
+    data.unitsCompleted = (Number(ensured.unitsCompleted) || 0) + 1
+    data.wordsLearned = (Number(ensured.wordsLearned) || 0) + wordCount
+  }
+
+  const updated = await db.playerStats.update({ where: { id: ensured.id }, data })
 
   // Каждые 30 бипок подряд — очередная булочка Галлины (слот склада, не сбрасывается при обрыве стрика)
   let bun: BunDto | null = null
   const bunsEarned = Number(ensured.bunsEarned) || 0
-  if (streak > 0 && streak % BUN_STREAK_AT === 0) {
+  if (!countedToday && streak > 0 && streak % BUN_STREAK_AT === 0) {
     const newBunsEarned = bunsEarned + 1
     await db.playerStats.update({ where: { id: ensured.id }, data: { bunsEarned: newBunsEarned } })
     updated.bunsEarned = newBunsEarned // отражаем начисление в ответе клиенту
@@ -437,7 +459,7 @@ export async function recordStudyDay(params: {
     if (row) bun = bunToDto(row, newBunsEarned)
   }
   void promoted
-  return { stats: toDto(updated), countedToday: true, streak, bun }
+  return { stats: toDto(updated), countedToday: !countedToday, streak, bun }
 }
 
 // ─── Профиль игрока (для просмотра чужих профилей) и булочки ───────────────
@@ -460,6 +482,8 @@ export interface PublicProfile {
   bestStudyStreak: number
   bips: number
   bunsEarned: number
+  unitsCompleted: number
+  wordsLearned: number
   bunsCount: number
   // ── Рейтинговая система ──
   rankLeague: number
@@ -496,6 +520,8 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       bestStudyStreak: p.bestStudyStreak,
       bips: p.bips,
       bunsEarned,
+      unitsCompleted: p.unitsCompleted,
+      wordsLearned: p.wordsLearned,
       bunsCount: bunsEarned,
       rankLeague: p.rankLeague,
       rankDiv: p.rankDiv,
