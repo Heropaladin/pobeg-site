@@ -9,6 +9,9 @@
 //  - лишние слова-«маячки» времени не считаются ошибкой, если костяк предложения
 //    верный: «я сейчас работаю» можно перевести и как i'm working, и как
 //    i'm working now — русское «сейчас» провоцирует лишнее now, и это не ошибка
+//  - АРТИКЛИ (a / an / the) в начале изучения языка не проверяются: если костяк
+//    предложения (present continuous и остальные слова) верный, ответ засчитывается,
+//    а места расхождений с эталоном подсвечиваются (см. evaluateTextAnswer)
 // ВАЖНО: duel-сервис (mini-services/duel-service/answer-match.ts) и broccoli-сервис
 // (mini-services/broccoli-service/answer-match.ts) держат свои копии
 // этой логики — при изменении правил синхронизируйте все три файла.
@@ -95,6 +98,10 @@ function stripFillerWords(s: string): string {
   return out.replace(/\s+/g, ' ').trim()
 }
 
+// Артикли: на элементарном уровне их пока не проверяем. Расхождения
+// подсвечиваем (см. evaluateTextAnswer), но ошибкой не считаем.
+const ARTICLE_WORDS = new Set(['a', 'an', 'the'])
+
 // Нормализация одного прохода: expand=true раскрывает краткие формы (i'm → i am),
 // expand=false просто убирает апострофы (i'm → im) — для possessive-форм (Galina's).
 // Переносы строк сохраняются, пробелы внутри строк схлопываются.
@@ -119,11 +126,12 @@ function withoutLines(s: string): string {
   return s.replace(/\n+/g, ' ').trim()
 }
 
-function sortedLines(s: string): string[] {
-  return s
-    .split('\n')
-    .filter(Boolean)
-    .sort()
+function tokensOf(s: string): string[] {
+  return s.split(/\s+/).filter(Boolean)
+}
+
+function equalTokenLists(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((t, i) => t === b[i])
 }
 
 // Нормализация для отображения/сравнения вариантов ответа без переносов
@@ -131,44 +139,203 @@ export function normalizeAnswer(v: string): string {
   return withoutLines(coreNormalize(v, true))
 }
 
-// Проверка текстового ответа: typed — что ввёл игрок, correctAnswer — эталон (варианты через «|»)
+// ─── Строгое сравнение (как раньше) ───────────────────────────────────────────
+
+function strictMatch(
+  typedExp: string,
+  typedStr: string,
+  typedFlex: string,
+  altExp: string,
+  altStr: string,
+  altFlex: string,
+): boolean {
+  // точное совпадение (в том числе построчное, если игрок переносил строки)
+  if (typedExp === altExp) return true
+  // перенос строк vs пробел: «в две строки» и «в одну строку» равнозначны
+  if (withoutLines(typedExp) === withoutLines(altExp)) return true
+  // вариант без раскрытия кратких форм (притяжательные: Galina's bakery = galinas bakery)
+  if (typedStr && typedStr === altStr) return true
+  // порядок строк не важен
+  if (typedExp.includes('\n')) {
+    const a = typedExp.split('\n').filter(Boolean).sort().join('\n')
+    const b = altExp.split('\n').filter(Boolean).sort().join('\n')
+    if (a === b) return true
+  }
+
+  // Костяк предложения верный + лишние/недостающие слова-маячки — не ошибка:
+  // i'm working now = i'm working; right now she is eating = she's eating.
+  if (typedFlex && typedFlex !== typedExp) {
+    if (typedFlex === altExp) return true
+    if (withoutLines(typedFlex) === withoutLines(altExp)) return true
+    if (altFlex && typedFlex === altFlex) return true
+  }
+  if (altFlex && altFlex !== altExp) {
+    if (typedExp === altFlex) return true
+    if (withoutLines(typedExp) === withoutLines(altFlex)) return true
+  }
+  return false
+}
+
 export function isTextAnswerCorrect(typed: string, correctAnswer: string): boolean {
+  return evaluateTextAnswer(typed, correctAnswer).correct
+}
+
+// ─── Гибкая оценка с подсветкой мелких расхождений ────────────────────────────
+// Задача: на элементарном уровне ученик не знает артикли и добавляет слова-маячки
+// («сейчас» → now). Если ПРЕДМЕТ УРОКА (например present continuous) построен
+// верно, ответ засчитывается, а места расхождений с эталоном возвращаются
+// в issues — интерфейс подсвечивает их и мягко объясняет.
+
+export interface AnswerIssue {
+  /** article — артикль отличается/лишний/пропущен; filler — лишний слово-маячок */
+  kind: 'article' | 'filler'
+  /** что ввёл ученик (может быть '' — артикль пропущен) */
+  typed: string
+  /** как в эталоне (может быть '' — артикль лишний) */
+  canonical: string
+  /** готовое человеческое объяснение по-русски */
+  message: string
+}
+
+export interface AnswerEvaluation {
+  /** true — ответ засчитывается (строгое или мягкое совпадение) */
+  correct: boolean
+  /** true — совпало полностью, подсвечивать нечего */
+  strict: boolean
+  /** эталонный вариант, с которым совпали (raw, без нормализации) */
+  matched: string | null
+  /** мелкие расхождения для подсветки (пусто при strict) */
+  issues: AnswerIssue[]
+  /** индексы слов исходного ответа ученика, которые «мягкие» (артикли/маячки) */
+  softWordIndexes: number[]
+}
+
+const EMPTY_EVAL: AnswerEvaluation = {
+  correct: false,
+  strict: false,
+  matched: null,
+  issues: [],
+  softWordIndexes: [],
+}
+
+// Токены-«маячки», найденные в развёрнутой строке (включая составные «right now»)
+function findFillerTokens(expanded: string): string[] {
+  const found: string[] = []
+  for (const re of FILLER_RE) {
+    const r = new RegExp(re.source, 'g')
+    let m: RegExpExecArray | null
+    while ((m = r.exec(expanded)) !== null) {
+      found.push(...m[0].split(/\s+/).filter(Boolean))
+    }
+  }
+  return found
+}
+
+function articleMessage(typed: string, canonical: string): string {
+  if (!typed && canonical) return `В эталоне стоит «${canonical}» — артикли в этом юните не проверяются, но обратите внимание.`
+  if (typed && !canonical) return `«${typed}» — лишний артикль. В этом юните артикли не проверяются, здесь он не нужен.`
+  return `Артикль: у вас «${typed}», в эталоне «${canonical}». Артикли в этом юните не проверяются — засчитано.`
+}
+
+// Разворачивает одно слово исходного ответа в нормализованные токены
+function expandWordToTokens(word: string): string[] {
+  const expanded = coreNormalize(word, true)
+  return tokensOf(expanded)
+}
+
+export function evaluateTextAnswer(typed: string, correctAnswer: string): AnswerEvaluation {
   const typedExp = coreNormalize(typed, true)
   const typedStr = coreNormalize(typed, false)
-  if (!typedExp) return false
+  if (!typedExp) return EMPTY_EVAL
 
-  // «Гибкий» вариант ответа: без слов-маячков (now, сейчас, at the moment…)
   const typedFlex = stripFillerWords(typedExp)
+  const alts = String(correctAnswer ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (alts.length === 0) return EMPTY_EVAL
 
-  for (const alt of String(correctAnswer ?? '').split('|')) {
+  // 1) Строгое сравнение по всем вариантам
+  for (const alt of alts) {
     const altExp = coreNormalize(alt, true)
     const altStr = coreNormalize(alt, false)
     const altFlex = stripFillerWords(altExp)
-
-    // точное совпадение (в том числе построчное, если игрок переносил строки)
-    if (typedExp === altExp) return true
-    // перенос строк vs пробел: «в две строки» и «в одну строку» равнозначны
-    if (withoutLines(typedExp) === withoutLines(altExp)) return true
-    // вариант без раскрытия кратких форм (притяжательные: Galina's bakery = galinas bakery)
-    if (typedStr && typedStr === altStr) return true
-    // порядок строк не важен
-    if (typedExp.includes('\n')) {
-      const a = sortedLines(typedExp).join('\n')
-      const b = sortedLines(altExp).join('\n')
-      if (a === b) return true
-    }
-
-    // Костяк предложения верный + лишние/недостающие слова-маячки — не ошибка:
-    // i'm working now = i'm working; right now she is eating = she's eating.
-    if (typedFlex && typedFlex !== typedExp) {
-      if (typedFlex === altExp) return true
-      if (withoutLines(typedFlex) === withoutLines(altExp)) return true
-      if (altFlex && typedFlex === altFlex) return true
-    }
-    if (altFlex && altFlex !== altExp) {
-      if (typedExp === altFlex) return true
-      if (withoutLines(typedExp) === withoutLines(altFlex)) return true
+    if (strictMatch(typedExp, typedStr, typedFlex, altExp, altStr, altFlex)) {
+      return { correct: true, strict: true, matched: alt, issues: [], softWordIndexes: [] }
     }
   }
-  return false
+
+  // 2) Мягкое сравнение: разница ТОЛЬКО в артиклях и/или словах-маячках.
+  //    Костяк предложения (в том числе формы present continuous) должен совпасть.
+  const best: { issues: AnswerIssue[]; softTokens: Set<string>; matched: string } | null =
+    evaluateSoft(typedExp, typedFlex)
+
+  if (!best) return EMPTY_EVAL
+  const raw = String(typed ?? '')
+  const words = raw.split(/\s+/).filter(Boolean)
+  const softWordIndexes: number[] = []
+  words.forEach((w, i) => {
+    const toks = expandWordToTokens(w)
+    if (toks.some((t) => best.softTokens.has(t))) softWordIndexes.push(i)
+  })
+  return { correct: true, strict: false, matched: best.matched, issues: best.issues, softWordIndexes }
+
+  // ── внутренняя функция: ищет вариант эталона, совпадающий по «костяку» ──────
+  function evaluateSoft(
+    tExp: string,
+    tFlex: string,
+  ): { issues: AnswerIssue[]; softTokens: Set<string>; matched: string } | null {
+    let result: { issues: AnswerIssue[]; softTokens: Set<string>; matched: string } | null = null
+    for (const alt of alts) {
+      const aExp = coreNormalize(alt, true)
+      const aFlex = stripFillerWords(aExp)
+
+      const tFillers = findFillerTokens(tExp)
+      const aFillers = findFillerTokens(aExp)
+      const tFillerSet = new Set(tFillers)
+      const aFillerSet = new Set(aFillers)
+
+      // Костяк: убираем маячки и артикли, сравниваем токены по порядку
+      const tCore = tokensOf(tFlex).filter((t) => !ARTICLE_WORDS.has(t))
+      const aCore = tokensOf(aFlex).filter((t) => !ARTICLE_WORDS.has(t))
+      if (!equalTokenLists(tCore, aCore)) continue
+
+      // Совпало по костяку — собираем расхождения
+      const issues: AnswerIssue[] = []
+      const softTokens = new Set<string>()
+
+      // Артикли в порядке появления: у ученика vs в эталоне
+      const tArticles = tokensOf(tFlex).filter((t) => ARTICLE_WORDS.has(t))
+      const aArticles = tokensOf(aFlex).filter((t) => ARTICLE_WORDS.has(t))
+      const maxLen = Math.max(tArticles.length, aArticles.length)
+      for (let i = 0; i < maxLen; i++) {
+        const t = tArticles[i] ?? ''
+        const a = aArticles[i] ?? ''
+        if (t !== a) {
+          issues.push({ kind: 'article', typed: t, canonical: a, message: articleMessage(t, a) })
+          if (t) softTokens.add(t)
+          if (a) softTokens.add(a)
+        }
+      }
+
+      // Лишние маячки у ученика (в эталоне их нет)
+      const aFlexTokens = new Set(tokensOf(aFlex))
+      for (const f of tFillerSet) {
+        if (!aFillerSet.has(f) && !aFlexTokens.has(f)) {
+          issues.push({
+            kind: 'filler',
+            typed: f,
+            canonical: '',
+            message: `«${f}» — лишнее слово-маячок (перевод русского «сейчас» и подобных). Это не ошибка, в английском часто обходятся без него.`,
+          })
+          softTokens.add(f)
+        }
+      }
+
+      if (!result || issues.length < result.issues.length) {
+        result = { issues, softTokens, matched: alt }
+      }
+    }
+    return result
+  }
 }

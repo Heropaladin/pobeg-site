@@ -11,7 +11,7 @@ type UnitWithMaterials = Unit & {
   steps: { id: string; order: number; kind: string; title: string; subtitle: string; body: unknown }[]
 }
 
-const KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY']
+const KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST']
 
 function toStepItem(raw: { id: string; order: number; kind: string; title: string; subtitle: string; body: unknown }): LessonStepItem {
   const kind = KINDS.includes(raw.kind as LessonStepKind) ? (raw.kind as LessonStepKind) : 'THEORY'

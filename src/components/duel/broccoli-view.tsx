@@ -54,40 +54,43 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     return window.localStorage.getItem('broccoliSource') === 'lists' ? 'lists' : 'units'
   })
   const [lists, setLists] = useState<BroccoliListSummary[] | null>(null)
-  const [listId, setListId] = useState(() => {
-    if (typeof window === 'undefined') return ''
-    return window.localStorage.getItem('broccoliListId') ?? ''
+  // Можно выбрать несколько своих списков сразу — слова смешаются в общий пул
+  const [listIds, setListIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return []
+    try {
+      const raw = window.localStorage.getItem('broccoliListIds')
+      const parsed = raw ? JSON.parse(raw) : null
+      if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string')
+    } catch {
+      // повреждённый JSON — начнём с пустого выбора
+    }
+    const legacy = window.localStorage.getItem('broccoliListId')
+    return legacy ? [legacy] : []
   })
   const [managerOpen, setManagerOpen] = useState(false)
   const [managerEditId, setManagerEditId] = useState<string | null>(null)
 
   stageRef.current = stage
 
-  // Лечение устаревшего выбранного списка: после восстановления списков id меняются —
-  // находим сохранённый список по названию, иначе сбрасываем выбор
-  const healSelectedList = useCallback((loaded: BroccoliListSummary[]) => {
-    setListId((prev) => {
-      if (!prev) return prev
-      if (loaded.some((l) => l.id === prev)) return prev
-      let name = ''
-      try {
-        name = window.localStorage.getItem('broccoliListName') ?? ''
-      } catch {
-        name = ''
-      }
-      const byName = name ? loaded.find((l) => l.name === name) : null
-      return byName ? byName.id : ''
+  // Лечение устаревшего выбора: после восстановления списков/пересида id могут
+  // меняться — оставляем только живые id
+  const healSelectedLists = useCallback((loaded: BroccoliListSummary[]) => {
+    setListIds((prev) => {
+      const alive = prev.filter((id) => loaded.some((l) => l.id === id))
+      return alive.length === prev.length ? prev : alive
     })
   }, [])
 
   const getClient = useCallback(() => {
     if (!clientRef.current) {
       clientRef.current = new BroccoliClient()
-      clientRef.current.connect(
-        () => setConnected(true),
-        () => setConnected(false),
-      )
     }
+    // Всегда убеждаемся, что соединение живо: после падения сервиса сокет
+    // пересоздаётся автоматически (connect идемпотентен для живого сокета)
+    clientRef.current.connect(
+      () => setConnected(true),
+      () => setConnected(false),
+    )
     return clientRef.current
   }, [])
 
@@ -122,7 +125,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       .then((res) => {
         if (!alive) return
         setLists(res.lists)
-        healSelectedList(res.lists)
+        healSelectedLists(res.lists)
       })
       .catch(() => undefined)
     return () => {
@@ -139,7 +142,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       .then((res) => {
         if (alive) {
           setLists(res.lists)
-          healSelectedList(res.lists)
+          healSelectedLists(res.lists)
         }
       })
       .catch(() => {
@@ -171,17 +174,17 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   useEffect(() => {
     try {
       window.localStorage.setItem('broccoliSource', sourceMode)
-      if (listId) {
-        window.localStorage.setItem('broccoliListId', listId)
-        const name = lists?.find((l) => l.id === listId)?.name
-        if (name) window.localStorage.setItem('broccoliListName', name)
+      if (listIds.length > 0) {
+        window.localStorage.setItem('broccoliListIds', JSON.stringify(listIds))
       } else {
-        window.localStorage.removeItem('broccoliListId')
+        window.localStorage.removeItem('broccoliListIds')
       }
+      window.localStorage.removeItem('broccoliListId')
+      window.localStorage.removeItem('broccoliListName')
     } catch {
       // localStorage недоступен — не критично
     }
-  }, [sourceMode, listId, lists])
+  }, [sourceMode, listIds])
 
   // Socket-события лобби
   useEffect(() => {
@@ -210,6 +213,20 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       if (pending && stageRef.current === 'menu') {
         pendingJoinRef.current = ''
         void doJoin(pending)
+        return
+      }
+      // Переподключение после сетевого «блипа»: если мы в комнате или матче —
+      // заново входим в комнату, иначе сервер вычтет игрока по grace-таймеру
+      if (codeRef.current && stageRef.current !== 'menu') {
+        const p = usePlayer.getState().profile
+        void getClient()
+          .join(codeRef.current, {
+            id: p.id,
+            name: p.name,
+            avatar: p.avatar,
+            level: levelFromXp(p.totalXp).level,
+          })
+          .catch(() => undefined)
       }
     }
     client.on('broccoli:lobby', onLobby)
@@ -260,7 +277,18 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       .reduce((acc, u) => acc + u.wordsCount, 0)
   }, [selectedCourse, unitIds])
 
-  const selectedList = useMemo(() => lists?.find((l) => l.id === listId) ?? null, [lists, listId])
+  const selectedLists = useMemo(
+    () => (lists ?? []).filter((l) => listIds.includes(l.id)),
+    [lists, listIds],
+  )
+  const selectedListWords = useMemo(
+    () => selectedLists.reduce((acc, l) => acc + l.wordsCount, 0),
+    [selectedLists],
+  )
+
+  function toggleList(id: string) {
+    setListIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
 
   // ── Действия ──────────────────────────────────────────────────────────────
 
@@ -291,12 +319,12 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
 
   async function handleCreate() {
     if (sourceMode === 'lists') {
-      if (!selectedList) {
-        setError('Выберите или создайте список слов')
+      if (listIds.length === 0) {
+        setError('Выберите хотя бы один список слов')
         return
       }
-      if (selectedList.wordsCount < 5) {
-        setError('В списке должно быть минимум 5 слов')
+      if (selectedListWords < 5) {
+        setError('В выбранных списках должно быть суммарно минимум 5 слов')
         return
       }
     } else if (unitIds.length === 0) {
@@ -307,7 +335,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setBusy(true)
     try {
       const client = getClient()
-      const source = sourceMode === 'lists' && selectedList ? { listId: selectedList.id } : { unitIds }
+      const source = sourceMode === 'lists' && listIds.length > 0 ? { listIds } : { unitIds }
       const { code } = await client.create(source, {
         id: profile.id,
         name: profile.name,
@@ -337,7 +365,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
 
   function handleListDeleted(id: string) {
     setLists((prev) => (prev ? prev.filter((l) => l.id !== id) : prev))
-    setListId((prev) => (prev === id ? '' : prev))
+    setListIds((prev) => prev.filter((x) => x !== id))
     // Удалённый список уходит и из бэкапа — иначе восстановится при следующем запуске
     void captureBroccoliBackup()
   }
@@ -669,7 +697,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
         {sourceMode === 'lists' && (
           <div className="mt-4">
             <div className="flex items-center justify-between">
-              <p className="text-sm font-bold text-gray-700">Свой список слов</p>
+              <p className="text-sm font-bold text-gray-700">Свои списки слов</p>
               <Button
                 variant="ghost"
                 size="sm"
@@ -685,11 +713,12 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
 
             <div className="nice-scroll mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
               {(lists ?? []).map((l) => {
-                const checked = listId === l.id
+                const checked = listIds.includes(l.id)
                 return (
                   <button
                     key={l.id}
-                    onClick={() => setListId(l.id)}
+                    onClick={() => toggleList(l.id)}
+                    aria-pressed={checked}
                     className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
                       checked ? 'border-emerald-500 bg-emerald-50' : 'border-gray-200 hover:border-gray-300'
                     }`}
@@ -737,18 +766,18 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
               )}
             </div>
 
-            {selectedList && (
+            {selectedLists.length > 0 && (
               <p
                 className={`mt-2 text-xs font-bold ${
-                  selectedList.wordsCount >= 5 ? 'text-emerald-600' : 'text-rose-500'
+                  selectedListWords >= 5 ? 'text-emerald-600' : 'text-rose-500'
                 }`}
               >
-                Выбрано: {selectedList.emoji} {selectedList.name} · {selectedList.wordsCount} слов
-                {selectedList.wordsCount < 5 && ' — нужно минимум 5'}
+                Выбрано списков: {selectedLists.length} · слов суммарно: {selectedListWords}
+                {selectedListWords < 5 && ' — нужно минимум 5'}
               </p>
             )}
             <p className="mt-1.5 text-[11px] leading-snug text-gray-400">
-              Свои слова вместо фраз из юнита: соберите список слов или фразовых глаголов и играйте только по нему
+              Можно выбрать несколько списков — слова смешаются в общий пул. Свои слова вместо фраз из юнита или вместе с ними
             </p>
           </div>
         )}
@@ -761,7 +790,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
             busy ||
             (sourceMode === 'units'
               ? unitIds.length === 0 || selectedWords < 5
-              : !selectedList || selectedList.wordsCount < 5)
+              : listIds.length === 0 || selectedListWords < 5)
           }
           className="mt-3 h-12 w-full bg-teal-600 text-base font-bold hover:bg-teal-700"
         >

@@ -112,8 +112,16 @@ type Ack = { ok: boolean; error?: string }
 export class BroccoliClient {
   private socket: Socket | null = null
 
+  // Идемпотентное подключение: живой сокет не трогаем, умерший пересоздаём.
+  // Так повторные вызовы (создание комнаты, старт игры) самолечат соединение
+  // после падения/перезапуска игрового сервиса — не нужен рефреш страницы.
   connect(onReady?: () => void, onLost?: () => void) {
-    if (this.socket) return
+    if (this.socket?.connected) return
+    if (this.socket) {
+      this.socket.removeAllListeners()
+      this.socket.disconnect()
+      this.socket = null
+    }
     this.socket = io('/?XTransformPort=3004', {
       transports: ['websocket', 'polling'],
       forceNew: true,
@@ -127,7 +135,45 @@ export class BroccoliClient {
     this.socket.on('connect_error', () => onLost?.())
   }
 
-  private emitAck<T extends Ack>(event: string, payload: unknown, timeoutMs = 20000): Promise<T> {
+  // Ждём установления соединения (после переподключения): если сокет жив — мгновенно,
+  // если в процессе — до timeoutMs; таймаут/ошибка → понятное исключение
+  private waitForConnection(timeoutMs = 10000): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (this.socket?.connected) {
+        resolve()
+        return
+      }
+      if (!this.socket) {
+        reject(new Error('Нет соединения с игровым сервером'))
+        return
+      }
+      const cleanup = () => {
+        clearTimeout(timer)
+        this.socket?.off('connect', onOk)
+        this.socket?.off('disconnect', onFail)
+        this.socket?.off('connect_error', onFail)
+      }
+      const onOk = () => {
+        cleanup()
+        resolve()
+      }
+      const onFail = () => {
+        cleanup()
+        reject(new Error('Нет соединения с игровым сервером'))
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error('Игровой сервер не отвечает'))
+      }, timeoutMs)
+      this.socket.on('connect', onOk)
+      this.socket.on('disconnect', onFail)
+      this.socket.on('connect_error', onFail)
+    })
+  }
+
+  private async emitAck<T extends Ack>(event: string, payload: unknown, timeoutMs = 20000): Promise<T> {
+    // Самолечение соединения: если сокет умер — ждём переподключение, затем шлём
+    await this.waitForConnection(10000)
     return new Promise((resolve, reject) => {
       if (!this.socket || !this.socket.connected) {
         reject(new Error('Нет соединения с игровым сервером'))
@@ -142,9 +188,10 @@ export class BroccoliClient {
     })
   }
 
-  // Источник слов для комнаты: юниты курса или пользовательский список
+  // Источник слов для комнаты: юниты курса, свои списки (несколько сразу — слова
+  // смешиваются в общий пул) или один список по legacy-id
   async create(
-    source: { unitIds?: string[]; listId?: string },
+    source: { unitIds?: string[]; listIds?: string[]; listId?: string },
     player: BroccoliPlayerInfo,
   ): Promise<{ code: string }> {
     const res = await this.emitAck<{ ok: true; code: string }>('broccoli:create', { ...source, player })

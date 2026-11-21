@@ -2,12 +2,16 @@
 // Запуск: bun scripts/seed-english-unit2.ts
 // Не трогает юнит 1! Удаляет только прежний «Юнит 2» (вместе с вопросами/словами/правилами/шагами — cascade)
 // и создаёт новый.
-// Структура урока (10 шагов): Обзор + 4 шага теории + 4 ЗАДАНИЯ (упражнения 3.1–3.4 из учебника,
-// каждое — отдельный адаптивный квиз: раунд из 5 вопросов; есть ошибки → показываем нужное правило
-// → новая пятёрка похожих, но других вопросов; раунд без ошибок завершает задание, после открывается
-// следующее) + Вокабуляр.
+// Структура урока (11 шагов): Обзор + 4 шага теории + ТЕСТ СЛОВ (элементар не знает слова из заданий:
+// сначала карточки со словами, затем раунды по 5 вопросов до раунда без ошибок) + 4 ЗАДАНИЯ
+// (упражнения 3.1–3.4 из учебника, каждое — отдельный адаптивный квиз: раунд из 5 вопросов; есть ошибки
+// → показываем нужное правило → новая пятёрка похожих, но других вопросов; раунд без ошибок завершает
+// задание, после открывается следующее) + Вокабуляр.
+// Проверка ответов мягкая: артикли a/an/the и лишние слова-маячки (now) не считаются ошибкой,
+// если костяк present continuous верный — места расхождений подсвечиваются в интерфейсе.
 // Отдельно в пул юнита кладём аудирование и орфографию — они используются в «Практике юнита»,
 // но не входят в задания урока.
+// Плюс создаём общий список слов юнита для мини-игры «броуГалли» (мульти-выбор списков).
 import { PrismaClient } from '@prisma/client'
 
 const db = new PrismaClient()
@@ -31,6 +35,92 @@ const WORDS = [
   { term: 'Somebody is swimming in the river.', translation: 'Кто-то плывёт в реке.', example: 'Look! Somebody is swimming in the river.' },
   { term: 'Can you call later?', translation: 'Можешь перезвонить позже?', example: "We're having dinner now. Can you call later?" },
 ]
+
+// ─── Словарь юнита: слова, которые встречаются в заданиях ─────────────────
+// Элементар не может знать слова, которые мы просим вставить в упражнениях.
+// Перед заданиями — тест на изучение слов (шаг VOCAB_TEST). У многих слов
+// несколько равнозначных переводов («floor» — пол или этаж) — засчитывается любой.
+const VOCAB: { term: string; translations: string[] }[] = [
+  { term: 'eat', translations: ['есть', 'кушать'] },
+  { term: 'have', translations: ['иметь', 'владеть'] },
+  { term: 'lie', translations: ['лежать', 'врать', 'лгать'] },
+  { term: 'sit', translations: ['сидеть', 'садиться'] },
+  { term: 'wait', translations: ['ждать', 'ожидать'] },
+  { term: 'play', translations: ['играть'] },
+  { term: 'apple', translations: ['яблоко'] },
+  { term: 'bus', translations: ['автобус'] },
+  { term: 'floor', translations: ['пол', 'этаж'] },
+  { term: 'breakfast', translations: ['завтрак'] },
+  { term: 'build', translations: ['строить', 'построить'] },
+  { term: 'cook', translations: ['готовить', 'варить'] },
+  { term: 'go', translations: ['идти', 'ехать', 'ходить'] },
+  { term: 'stand', translations: ['стоять', 'встать'] },
+  { term: 'stay', translations: ['оставаться', 'останавливаться'] },
+  { term: 'swim', translations: ['плавать', 'плыть'] },
+  { term: 'work', translations: ['работать'] },
+  { term: 'quiet', translations: ['тихий', 'тихо', 'молча'] },
+  { term: 'foot', translations: ['ступня', 'стопа', 'нога'] },
+  { term: 'somebody', translations: ['кто-то', 'кто-нибудь', 'кто-либо'] },
+  { term: 'river', translations: ['река'] },
+  { term: 'holiday', translations: ['праздник', 'каникулы', 'отпуск'] },
+  { term: 'hotel', translations: ['отель', 'гостиница'] },
+  { term: 'shower', translations: ['душ'] },
+  { term: 'city', translations: ['город'] },
+  { term: 'centre', translations: ['центр'] },
+  { term: 'moment', translations: ['момент', 'мгновение'] },
+  { term: 'now', translations: ['сейчас', 'теперь'] },
+  { term: 'goodbye', translations: ['пока', 'до свидания', 'прощай'] },
+  { term: 'picture', translations: ['картина', 'картинка', 'фотография', 'фото'] },
+  { term: 'dinner', translations: ['ужин', 'обед'] },
+  { term: 'watch', translations: ['смотреть', 'наблюдать'] },
+  { term: 'tv', translations: ['телевизор', 'ТВ'] },
+  { term: 'piano', translations: ['пианино', 'фортепиано', 'рояль'] },
+  { term: 'laugh', translations: ['смеяться', 'хохотать'] },
+  { term: 'wear', translations: ['носить (одежду)', 'надевать'] },
+  { term: 'hat', translations: ['шляпа', 'шапка', 'шляпка'] },
+  { term: 'drink', translations: ['пить', 'выпить'] },
+  { term: 'coffee', translations: ['кофе'] },
+  { term: 'wash', translations: ['мыть', 'стирать'] },
+  { term: 'hair', translations: ['волосы', 'волос'] },
+  { term: 'snow', translations: ['снег'] },
+  { term: 'listen', translations: ['слушать'] },
+  { term: 'shine', translations: ['светить', 'светиться', 'сиять'] },
+  { term: 'shoes', translations: ['обувь', 'туфли', 'ботинки'] },
+  { term: 'newspaper', translations: ['газета'] },
+]
+
+// Дополнение: слова из заданий учебника, которых нет в списке выше,
+// но которые ученику нужно ввести в ответах
+const VOCAB_EXTRA: { term: string; translations: string[] }[] = [
+  { term: 'football', translations: ['футбол'] },
+  { term: 'table', translations: ['стол'] },
+  { term: 'book', translations: ['книга'] },
+  { term: 'letter', translations: ['письмо'] },
+  { term: 'rain', translations: ['дождь'] },
+  { term: 'homework', translations: ['уроки', 'домашнее задание', 'домашка'] },
+  { term: 'house', translations: ['дом'] },
+  { term: 'chair', translations: ['стул'] },
+  { term: 'music', translations: ['музыка'] },
+  { term: 'sun', translations: ['солнце'] },
+  { term: 'sleep', translations: ['спать', 'засыпать'] },
+  { term: 'children', translations: ['дети', 'ребята'] },
+  { term: 'bird', translations: ['птица'] },
+  { term: 'sing', translations: ['петь'] },
+  { term: 'run', translations: ['бегать', 'бежать'] },
+  { term: 'read', translations: ['читать'] },
+  { term: 'write', translations: ['писать'] },
+  { term: 'do', translations: ['делать'] },
+  { term: 'make', translations: ['делать', 'создавать', 'готовить'] },
+  { term: 'learn', translations: ['учить', 'учиться', 'изучать'] },
+  { term: 'study', translations: ['учиться', 'изучать', 'учить'] },
+  { term: 'english', translations: ['английский'] },
+  { term: 'wind', translations: ['ветер'] },
+  { term: 'blow', translations: ['дуть'] },
+  { term: 'banana', translations: ['банан'] },
+  { term: 'coat', translations: ['пальто'] },
+]
+
+const VOCAB_ALL = [...VOCAB, ...VOCAB_EXTRA]
 
 // ─── Грамматика юнита ─────────────────────────────────────────────────────────
 const GRAMMAR = [
@@ -399,7 +489,7 @@ const THEORY_4 = {
 }
 
 // Подсказка о мягкой проверке для интро заданий
-const FLEX_NOTE = 'Полная и краткая формы равнозначны (I am working = I\'m working). Лишние слова вроде now (по-русски «сейчас») ошибкой не считаются — главное, чтобы костяк предложения был верный.'
+const FLEX_NOTE = 'Полная и краткая формы равнозначны (I am working = I\'m working). Лишние слова вроде now (по-русски «сейчас») ошибкой не считаются. Артикли a / an / the пока не проверяются: если костяк предложения с present continuous верный, ответ засчитается, а места мелких расхождений подсветим.'
 
 async function main() {
   const course = await db.course.findFirst({ where: { name: COURSE_NAME } })
@@ -457,6 +547,7 @@ async function main() {
           'Научитесь выбирать am, is или are в зависимости от того, кто действует',
           'Поставите любой глагол в форму -ing: run → running, come → coming',
           'Построите отрицания: I\'m not watching TV — «Я не смотрю телевизор»',
+          'Выучите слова юнита на тесте — без них не справиться в заданиях',
           'Пройдёте 4 задания из учебника — от «Что делают люди?» до правдивых предложений о себе',
         ],
         applications: [
@@ -471,8 +562,18 @@ async function main() {
     { order: 2, kind: 'THEORY', title: 'Шаг 2. Краткие формы и отрицания', subtitle: "I'm, she's, they're · I'm not, isn't, aren't", body: THEORY_2 },
     { order: 3, kind: 'THEORY', title: 'Шаг 3. Орфография: как добавить -ing', subtitle: 'come → coming, run → running, lie → lying', body: THEORY_3 },
     { order: 4, kind: 'THEORY', title: 'Шаг 4. Когда говорят в present continuous', subtitle: 'Действие происходит в момент речи: now, Look!, Please be quiet', body: THEORY_4 },
+    {
+      order: 5,
+      kind: 'VOCAB_TEST',
+      title: `Тест: слова юнита (${VOCAB_ALL.length})`,
+      subtitle: 'Сначала выучим слова — они нужны в заданиях',
+      body: {
+        intro: 'В заданиях юнита встречаются эти слова. Изучите список, затем пройдите тест: раунды по 5 вопросов; ошиблись — покажем карточки слов и дадим похожий, но другой раунд. Раунд без ошибок открывает задания. У многих слов несколько равнозначных переводов («floor» — пол или этаж) — засчитывается любой.',
+        words: VOCAB_ALL,
+      },
+    },
     quizStep(
-      5,
+      6,
       'Задание 1. Что делают эти люди?',
       'Упражнение 3.1 · глаголы eat, have, lie, play, sit, wait · раунды по 5 вопросов',
       EX1,
@@ -480,7 +581,7 @@ async function main() {
       `Упражнение 3.1 из учебника: опишите, что делают люди, — используйте глаголы eat, have, lie, play, sit, wait. Пишите предложение полностью: She's eating an apple. ${FLEX_NOTE}`,
     ),
     quizStep(
-      6,
+      7,
       'Задание 2. Дополните предложения',
       'Упражнение 3.2 · глаголы build, cook, go, have, stand, stay, swim, work',
       EX2,
@@ -488,7 +589,7 @@ async function main() {
       `Упражнение 3.2 из учебника: дополните предложения глаголами build, cook, go, have, stand, stay, swim, work — все действия происходят прямо сейчас. ${FLEX_NOTE}`,
     ),
     quizStep(
-      7,
+      8,
       'Задание 3. Расскажите о Джейн',
       "Упражнение 3.3 · She's -ing или She isn't -ing",
       EX3,
@@ -496,7 +597,7 @@ async function main() {
       `Упражнение 3.3 из учебника. Представьте «фото» Джейн: она сидит на полу, смотрит телевизор и смеётся. Скажите, что она делает (She's …) и чего не делает (She isn't …). ${FLEX_NOTE}`,
     ),
     quizStep(
-      8,
+      9,
       'Задание 4. Что происходит сейчас?',
       'Упражнение 3.4 · правдивые предложения о себе',
       EX4,
@@ -504,7 +605,7 @@ async function main() {
       `Упражнение 3.4 из учебника: напишите правдивые предложения о себе — что происходит прямо сейчас. И положительный, и отрицательный ответ засчитывается, если это правда о вас. ${FLEX_NOTE}`,
     ),
     {
-      order: 9,
+      order: 10,
       kind: 'VOCABULARY',
       title: 'Вокабуляр: 14 фраз',
       subtitle: 'Ваш список фраз этого юнита',
@@ -526,12 +627,31 @@ async function main() {
     console.log(`  ${name}: ${pool.length} вопросов (${Object.entries(tags).map(([k, v]) => `${k}×${v}`).join(', ')})`)
   }
   console.log(`Создан юнит ${unit.id} «${unit.title}» (order ${unit.order})`)
-  console.log(`Слов: ${WORDS.length} · Правил: ${GRAMMAR.length} · Вопросов: ${ALL_QUESTIONS.length} · Шагов: ${steps.length}`)
+  console.log(`Слов: ${WORDS.length} · Словарь для теста: ${VOCAB_ALL.length} · Правил: ${GRAMMAR.length} · Вопросов: ${ALL_QUESTIONS.length} · Шагов: ${steps.length}`)
   groupCount('Задание 1 (упр. 3.1)', EX1)
   groupCount('Задание 2 (упр. 3.2)', EX2)
   groupCount('Задание 3 (упр. 3.3)', EX3)
   groupCount('Задание 4 (упр. 3.4)', EX4)
   groupCount('Практика (аудио/орфография)', PRACTICE_EXTRA)
+
+  // ── Список для броугалли: слова юнита с равнозначными вариантами перевода ──
+  const BROCCOLI_LIST_NAME = 'Юнит 2 · Слова урока'
+  await db.broccoliList.deleteMany({ where: { name: BROCCOLI_LIST_NAME } })
+  await db.broccoliList.create({
+    data: {
+      name: BROCCOLI_LIST_NAME,
+      emoji: '📗',
+      words: {
+        create: VOCAB_ALL.map((w, i) => ({
+          term: w.term,
+          translation: w.translations[0],
+          altTranslations: w.translations.slice(1).join('|'),
+          order: i,
+        })),
+      },
+    },
+  })
+  console.log(`Список для броугалли «${BROCCOLI_LIST_NAME}»: ${VOCAB_ALL.length} слов с вариантами переводов`)
 }
 
 main()

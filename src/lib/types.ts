@@ -77,7 +77,7 @@ export interface UnitDetail {
 
 // ─── Шаги урока (пошаговое прохождение) ────────────────────────────────────
 
-export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY'
+export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY' | 'VOCAB_TEST'
 
 // Пример с переводом, тапабельный (озвучка)
 export interface LessonExample {
@@ -137,7 +137,20 @@ export interface VocabularyBody {
   intro?: string
 }
 
-export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody
+// Тест на изучение слов (шаг VOCAB_TEST): слова с равнозначными вариантами перевода.
+// Стоит между теорией и заданиями: ученик сначала знакомится со словами,
+// затем проходит тест (раунды по 5 вопросов), чтобы слова в заданиях не были неожиданными.
+export interface VocabWord {
+  term: string // слово на изучаемом языке
+  translations: string[] // все равнозначные переводы («пол», «этаж» — засчитывается любой)
+}
+
+export interface VocabTestBody {
+  intro?: string
+  words: VocabWord[]
+}
+
+export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody | VocabTestBody
 
 export interface LessonStepItem {
   id: string

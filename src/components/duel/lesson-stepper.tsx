@@ -9,7 +9,7 @@ import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/quest
 import { api } from '@/lib/api'
 import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { isTextAnswerCorrect } from '@/lib/answer-match'
+import { evaluateTextAnswer, type AnswerEvaluation } from '@/lib/answer-match'
 import { sfx } from '@/lib/sound'
 import type {
   IntroBody,
@@ -21,6 +21,8 @@ import type {
   TheoryBody,
   TheorySection,
   UnitDetail,
+  VocabTestBody,
+  VocabWord,
   VocabularyBody,
 } from '@/lib/types'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
@@ -35,6 +37,7 @@ const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: stri
   THEORY: { label: 'Теория', icon: '📘' },
   QUIZ: { label: 'Проверка', icon: '✏️' },
   VOCABULARY: { label: 'Вокабуляр', icon: '📖' },
+  VOCAB_TEST: { label: 'Слова', icon: '🔤' },
 }
 
 // Фрагменты в **двойных звёздочках** → жирный текст
@@ -297,6 +300,404 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
   )
 }
 
+// ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ─────────────────────────
+// Элементар не может знать слова, которые мы просим вставить в упражнениях.
+// Сначала — карточки со словами (с озвучкой), затем тест: раунды по 5 вопросов
+// в трёх форматах (выбор перевода, ввод по-английски, ввод по-русски). Ошибки
+// собираются, между раундами показываются карточки пропущенных слов, раунд без
+// ошибок завершает тест и открывает задания. Варианты перевода равнозначны:
+// «cold» — холод или холодно, засчитывается любой.
+
+type VocabQKind = 'EN_RU_CHOICE' | 'RU_EN_INPUT' | 'EN_RU_INPUT'
+
+interface VocabQ {
+  key: string
+  term: string
+  translations: string[]
+  kind: VocabQKind
+  prompt: string
+  options: string[] | null
+  answer: string
+}
+
+const VOCAB_BATCH = 5
+
+function pickTranslation(word: VocabWord): string {
+  const list = word.translations.length > 0 ? word.translations : ['']
+  return list[Math.floor(Math.random() * list.length)] ?? list[0]
+}
+
+// Вопрос по слову: случайный формат, отличный от прошлого (похожие, но другие вопросы)
+function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, translationsPool: string[]): VocabQ {
+  const kinds: VocabQKind[] = ['EN_RU_CHOICE', 'RU_EN_INPUT', 'EN_RU_INPUT']
+  const candidates = kinds.filter((k) => k !== prevKind)
+  const kind = candidates[Math.floor(Math.random() * candidates.length)]
+  const salt = Math.random().toString(36).slice(2, 8)
+
+  if (kind === 'EN_RU_CHOICE') {
+    const correct = pickTranslation(word)
+    const used = new Set([correct.toLowerCase()])
+    const options: string[] = []
+    for (const t of shuffleArr(translationsPool)) {
+      if (options.length >= 3) break
+      const key = t.toLowerCase()
+      if (used.has(key)) continue
+      used.add(key)
+      options.push(t)
+    }
+    return {
+      key: `${word.term}|choice|${salt}`,
+      term: word.term,
+      translations: word.translations,
+      kind,
+      prompt: `Как переводится «${word.term}»?`,
+      options: shuffleArr([correct, ...options]),
+      answer: correct,
+    }
+  }
+  if (kind === 'RU_EN_INPUT') {
+    return {
+      key: `${word.term}|ru-en|${salt}`,
+      term: word.term,
+      translations: word.translations,
+      kind,
+      prompt: `Как сказать по-английски: ${word.translations.join(', ')}?`,
+      options: null,
+      answer: word.term,
+    }
+  }
+  return {
+    key: `${word.term}|en-ru|${salt}`,
+    term: word.term,
+    translations: word.translations,
+    kind,
+    prompt: `Переведите на русский: ${word.term}`,
+    options: null,
+    answer: word.translations.join('|'),
+  }
+}
+
+// Составление раунда: приоритет — слова, где ошиблись в прошлом раунде,
+// затем ещё не отвеченные верно, затем повторение освоенного
+function buildVocabRound(
+  all: VocabWord[],
+  priorityTerms: Set<string>,
+  correctTerms: Set<string>,
+  lastRoundTerms: Set<string>,
+  prevKindByTerm: Map<string, VocabQKind>,
+): VocabQ[] {
+  const translationsPool = Array.from(new Set(all.flatMap((w) => w.translations)))
+  const chosen: VocabWord[] = []
+  const push = (list: VocabWord[], max?: number) => {
+    for (const w of shuffleArr(list)) {
+      if (chosen.length >= VOCAB_BATCH) return
+      if (max !== undefined && max <= 0) return
+      if (chosen.some((c) => c.term === w.term)) continue
+      chosen.push(w)
+      if (max !== undefined) max -= 1
+    }
+  }
+  push(all.filter((w) => priorityTerms.has(w.term)), 2)
+  push(all.filter((w) => !lastRoundTerms.has(w.term) && !correctTerms.has(w.term)))
+  push(all.filter((w) => !lastRoundTerms.has(w.term) && correctTerms.has(w.term)), 2)
+  if (chosen.length < VOCAB_BATCH) push(all.filter((w) => !lastRoundTerms.has(w.term)))
+  if (chosen.length < VOCAB_BATCH) push(all)
+  return chosen.map((w) => makeVocabQuestion(w, prevKindByTerm.get(w.term), translationsPool))
+}
+
+interface VocabTestProps {
+  body: VocabTestBody
+  speechLang: string
+  speechRate: number
+  onFinish: (correct: number, total: number) => void
+}
+
+function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProps) {
+  const settings = usePlayer((s) => s.settings)
+  const words = body.words ?? []
+  const [stage, setStage] = useState<'study' | 'test' | 'cards' | 'done'>('study')
+  const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
+  const [roundNumber, setRoundNumber] = useState(1)
+  const [queue, setQueue] = useState<VocabQ[]>([])
+  const [index, setIndex] = useState(0)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [typed, setTyped] = useState('')
+  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
+  const [roundCorrect, setRoundCorrect] = useState(0)
+  const [wrongTerms, setWrongTerms] = useState<Set<string>>(new Set())
+  const [totalCorrect, setTotalCorrect] = useState(0)
+  const [totalAnswered, setTotalAnswered] = useState(0)
+  const correctTerms = useRef<Set<string>>(new Set())
+  const lastRoundTerms = useRef<Set<string>>(new Set())
+  const priorityTerms = useRef<Set<string>>(new Set())
+  const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
+
+  const soundOn = settings.sound
+  const q = queue[index]
+
+  const startTest = () => {
+    correctTerms.current = new Set()
+    lastRoundTerms.current = new Set()
+    priorityTerms.current = new Set()
+    prevKindByTerm.current = new Map()
+    setRoundNumber(1)
+    setQueue(buildVocabRound(words, new Set(), new Set(), new Set(), new Map()))
+    setIndex(0)
+    setQPhase('answering')
+    setSelected(null)
+    setTyped('')
+    setReveal(null)
+    setRoundCorrect(0)
+    setWrongTerms(new Set())
+    setTotalCorrect(0)
+    setTotalAnswered(0)
+    setStage('test')
+    if (soundOn) sfx.start()
+  }
+
+  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+    if (qPhase !== 'answering' || !q) return
+    setReveal({
+      correct: isCorrect,
+      strict: evaluation ? evaluation.strict : true,
+      answer: q.answer,
+      explanation: `${q.term} — ${q.translations.join(', ')}`,
+      typed: answer,
+      evaluation,
+    })
+    setQPhase('revealed')
+    setTotalAnswered((n) => n + 1)
+    prevKindByTerm.current.set(q.term, q.kind)
+    if (isCorrect) {
+      setTotalCorrect((n) => n + 1)
+      setRoundCorrect((n) => n + 1)
+      correctTerms.current.add(q.term)
+      priorityTerms.current.delete(q.term)
+    } else {
+      priorityTerms.current.add(q.term)
+      setWrongTerms((prev) => new Set(prev).add(q.term))
+    }
+    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+  }
+
+  const next = () => {
+    if (index + 1 < queue.length) {
+      setIndex((i) => i + 1)
+      setQPhase('answering')
+      setSelected(null)
+      setTyped('')
+      setReveal(null)
+      return
+    }
+    // Раунд завершён
+    lastRoundTerms.current = new Set(queue.map((x) => x.term))
+    if (wrongTerms.size === 0) {
+      setStage('done')
+      onFinish(totalCorrect, totalAnswered)
+      if (soundOn) sfx.finish()
+    } else {
+      setStage('cards')
+    }
+  }
+
+  const nextRound = () => {
+    setRoundNumber((n) => n + 1)
+    setQueue(
+      buildVocabRound(words, priorityTerms.current, correctTerms.current, lastRoundTerms.current, prevKindByTerm.current),
+    )
+    setIndex(0)
+    setQPhase('answering')
+    setSelected(null)
+    setTyped('')
+    setReveal(null)
+    setRoundCorrect(0)
+    setWrongTerms(new Set())
+    setStage('test')
+  }
+
+  if (words.length === 0) {
+    return (
+      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+        Для теста пока нет слов.
+      </div>
+    )
+  }
+
+  // ── Этап 1: изучение слов ──
+  if (stage === 'study') {
+    return (
+      <div className="space-y-3">
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+          <div className="mb-1 flex items-center gap-3">
+            <span className="grid h-12 w-12 place-items-center rounded-2xl bg-teal-100 text-2xl" aria-hidden>
+              🔤
+            </span>
+            <div>
+              <h2 className="text-lg font-black text-gray-900">Слова юнита ({words.length})</h2>
+              <p className="text-xs text-gray-400">
+                Они понадобятся в заданиях — познакомьтесь с ними до проверки. Нажмите на слово, чтобы прослушать.
+              </p>
+            </div>
+          </div>
+          {body.intro && <p className="mt-2 rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{body.intro}</p>}
+
+          <div className="nice-scroll mt-3 max-h-96 space-y-1.5 overflow-y-auto rounded-2xl bg-orange-50/30 p-3">
+            {words.map((w) => (
+              <div key={w.term} className="flex items-start gap-2 rounded-xl bg-white p-2 transition hover:bg-orange-50/60">
+                <button
+                  type="button"
+                  onClick={() => speak(w.term, speechLang, speechRate)}
+                  aria-label={`Прослушать: ${w.term}`}
+                  className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <span className="font-black text-gray-900">{w.term}</span>
+                  <span className="ml-2 text-sm font-bold text-teal-700">{w.translations.join(', ')}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <Button
+          onClick={startTest}
+          className="h-12 w-full rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
+        >
+          Пройти тест слов →
+        </Button>
+      </div>
+    )
+  }
+
+  // ── Этап 4: тест пройден ──
+  if (stage === 'done') {
+    const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+    return (
+      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+        <div className="text-5xl" aria-hidden>
+          {pct >= 80 ? '🔤' : '💪'}
+        </div>
+        <h3 className="mt-2 text-xl font-black text-gray-900">Слова выучены!</h3>
+        <p className="mt-1 font-bold text-gray-600">
+          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+        </p>
+        <p className="mt-1 text-sm text-gray-400">
+          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
+        </p>
+        <p className="mt-2 text-sm font-semibold text-teal-700">Теперь эти слова встретятся в заданиях юнита.</p>
+      </div>
+    )
+  }
+
+  // ── Этап 3: карточки пропущенных слов между раундами ──
+  if (stage === 'cards') {
+    const missed = words.filter((w) => wrongTerms.has(w.term))
+    return (
+      <div className="space-y-3">
+        <div className="rounded-3xl border border-orange-200 bg-white p-5 shadow-sm">
+          <div className="text-center">
+            <div className="text-4xl" aria-hidden>
+              📚
+            </div>
+            <h3 className="mt-1 text-lg font-black text-gray-900">
+              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
+            </h3>
+            <p className="mt-1 text-sm font-semibold text-gray-500">Повторите пропущенные слова и пройдите новый раунд из {VOCAB_BATCH} вопросов.</p>
+          </div>
+          <div className="mt-4 space-y-2">
+            {missed.map((w) => (
+              <div key={w.term} className="flex items-center gap-3 rounded-2xl border border-teal-100 bg-teal-50/50 p-3">
+                <button
+                  type="button"
+                  onClick={() => speak(w.term, speechLang, speechRate)}
+                  aria-label={`Прослушать: ${w.term}`}
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-teal-500 text-white transition hover:bg-teal-600 active:scale-95"
+                >
+                  <Volume2 className="h-4 w-4" />
+                </button>
+                <div className="min-w-0 flex-1">
+                  <div className="font-black text-gray-900">{w.term}</div>
+                  <div className="text-sm font-bold text-teal-700">{w.translations.join(', ')}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <Button onClick={nextRound} className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
+            Пройти ещё {VOCAB_BATCH} вопросов →
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  // ── Этап 2: тест (раунды по VOCAB_BATCH вопросов) ──
+  if (!q) {
+    return (
+      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+        Для теста пока нет вопросов.
+      </div>
+    )
+  }
+
+  const quizQuestion: QuizQuestion = {
+    id: q.key,
+    type: q.kind === 'EN_RU_CHOICE' ? 'MULTIPLE_CHOICE' : 'TEXT_INPUT',
+    topic: 'VOCABULARY',
+    prompt: q.prompt,
+    options: q.options,
+    audioText: q.term,
+    speechLang,
+    correctAnswer: q.answer,
+    explanation: '',
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between rounded-2xl bg-teal-50/80 px-4 py-2 text-xs font-black text-teal-700">
+        <span>
+          Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
+        </span>
+        <span>✓ {roundCorrect} в раунде</span>
+      </div>
+      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+        <QuestionCard
+          q={quizQuestion}
+          phase={qPhase}
+          selected={selected}
+          typed={typed}
+          revealedAnswer={reveal?.answer}
+          onSelect={(option) => {
+            if (qPhase !== 'answering') return
+            setSelected(option)
+            settle(option === q.answer, option)
+          }}
+          onTypedChange={setTyped}
+          onSubmitTyped={() => {
+            const ev = evaluateTextAnswer(typed, q.answer)
+            settle(ev.correct, typed, ev)
+          }}
+          onReplay={() => speak(q.term, speechLang, speechRate)}
+        />
+        {qPhase === 'revealed' && reveal && (
+          <QuizReveal
+            reveal={reveal}
+            nextLabel={index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+            onNext={next}
+          />
+        )}
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="shrink-0 text-xs font-bold text-gray-400">
+          {index + 1}/{queue.length}
+        </span>
+        <Progress value={(index / queue.length) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {totalCorrect}</span>
+      </div>
+    </div>
+  )
+}
+
 // ─── Шаг-проверка: лёгкий встроенный квиз ─────────────────────────────────────
 
 interface LessonQuizProps {
@@ -313,7 +714,7 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
   const [phase, setPhase] = useState<'answering' | 'revealed'>('answering')
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
-  const [reveal, setReveal] = useState<{ correct: boolean; answer: string; explanation: string } | null>(null)
+  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
   const [correctCount, setCorrectCount] = useState(0)
   const [finished, setFinished] = useState(false)
 
@@ -321,9 +722,16 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
   const total = questions.length
   const soundOn = settings.sound
 
-  const settle = (isCorrect: boolean, answer: string) => {
+  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
     if (phase === 'revealed' || !q) return
-    setReveal({ correct: isCorrect, answer: q.correctAnswer ?? '', explanation: q.explanation ?? '' })
+    setReveal({
+      correct: isCorrect,
+      strict: evaluation ? evaluation.strict : true,
+      answer: q.correctAnswer ?? '',
+      explanation: q.explanation ?? '',
+      typed: answer,
+      evaluation,
+    })
     setPhase('revealed')
     if (isCorrect) {
       setCorrectCount((c) => c + 1)
@@ -398,21 +806,18 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
             settle(option === q.correctAnswer, option)
           }}
           onTypedChange={setTyped}
-          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
+          onSubmitTyped={() => {
+            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+            settle(ev.correct, typed, ev)
+          }}
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
         />
         {phase === 'revealed' && reveal && (
-          <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
-            <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
-            </div>
-            {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
-            <div className="mt-3 text-center">
-              <Button onClick={next} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
-                {index + 1 >= total ? 'Завершить проверку' : 'Далее →'}
-              </Button>
-            </div>
-          </div>
+          <QuizReveal
+            reveal={reveal}
+            nextLabel={index + 1 >= total ? 'Завершить проверку' : 'Далее →'}
+            onNext={next}
+          />
         )}
       </div>
       <div className="flex items-center gap-3">
@@ -439,6 +844,75 @@ function formatAnswer(answer: string): string {
     .map((s) => s.trim())
     .filter(Boolean)
     .join(' или ')
+}
+
+// Данные результата вопроса: верность + мягкие расхождения (артикли, слова-маячки)
+interface QuizRevealData {
+  correct: boolean
+  strict: boolean
+  answer: string
+  explanation: string
+  typed: string
+  evaluation: AnswerEvaluation | null
+}
+
+// Единый блок результата: строго верно / засчитано с подсветкой мелочей / ошибка.
+// Мягкая засчитка: костяк предложения верный (предмет урока), расхождения —
+// артикли и лишние слова-маячки. Они подсвечиваются волнистой линией и объясняются,
+// но не роняют ответ — элементар не знает артиклей на этом этапе.
+function QuizReveal({ reveal, nextLabel, onNext }: { reveal: QuizRevealData; nextLabel: string; onNext: () => void }) {
+  const soft = reveal.correct && !reveal.strict && reveal.evaluation
+  const typedWords = soft ? reveal.typed.split(/\s+/).filter(Boolean) : []
+  return (
+    <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
+      <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
+        {reveal.correct ? (soft ? '✓ Засчитано!' : '✓ Верно!') : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
+      </div>
+
+      {soft && (
+        <div className="mt-2 rounded-2xl border border-amber-200 bg-amber-50 p-3">
+          <div className="text-[11px] font-black uppercase tracking-wide text-amber-600">
+            Грамматика урока верная — мелочи подсвечены и не считаются ошибкой
+          </div>
+          <p className="mt-1.5 text-base font-bold leading-relaxed text-gray-800" aria-label="Ваш ответ с подсветкой мелких расхождений">
+            {typedWords.map((w, i) => {
+              const isSoft = reveal.evaluation?.softWordIndexes.includes(i) ?? false
+              return (
+                <span key={i}>
+                  <span
+                    className={
+                      isSoft
+                        ? 'rounded bg-amber-200/80 px-1 underline decoration-amber-500 decoration-wavy decoration-2 underline-offset-4'
+                        : undefined
+                    }
+                  >
+                    {w}
+                  </span>{' '}
+                </span>
+              )
+            })}
+          </p>
+          <ul className="mt-2 space-y-1">
+            {reveal.evaluation?.issues.map((issue, i) => (
+              <li key={i} className="text-xs font-semibold leading-snug text-amber-700">
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+          {reveal.evaluation?.matched && (
+            <div className="mt-1.5 text-xs font-bold text-gray-500">В учебнике: {reveal.evaluation.matched}</div>
+          )}
+        </div>
+      )}
+
+      {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
+      <div className="mt-3 text-center">
+        <Button onClick={onNext} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
+          {nextLabel}
+        </Button>
+      </div>
+    </div>
+  )
 }
 
 function shuffleArr<T>(arr: T[]): T[] {
@@ -508,7 +982,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   const [phase, setPhase] = useState<'answering' | 'revealed' | 'rules' | 'finished'>('answering')
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
-  const [reveal, setReveal] = useState<{ correct: boolean; answer: string; explanation: string } | null>(null)
+  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
   const [roundCorrect, setRoundCorrect] = useState(0)
   const [wrongTags, setWrongTags] = useState<string[]>([])
   const [shownRules, setShownRules] = useState<QuizRule[]>([])
@@ -520,9 +994,16 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   const q = queue[index]
   const soundOn = settings.sound
 
-  const settle = (isCorrect: boolean, answer: string) => {
+  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
     if (phase !== 'answering' || !q) return
-    setReveal({ correct: isCorrect, answer: q.correctAnswer ?? '', explanation: q.explanation ?? '' })
+    setReveal({
+      correct: isCorrect,
+      strict: evaluation ? evaluation.strict : true,
+      answer: q.correctAnswer ?? '',
+      explanation: q.explanation ?? '',
+      typed: answer,
+      evaluation,
+    })
     setPhase('revealed')
     setTotalAnswered((n) => n + 1)
     if (isCorrect) {
@@ -689,21 +1170,18 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
             settle(option === q.correctAnswer, option)
           }}
           onTypedChange={setTyped}
-          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
+          onSubmitTyped={() => {
+            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+            settle(ev.correct, typed, ev)
+          }}
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
         />
         {phase === 'revealed' && reveal && (
-          <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
-            <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
-            </div>
-            {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
-            <div className="mt-3 text-center">
-              <Button onClick={next} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
-                {index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
-              </Button>
-            </div>
-          </div>
+          <QuizReveal
+            reveal={reveal}
+            nextLabel={index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+            onNext={next}
+          />
         )}
       </div>
       <div className="flex items-center gap-3">
@@ -856,7 +1334,8 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   const step = steps[Math.min(current, steps.length - 1)]
   const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
   const quizQuestions = quizBody ? (quizBody.questionIds ?? []).map((id) => questionsById.get(id)).filter(Boolean).map((q) => toQuizQuestion(q!)) : []
-  const quizBlocked = step.kind === 'QUIZ' && !completed.includes(current)
+  // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST)
+  const stepBlocked = (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
   const isLast = current === steps.length - 1
 
   return (
@@ -902,7 +1381,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
                 } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
               >
                 {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
-                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : `Шаг ${i}`}
+                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`}
               </button>
             )
           })}
@@ -959,7 +1438,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
         <>
           <header className="flex items-center gap-3">
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
-              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : '📘'}
+              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : '📘'}
             </span>
             <div className="min-w-0">
               <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
@@ -970,6 +1449,18 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
           {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
           {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
           {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
+          {step.kind === 'VOCAB_TEST' && (
+            <VocabTestView
+              key={step.id}
+              body={step.body as VocabTestBody}
+              speechLang={speechLang}
+              speechRate={speechRate}
+              onFinish={(correct, total) => {
+                setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                markCompleted(current)
+              }}
+            />
+          )}
           {step.kind === 'QUIZ' &&
             (quizBody?.batchSize && quizBody.rules?.length ? (
               <AdaptiveQuiz
@@ -1009,11 +1500,17 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
             </Button>
             <Button
               onClick={goNext}
-              disabled={quizBlocked}
+              disabled={stepBlocked}
               className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
             >
-              {quizBlocked ? 'Пройдите проверку' : isLast ? 'Завершить урок' : 'Дальше'}
-              {!quizBlocked && <ChevronRight className="ml-1 h-5 w-5" />}
+              {stepBlocked
+                ? step.kind === 'VOCAB_TEST'
+                  ? 'Пройдите тест слов'
+                  : 'Пройдите проверку'
+                : isLast
+                  ? 'Завершить урок'
+                  : 'Дальше'}
+              {!stepBlocked && <ChevronRight className="ml-1 h-5 w-5" />}
             </Button>
           </nav>
         </>

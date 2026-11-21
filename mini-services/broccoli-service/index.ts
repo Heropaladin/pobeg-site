@@ -677,9 +677,10 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
   player.socketId = ''
   console.log(`[broccoli] socket lost code=${code} playerId=${playerId} (grace ${DISCONNECT_GRACE_MS}ms)`)
 
-  if (room.status === 'WAITING') {
-    room.epoch += 1
-  }
+  // ВАЖНО: epoch здесь НЕ трогаем — короткий сетевой «блип» (переподключение через
+  // шлюз) не должен отменять запущенный отсчёт старта. Если игрок действительно
+  // ушёл — grace-таймер ниже снимет его с комнаты и поднимет epoch (отменив отсчёт
+  // и ожидание второго игрока).
 
   setTimeout(() => {
     const cur = rooms.get(code)
@@ -739,8 +740,12 @@ io.on('connection', (socket) => {
       if (playerError) return safeAck(ack, false, playerError)
       const player = payload.player
 
-      // Источник слов: пользовательский список (listId) или юниты курса (unitIds)
-      const listId = typeof payload?.listId === 'string' ? payload.listId.trim() : ''
+      // Источник слов: свои списки (несколько сразу — listIds; слова смешиваются),
+      // legacy listId или юниты курса (unitIds)
+      const listIdsRaw: string[] = Array.isArray(payload?.listIds)
+        ? payload.listIds.map((u: any) => String(u).trim()).filter(Boolean)
+        : []
+      const legacyListId = typeof payload?.listId === 'string' ? payload.listId.trim() : ''
       const unitIds: string[] = Array.isArray(payload?.unitIds)
         ? payload.unitIds.map((u: any) => String(u)).filter(Boolean)
         : []
@@ -753,18 +758,31 @@ io.on('connection', (socket) => {
         totalWaves: TOTAL_WAVES,
       }
 
-      if (listId !== '') {
-        const fetched = await fetchWordsForList(listId)
-        if (!fetched) {
-          return safeAck(ack, false, 'Не удалось загрузить список слов. Проверьте, что основное приложение запущено.')
+      if (listIdsRaw.length > 0 || legacyListId !== '') {
+        const ids = listIdsRaw.length > 0 ? listIdsRaw : [legacyListId]
+        const listNames: string[] = []
+        const seenTerms = new Set<string>()
+        let firstEmoji = ''
+        for (const id of ids) {
+          const fetched = await fetchWordsForList(id)
+          if (!fetched) {
+            return safeAck(ack, false, 'Не удалось загрузить список слов. Проверьте, что основное приложение запущено.')
+          }
+          if (!firstEmoji) firstEmoji = fetched.listEmoji
+          listNames.push(fetched.listName)
+          for (const w of fetched.words) {
+            const key = w.term.toLowerCase()
+            if (seenTerms.has(key)) continue
+            seenTerms.add(key)
+            words.push(w)
+          }
         }
-        if (fetched.words.length < 5) {
-          return safeAck(ack, false, 'В списке слишком мало слов (нужно минимум 5)')
+        if (words.length < 5) {
+          return safeAck(ack, false, 'В выбранных списках слишком мало слов (нужно минимум 5)')
         }
-        words = fetched.words
-        settings.courseName = fetched.listName
-        settings.courseEmoji = fetched.listEmoji
-        settings.unitTitles = ['Свой список слов']
+        settings.courseName = ids.length === 1 ? listNames[0] : `Мои списки × ${ids.length}`
+        settings.courseEmoji = ids.length === 1 ? firstEmoji : '🥦'
+        settings.unitTitles = listNames
       } else {
         if (unitIds.length === 0) return safeAck(ack, false, 'Выберите хотя бы один юнит или список слов')
         const fetched = await fetchWordsForUnits(unitIds)
@@ -824,7 +842,7 @@ io.on('connection', (socket) => {
       socket.join(code)
       emitLobby(room)
       console.log(
-        `[broccoli] room created code=${code} source=${listId !== '' ? `list=${listId}` : `units=${unitIds.length}`} words=${room.words.length}`,
+        `[broccoli] room created code=${code} source=${listIdsRaw.length > 0 ? `lists=${listIdsRaw.length}` : legacyListId !== '' ? 'list=legacy' : `units=${unitIds.length}`} words=${room.words.length}`,
       )
       safeAck(ack, true, undefined, { code })
     } catch (err) {
