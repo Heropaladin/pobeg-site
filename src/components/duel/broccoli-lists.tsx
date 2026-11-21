@@ -15,7 +15,7 @@ import { api } from '@/lib/api'
 import type { BroccoliListSummary } from '@/lib/types'
 import { Check, ClipboardPaste, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 
-// ─── Мои списки слов для «БРОкколи диеты»: создание, правка, удаление ──────
+// ─── Мои списки слов для «броуГалли»: создание, правка, удаление ───────────
 
 interface ListManagerProps {
   open: boolean
@@ -206,7 +206,7 @@ export function BroccoliListManager({
             <DialogHeader>
               <DialogTitle>Мои списки слов</DialogTitle>
               <DialogDescription>
-                Свои наборы слов и фразовых глаголов для «БРОкколи диеты» — отдельно от юнитов
+                Свои наборы слов и фразовых глаголов для «броуГалли» — отдельно от юнитов
               </DialogDescription>
             </DialogHeader>
 

@@ -181,7 +181,7 @@ export interface QuizConfig {
   distribution: Partial<Record<QuestionTopic, number>>
 }
 
-// ─── Пользовательские списки слов для «БРОкколи диеты» ─────────────────────
+// ─── Пользовательские списки слов для «броуГалли» ─────────────────────
 
 export interface BroccoliListSummary {
   id: string

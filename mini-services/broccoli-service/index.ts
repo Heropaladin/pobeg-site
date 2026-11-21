@@ -1,4 +1,4 @@
-// БРОкколи диета от Галлины — кооперативная мини-игра на 2 игроков (tower defense).
+// броуГалли (экс-«БРОкколи диета от Галлины») — кооперативная мини-игра на 2 игроков (tower defense).
 // Два игрока останавливают выпечку на конвеерах, вводя перевод слова.
 // Каждая булочка, доехавшая до лягушки: +1000 ккал. 30 000 ккал — ожирение и проигрыш.
 // Пережить все волны — победа.
@@ -312,7 +312,7 @@ async function fetchWordsForUnits(unitIds: string[]): Promise<{
   return { words, unitTitles, courseName, courseEmoji }
 }
 
-// Слова из пользовательского списка «БРОкколи»: server-to-server запрос
+// Слова из пользовательского списка броуГалли: server-to-server запрос
 async function fetchWordsForList(listId: string): Promise<{
   words: GameWord[]
   listName: string
@@ -974,7 +974,7 @@ io.on('connection', (socket) => {
         return safeAck(ack, true, undefined, { correct: false })
       }
 
-      // Булочка превращается в БРОкколи
+      // Булочка превращается в броуГалли
       room.pastries = room.pastries.filter((p) => p.id !== target.id)
       player.destroyed += 1
       // Слово угадано — оно знает своё: попадаться будет реже

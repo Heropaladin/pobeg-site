@@ -104,7 +104,7 @@ export interface BroccoliRestoreReport {
 let restoreInFlight: Promise<BroccoliRestoreReport | null> | null = null
 
 // Восстановить списки из бэкапа, если на сервере их не хватает.
-// Вызывается при старте мини-игры «БРОкколи диета»; параллельные вызовы
+// Вызывается при старте мини-игры «броуГалли»; параллельные вызовы
 // схлопываются в один. Ничего не делает, если сервер в порядке.
 export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | null> {
   if (typeof window === 'undefined') return null

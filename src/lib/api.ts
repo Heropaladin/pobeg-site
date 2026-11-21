@@ -232,7 +232,7 @@ export const api = {
       body: JSON.stringify({ ids }),
     }),
 
-  // --- списки слов для мини-игры «БРОкколи диета» -------------------------
+  // --- списки слов для мини-игры «броуГалли» -------------------------
 
   getBroccoliLists: () => json<{ lists: BroccoliListSummary[] }>('/api/broccoli-lists'),
 

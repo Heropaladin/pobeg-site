@@ -18,7 +18,7 @@ import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
-// Корневой SPA-компонент: вкладки Дуэли / БРОкколи / Соло / Обучение / Топ / Профиль / Настройки
+// Корневой SPA-компонент: вкладки Дуэли / броуГалли / Соло / Обучение / Топ / Профиль / Настройки
 export default function App() {
   const mounted = useMounted()
   // Вкладка вычисляется из URL один раз при инициализации: useSearchParams
@@ -42,7 +42,7 @@ export default function App() {
   }, [])
 
   // Защита от сброса базы при обновлении приложения: при каждом запуске
-  // проверяем «Мои списки» брокколи и восстанавливаем их из localStorage-бэкапа,
+  // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,
   // если сервер после деплоя потерял данные. Независимо от активной вкладки.
   useEffect(() => {
     if (!mounted) return
@@ -60,7 +60,7 @@ export default function App() {
       }
       if (broccoliBusy && next !== 'broccoli') {
         toast({
-          title: 'Идёт игра «БРОкколи диета»!',
+          title: 'Идёт игра «броуГалли»!',
           description: 'Завершите игру или выйдите в меню мини-игры.',
         })
         return

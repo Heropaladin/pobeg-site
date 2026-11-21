@@ -12,7 +12,7 @@ import { levelFromXp, usePlayer } from '@/lib/player'
 import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
 import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
 
-// ─── БРОкколи диета от Галлины: кооп-мини-игра на 2 игрока ──────────────────
+// ─── броуГалли (экс-«БРОкколи диета от Галлины»): кооп-мини-игра на 2 игрока ─
 
 type Stage = 'menu' | 'lobby' | 'match'
 
@@ -22,7 +22,7 @@ interface BroccoliViewProps {
 
 const RULES = [
   { icon: '🥐', text: 'По конвеерам к лягушке едет выпечка с иностранными словами' },
-  { icon: '⌨️', text: 'Введите перевод слова — булочка превращается в БРОкколи' },
+  { icon: '⌨️', text: 'Введите перевод слова — булочка превращается в броуГалли' },
   { icon: '🐸', text: 'Доехала булочка? Лягуха съедает её и получает 1000 ккал' },
   { icon: '🚨', text: '30 000 ккал — ожирение и проигрыш. Переживите все волны!' },
 ]
@@ -393,7 +393,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
         <div className="mb-1.5 flex items-start justify-center gap-2 sm:gap-3">
           <div className="text-center">
             <h1 className="text-lg font-black text-gray-800 sm:text-xl">
-              <span className="text-emerald-600">🥦</span> БРОкколи диета от Галлины
+              <span className="text-emerald-600">🥦</span> броуГалли диета от Галлины
             </h1>
             {lobby && (
               <p className="text-xs font-semibold text-gray-400">
@@ -543,7 +543,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
           />
           <div>
             <h1 className="text-xl font-black leading-tight text-gray-800">
-              <span className="text-emerald-600">БРО</span>кколи диета{' '}
+              <span className="text-emerald-600">броу</span>Галли диета{' '}
               <span className="text-orange-500">от Галлины</span>
             </h1>
             <p className="text-xs font-semibold text-gray-400">Кооперативная мини-игра · 2 игрока</p>

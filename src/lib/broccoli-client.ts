@@ -2,7 +2,7 @@
 
 import { io, Socket } from 'socket.io-client'
 
-// Клиент кооп-мини-игры «БРОкколи диета от Галлины».
+// Клиент кооп-мини-игры «броуГалли» (экс-«БРОкколи диета от Галлины»).
 // Подключение через шлюз: ВСЕГДА io('/?XTransformPort=3004'), path '/'.
 
 export interface BroccoliPlayerInfo {

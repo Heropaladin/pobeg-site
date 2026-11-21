@@ -6,7 +6,7 @@ export type Tab = 'duels' | 'broccoli' | 'solo' | 'study' | 'top' | 'profile' | 
 
 const ITEMS: { id: Tab; label: string; icon: typeof Swords }[] = [
   { id: 'duels', label: 'Дуэли', icon: Swords },
-  { id: 'broccoli', label: 'БРОкколи', icon: Carrot },
+  { id: 'broccoli', label: 'броуГалли', icon: Carrot },
   { id: 'solo', label: 'Соло', icon: Zap },
   { id: 'study', label: 'Обучение', icon: GraduationCap },
   { id: 'top', label: 'Топ', icon: Trophy },
@@ -19,7 +19,7 @@ interface BottomNavProps {
   onTabChange: (tab: Tab) => void
 }
 
-// Нижняя навигация: Дуэли · БРОкколи · Соло · Обучение · Топ · Профиль · Настройки
+// Нижняя навигация: Дуэли · броуГалли · Соло · Обучение · Топ · Профиль · Настройки
 export function BottomNav({ active, onTabChange }: BottomNavProps) {
   return (
     <nav
