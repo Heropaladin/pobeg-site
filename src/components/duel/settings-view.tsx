@@ -10,21 +10,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { usePlayer } from '@/lib/player'
-import { applyServerStats } from '@/lib/player'
-import { clearAuth, getStoredAuth, saveAuth } from '@/lib/account'
+import { authenticate, logoutAccount, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import { BadgeCheck, CloudCog, Download, Loader2, LogOut, LogIn, ShieldCheck, Upload, UserPlus, Volume2 } from 'lucide-react'
 
 export function SettingsView() {
   const profile = usePlayer((s) => s.profile)
-  const updateProfile = usePlayer((s) => s.updateProfile)
   const settings = usePlayer((s) => s.settings)
   const updateSettings = usePlayer((s) => s.updateSettings)
   const { toast } = useToast()
   const fileRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
-  // ── Аккаунт: одно состояние на всю карту ──
-  const [auth, setAuth] = useState(() => getStoredAuth())
+  // ── Аккаунт: реактивное состояние на всю карту ──
+  const auth = useAuthState((s) => s.auth)
   const [accountMode, setAccountMode] = useState<'create' | 'login'>('create')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -69,34 +67,17 @@ export function SettingsView() {
   }
 
   // Создать аккаунт для текущего профиля устройства / войти в существующий.
-  // После входа с нового устройства локальный профиль переключается на серверный
-  // playerId — и весь прогресс (XP, бипки, булочки, ранг) продолжается в нём.
+  // Общая логика (сохранение пары в localStorage, переключение на серверный
+  // профиль и подтягивание прогресса) — в authenticate() из lib/account.ts.
   const submitAccount = async (mode: 'login' | 'link') => {
     setAccountBusy(true)
     setAccountError('')
     try {
-      const res = await api.authAccount({
-        username,
-        password,
-        mode,
-        playerId: profile.id,
-        name: profile.name,
-        avatar: profile.avatar,
-      })
-      saveAuth({ username: res.username, password })
-      setAuth({ username: res.username, password })
+      const res = await authenticate({ username, password, mode })
       setUsername('')
       setPassword('')
       if (res.playerId !== profile.id) {
         // вошли в аккаунт, живущий под другим playerId — переключаемся на него
-        updateProfile({ id: res.playerId, name: res.name, avatar: res.avatar })
-        try {
-          const server = await api.playerState({ id: res.playerId, name: res.name, avatar: res.avatar })
-          applyServerStats(server.stats)
-          updateProfile({ name: server.stats.name || res.name, avatar: server.stats.avatar || res.avatar })
-        } catch {
-          // статистика подтянется при следующем открытии профиля
-        }
         toast({
           title: mode === 'login' ? 'Вы вошли в аккаунт' : 'Аккаунт привязан',
           description: `Загружен прогресс профиля «${res.username}»: XP, бипки, булочки и ранг.`,
@@ -116,9 +97,8 @@ export function SettingsView() {
     }
   }
 
-  const logoutAccount = () => {
-    clearAuth()
-    setAuth(null)
+  const handleLogout = () => {
+    logoutAccount()
     setAccountMode('create')
     toast({
       title: 'Вышли из аккаунта на этом устройстве',
@@ -152,7 +132,7 @@ export function SettingsView() {
                 </div>
               </div>
               <Button
-                onClick={logoutAccount}
+                onClick={handleLogout}
                 variant="outline"
                 className="mt-3 h-11 w-full rounded-2xl font-bold text-gray-500"
               >

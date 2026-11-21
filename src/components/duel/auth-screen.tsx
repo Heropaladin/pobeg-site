@@ -1,0 +1,198 @@
+'use client'
+
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { authenticate } from '@/lib/account'
+import { usePlayer } from '@/lib/player'
+import { useToast } from '@/hooks/use-toast'
+import { Loader2, LogIn, ShieldCheck, UserPlus } from 'lucide-react'
+import { GameLogo } from './game-logo'
+
+type AuthMode = 'create' | 'login'
+
+interface AuthScreenProps {
+  /** gate — полноэкранный экран при первом запуске; dialog — модальное окно из Профиля */
+  variant: 'gate' | 'dialog'
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  initialMode?: AuthMode
+  /** gate: «Играть без аккаунта» */
+  onSkip?: () => void
+}
+
+// Экран входа/регистрации: единая форма для приветственного гейта и диалога.
+// Регистрация закрепляет аккаунт за текущим профилем устройства (mode 'link'),
+// вход переключает устройство на серверный профиль аккаунта (mode 'login').
+export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 'create', onSkip }: AuthScreenProps) {
+  const { toast } = useToast()
+  const [mode, setMode] = useState<AuthMode>(initialMode)
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  // При каждом открытии диалога подставляем желаемый режим (Регистрация / Войти)
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode)
+      setError('')
+    }
+  }, [open, initialMode])
+
+  const switchMode = (next: AuthMode) => {
+    setMode(next)
+    setError('')
+  }
+
+  const submit = async () => {
+    setBusy(true)
+    setError('')
+    const beforeId = usePlayer.getState().profile.id
+    try {
+      const res = await authenticate({ username, password, mode: mode === 'create' ? 'link' : 'login' })
+      const switched = res.playerId !== beforeId
+      toast({
+        title: res.created ? 'Аккаунт создан!' : 'Вы вошли в аккаунт',
+        description: switched
+          ? `Профиль «${res.username}» загружен: XP, бипки, булочки и ранг снова с вами.`
+          : `Профиль «${res.username}» закреплён за устройством — прогресс хранится на сервере и доступен с любого устройства.`,
+      })
+      setUsername('')
+      setPassword('')
+      if (variant === 'dialog') onOpenChange?.(false)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось выполнить вход')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const form = (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-2 gap-2 rounded-2xl bg-orange-50 p-1">
+        <button
+          type="button"
+          onClick={() => switchMode('create')}
+          className={`h-9 rounded-xl text-sm font-black transition ${
+            mode === 'create' ? 'bg-white text-teal-700 shadow' : 'text-gray-500'
+          }`}
+        >
+          Создать аккаунт
+        </button>
+        <button
+          type="button"
+          onClick={() => switchMode('login')}
+          className={`h-9 rounded-xl text-sm font-black transition ${
+            mode === 'login' ? 'bg-white text-teal-700 shadow' : 'text-gray-500'
+          }`}
+        >
+          Войти
+        </button>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="auth-username" className="text-xs font-bold text-gray-500">
+          Имя игрока (логин)
+        </Label>
+        <Input
+          id="auth-username"
+          value={username}
+          onChange={(e) => setUsername(e.target.value)}
+          placeholder="например, Пекарь Вася"
+          maxLength={20}
+          autoComplete="username"
+          className="h-11 rounded-2xl"
+        />
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor="auth-password" className="text-xs font-bold text-gray-500">
+          Пароль
+        </Label>
+        <Input
+          id="auth-password"
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          placeholder="минимум 4 символа"
+          maxLength={64}
+          autoComplete="current-password"
+          className="h-11 rounded-2xl"
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && username.trim().length >= 2 && password.length >= 4 && !busy) void submit()
+          }}
+        />
+      </div>
+      {error && <div className="text-xs font-bold text-red-500">{error}</div>}
+      <Button
+        onClick={() => void submit()}
+        disabled={busy || username.trim().length < 2 || password.length < 4}
+        className="h-11 w-full rounded-2xl bg-teal-600 font-black text-white hover:bg-teal-700"
+      >
+        {busy ? (
+          <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+        ) : mode === 'create' ? (
+          <UserPlus className="mr-1 h-4 w-4" />
+        ) : (
+          <LogIn className="mr-1 h-4 w-4" />
+        )}
+        {mode === 'create' ? 'Создать аккаунт' : 'Войти в аккаунт'}
+      </Button>
+      <div className="flex items-start gap-1.5 text-xs font-semibold text-gray-400">
+        <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        {mode === 'create'
+          ? 'Аккаунт закрепляется за текущим профилем этого устройства: весь заработанный прогресс сохраняется. Запишите имя и пароль — они понадобятся на другом телефоне или компьютере.'
+          : 'Прогресс этого устройства заменится на сохранённый прогресс аккаунта (XP, бипки, булочки, ранг). История дуэлей остаётся на устройстве.'}
+      </div>
+    </div>
+  )
+
+  if (variant === 'gate') {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Вход или регистрация"
+        className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1] px-4 py-8 sm:items-center"
+      >
+        <div className="w-full max-w-md">
+          <div className="text-center">
+            <GameLogo size={72} className="mx-auto mb-3 rounded-3xl shadow-lg" />
+            <h1 className="text-2xl font-black text-gray-900">Битва за булочки Галлины</h1>
+            <p className="mx-auto mt-1.5 max-w-sm text-sm font-semibold text-gray-500">
+              Создайте аккаунт, чтобы XP, бипки, булочки и ранг хранились на сервере и были доступны с любого
+              устройства.
+            </p>
+          </div>
+          <div className="mt-5 rounded-3xl border border-teal-200 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
+            {form}
+          </div>
+          <Button
+            variant="ghost"
+            onClick={onSkip}
+            className="mt-3 h-11 w-full rounded-2xl font-bold text-gray-400 hover:text-gray-600"
+          >
+            Играть без аккаунта
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md rounded-3xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <GameLogo size={28} className="rounded-xl" /> Аккаунт игрока
+          </DialogTitle>
+          <DialogDescription>
+            Создайте аккаунт или войдите — прогресс будет храниться на сервере и станет доступен с любого устройства.
+          </DialogDescription>
+        </DialogHeader>
+        {form}
+      </DialogContent>
+    </Dialog>
+  )
+}

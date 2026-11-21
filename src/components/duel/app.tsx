@@ -15,7 +15,13 @@ import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer } from '@/lib/player'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
-import { syncAccountOnLaunch } from '@/lib/account'
+import {
+  dismissAuthGate,
+  isAuthGateDismissed,
+  syncAccountOnLaunch,
+  useAuthState,
+} from '@/lib/account'
+import { AuthScreen } from './auth-screen'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
@@ -39,6 +45,15 @@ export default function App() {
   // Автоматический вход в аккаунт: до его завершения вкладки не рендерим,
   // чтобы дуэли/профиль обращались к серверу уже с правильным playerId.
   const [accountReady, setAccountReady] = useState(false)
+  // Экран входа/регистрации при первом запуске (пока игрок не выбрал «Играть без аккаунта»)
+  const auth = useAuthState((s) => s.auth)
+  const authChecked = useAuthState((s) => s.checked)
+  const [gateDismissed, setGateDismissed] = useState(false)
+  // Диалог входа/регистрации, открываемый из Профиля
+  const [authDialog, setAuthDialog] = useState<{ open: boolean; mode: 'create' | 'login' }>({
+    open: false,
+    mode: 'create',
+  })
   const { toast } = useToast()
 
   useEffect(() => {
@@ -60,7 +75,11 @@ export default function App() {
       } catch {
         // авто-вход не критичен — работаем как гость
       } finally {
-        if (alive) setAccountReady(true)
+        if (alive) {
+          useAuthState.getState().refresh()
+          setGateDismissed(isAuthGateDismissed())
+          setAccountReady(true)
+        }
       }
     })()
     return () => {
@@ -105,9 +124,24 @@ export default function App() {
   const onDuelBusyChange = useCallback((busy: boolean) => setDuelBusy(busy), [])
   const onBroccoliBusyChange = useCallback((busy: boolean) => setBroccoliBusy(busy), [])
 
+  // «Играть без аккаунта»: больше не показываем гейт при запуске,
+  // вход/регистрация остаются в Профиле и Настройках
+  const skipAuthGate = useCallback(() => {
+    dismissAuthGate()
+    setGateDismissed(true)
+  }, [])
+
+  const openAuthDialog = useCallback((mode: 'create' | 'login') => {
+    setAuthDialog({ open: true, mode })
+  }, [])
+
   // Во время матча/лобби мини-игры прячем нижнюю навигацию: игровое окно крупнее,
   // а случайные тапы по вкладкам всё равно заблокированы гейтом
   const hideNav = duelBusy || broccoliBusy
+
+  // Первый запуск без аккаунта: предлагаем зарегистрироваться или войти.
+  // После «Играть без аккаунта» гейт больше не показывается.
+  const showAuthGate = mounted && accountReady && authChecked && !auth && !gateDismissed
 
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1]">
@@ -121,6 +155,8 @@ export default function App() {
               </div>
             </div>
           </div>
+        ) : showAuthGate ? (
+          <AuthScreen variant="gate" onSkip={skipAuthGate} />
         ) : (
           <>
             {tab === 'study' && (
@@ -135,13 +171,19 @@ export default function App() {
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
             {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}
-            {tab === 'profile' && <ProfileView />}
+            {tab === 'profile' && <ProfileView onOpenAuth={openAuthDialog} />}
             {tab === 'top' && <LeaderboardView />}
             {tab === 'settings' && <SettingsView />}
           </>
         )}
       </main>
-      {!hideNav && <BottomNav active={tab} onTabChange={handleTabChange} />}
+      {!hideNav && !showAuthGate && <BottomNav active={tab} onTabChange={handleTabChange} />}
+      <AuthScreen
+        variant="dialog"
+        open={authDialog.open}
+        initialMode={authDialog.mode}
+        onOpenChange={(open) => setAuthDialog((s) => ({ ...s, open }))}
+      />
     </div>
   )
 }

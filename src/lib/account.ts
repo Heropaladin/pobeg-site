@@ -4,13 +4,14 @@
 // Раньше профиль жил в localStorage каждого устройства (свой uuid → свой прогресс).
 // Теперь профиль можно закрепить за аккаунтом (имя + пароль): с любого устройства
 // вход по этим данным возвращает тот же playerId — и весь серверный прогресс
-// (XP-кошелёк, бипки, булочки, ранг, победы) продолжает жить в одном профиле.
+// (XP-кошелёк, бипки, булочки, ранг) продолжает жить в одном профиле.
 //
 // На устройстве храним пару имя+пароль для тихого автоматического входа.
 // Если серверная база пересоздавалась (деплой) и аккаунт исчез — клиент сам
 // пересоздаёт его под текущий профиль, а статистика восстанавливается из
 // localStorage-бэкапа (см. stats-backup.ts). Получается самовосстановление.
 
+import { create } from 'zustand'
 import { api } from './api'
 import { applyServerStats, usePlayer } from './player'
 
@@ -20,6 +21,10 @@ export interface StoredAuth {
 }
 
 const AUTH_KEY = 'galina:auth-v1'
+
+// Пометка «пользователь уже видел экран входа и выбрал играть гостем»:
+// гейт при первом запуске больше не показываем — вход доступен в Профиле и Настройках.
+const GATE_SKIP_KEY = 'galina:auth-gate-skip-v1'
 
 export function getStoredAuth(): StoredAuth | null {
   try {
@@ -50,6 +55,39 @@ export function clearAuth(): void {
   }
 }
 
+export function isAuthGateDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(GATE_SKIP_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function dismissAuthGate(): void {
+  try {
+    window.localStorage.setItem(GATE_SKIP_KEY, '1')
+  } catch {
+    // ignore
+  }
+}
+
+// ─── Реактивное состояние аккаунта ────────────────────────────────────────────
+// Один источник правды для UI (профиль, настройки, экран входа): после каждого
+// входа/выхода/запуска подписчики автоматически перерисовываются.
+interface AuthStore {
+  auth: StoredAuth | null
+  checked: boolean // localStorage прочитан хотя бы раз на клиенте
+  refresh: () => void
+  setAuth: (auth: StoredAuth | null) => void
+}
+
+export const useAuthState = create<AuthStore>((set) => ({
+  auth: null,
+  checked: false,
+  refresh: () => set({ auth: getStoredAuth(), checked: true }),
+  setAuth: (auth) => set({ auth, checked: true }),
+}))
+
 // Принять серверную личность: если аккаунт принадлежит другому playerId
 // (вход с нового устройства) — переключаем локальный профиль на него.
 async function adoptIdentity(res: { playerId: string; name: string; avatar: string }): Promise<void> {
@@ -76,6 +114,46 @@ async function adoptIdentity(res: { playerId: string; name: string; avatar: stri
   }
 }
 
+export interface AuthResult {
+  playerId: string
+  username: string
+  name: string
+  avatar: string
+  created: boolean // true — аккаунт создан сейчас; false — вошли в существующий
+}
+
+/**
+ * Единая точка входа/регистрации для всех экранов (гейт при запуске, диалог
+ * из Профиля, форма в Настройках). mode 'link' — закрепить аккаунт за текущим
+ * профилем (регистрация), mode 'login' — вход по паре имя+пароль.
+ * После успеха сохраняет пару в localStorage и обновляет реактивный стор.
+ */
+export async function authenticate(params: {
+  username: string
+  password: string
+  mode: 'login' | 'link'
+}): Promise<AuthResult> {
+  const profile = usePlayer.getState().profile
+  const res = await api.authAccount({
+    username: params.username,
+    password: params.password,
+    mode: params.mode,
+    playerId: profile.id,
+    name: profile.name,
+    avatar: profile.avatar,
+  })
+  saveAuth({ username: res.username, password: params.password })
+  useAuthState.getState().setAuth({ username: res.username, password: params.password })
+  await adoptIdentity(res)
+  return res
+}
+
+/** Выход из аккаунта на этом устройстве: серверный профиль остаётся, вход — по имени и паролю. */
+export function logoutAccount(): void {
+  clearAuth()
+  useAuthState.getState().setAuth(null)
+}
+
 export interface AccountSyncResult {
   username: string
   playerId: string
@@ -92,11 +170,13 @@ export interface AccountSyncResult {
 export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
   if (typeof window === 'undefined') return null
   const auth = getStoredAuth()
+  useAuthState.getState().refresh()
   if (!auth) return null
   const before = usePlayer.getState().profile.id
 
   try {
     const res = await api.authAccount({ ...auth, mode: 'login' })
+    useAuthState.getState().setAuth(auth)
     await adoptIdentity(res)
     return {
       username: res.username,
@@ -120,6 +200,7 @@ export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
       name: profile.name,
       avatar: profile.avatar,
     })
+    useAuthState.getState().setAuth(auth)
     await adoptIdentity(res)
     return { username: res.username, playerId: res.playerId, recovered: true, switched: res.playerId !== before }
   }

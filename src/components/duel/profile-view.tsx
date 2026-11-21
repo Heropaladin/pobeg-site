@@ -17,6 +17,7 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
+import { logoutAccount, useAuthState } from '@/lib/account'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
@@ -26,7 +27,7 @@ import { AvatarView } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
-import { ChevronDown, ChevronUp, Clock, History, Save, ShoppingBag, Swords, Trophy } from 'lucide-react'
+import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -35,19 +36,29 @@ const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'pack', label: 'Эмодзи' },
 ]
 
-export function ProfileView() {
+export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'login') => void }) {
   const mounted = useMounted()
   const profile = usePlayer((s) => s.profile)
   const history = usePlayer((s) => s.history)
   const updateProfile = usePlayer((s) => s.updateProfile)
   const resetProgress = usePlayer((s) => s.resetProgress)
   const clearHistory = usePlayer((s) => s.clearHistory)
+  // Аккаунт: реактивное состояние (обновляется после входа/выхода из любого экрана)
+  const auth = useAuthState((s) => s.auth)
   const [name, setName] = useState(profile.name)
   const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
   const [buying, setBuying] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
+
+  const handleLogout = () => {
+    logoutAccount()
+    toast({
+      title: 'Вы вышли из аккаунта',
+      description: 'Прогресс остался на сервере — войдите снова по имени и паролю.',
+    })
+  }
   // Соперничество в дуэлях: дневные счёты с соперниками, желанные бипки, булочки-желания
   const [rivalry, setRivalry] = useState<RivalrySummary | null>(null)
   const profileId = profile.id
@@ -120,6 +131,51 @@ export function ProfileView() {
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
+      </div>
+
+      {/* Аккаунт: регистрация/вход/выход всегда под рукой */}
+      <div className="mb-3 rounded-3xl border border-teal-200 bg-white p-4 shadow-sm">
+        {auth ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <BadgeCheck className="h-8 w-8 shrink-0 text-teal-600" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-black text-gray-900">Аккаунт: {auth.username}</div>
+              <div className="text-xs font-semibold text-gray-400">
+                Прогресс хранится на сервере и доступен с любого устройства
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleLogout}
+              className="h-10 rounded-full font-bold text-gray-500"
+            >
+              <LogOut className="mr-1 h-4 w-4" /> Выйти
+            </Button>
+          </div>
+        ) : (
+          <div>
+            <div className="flex items-center gap-2">
+              <CloudCog className="h-5 w-5 text-orange-500" />
+              <div className="font-black text-gray-900">Гостевой профиль</div>
+            </div>
+            <div className="mt-1 text-xs font-semibold text-gray-400">
+              Прогресс живёт только на этом устройстве. Создайте аккаунт, чтобы XP, бипки и булочки хранились на
+              сервере и были доступны с любого телефона или компьютера.
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button
+                onClick={() => onOpenAuth?.('create')}
+                className="h-10 rounded-2xl bg-teal-600 font-black text-white hover:bg-teal-700"
+              >
+                <UserPlus className="mr-1 h-4 w-4" /> Регистрация
+              </Button>
+              <Button onClick={() => onOpenAuth?.('login')} variant="outline" className="h-10 rounded-2xl font-bold">
+                <LogIn className="mr-1 h-4 w-4" /> Войти
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Аватар, лига, уровень */}
