@@ -5,8 +5,20 @@
 // из снапшота — пользовательские списки слов при этом пропадают.
 // Решение: полный снапшот списков (со всеми словами и вариантами переводов)
 // хранится в localStorage браузера и автоматически восстанавливается на сервере,
-// если после обновления списки или слова пропали.
-// Источник истины при восстановлении — бэкап браузера.
+// когда подтверждено, что база пересоздавалась.
+//
+// Как отличаем «базу пересоздали» от «игрок сам удалил список»: в бэкапе
+// хранится «эпоха» базы (случайный id из /api/db-epoch, живёт в одной строке БД).
+// Эпоха сменилась — файл БД пересоздавался, восстанавливаем всё из бэкапа.
+// Эпоха та же — база живая: удаления считаются намеренными, бэкап просто
+// обновляется актуальным состоянием.
+//
+// Историческая ошибка (из-за неё пропадали списки): раньше capture безусловно
+// перезаписывал бэкап текущим состоянием сервера. Если capture снимался в момент,
+// когда сервер уже потерял данные, а восстановить их не удавалось (например,
+// API отдавал 500 сразу после деплоя) — бэкап заменялся пустотой и «списки
+// исчезали навсегда». Теперь capture никогда не удаляет слова из бэкапа:
+// при любых сомнениях данные объединяются, а не заменяются.
 
 import { api } from './api'
 
@@ -25,6 +37,7 @@ export interface BackupList {
 interface BroccoliBackup {
   v: 1
   savedAt: string
+  epoch: string // «эпоха» базы на момент бэкапа ('' — старый бэкап без эпохи)
   lists: BackupList[]
 }
 
@@ -36,7 +49,7 @@ function readBackup(): BroccoliBackup | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as BroccoliBackup
     if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.lists)) return null
-    return parsed
+    return { ...parsed, epoch: String(parsed.epoch ?? '') }
   } catch {
     return null
   }
@@ -73,15 +86,29 @@ function detailToWord(w: { term: string; translation: string; altTranslations?: 
   return { term: w.term, translation: w.translation, altTranslations: String(w.altTranslations ?? '') }
 }
 
-// Обновить бэкап актуальным состоянием сервера (списки + все слова каждого списка)
+async function fetchDbEpoch(): Promise<string> {
+  try {
+    const res = await api.getDbEpoch()
+    return String(res.epoch ?? '')
+  } catch {
+    return '' // сервер недоступен — эпоху узнать не удалось
+  }
+}
+
+// Снять бэкап с текущего состояния сервера. Никогда не теряет слова:
+// если сервер отдал МЕНЬШЕ, чем лежало в бэкапе (база потеряла данные,
+// а восстановление ещё не прошло) — бэкап объединяется, а не заменяется.
 export async function captureBroccoliBackup(): Promise<void> {
   try {
-    const res = await api.getBroccoliLists()
-    const lists: BackupList[] = []
-    for (const summary of res.lists) {
+    const [listsRes, epoch] = await Promise.all([
+      api.getBroccoliLists(),
+      fetchDbEpoch(),
+    ])
+    const server: BackupList[] = []
+    for (const summary of listsRes.lists) {
       try {
         const detail = await api.getBroccoliList(summary.id)
-        lists.push({
+        server.push({
           name: detail.list.name,
           emoji: detail.list.emoji,
           words: detail.list.words.map(detailToWord),
@@ -90,10 +117,66 @@ export async function captureBroccoliBackup(): Promise<void> {
         // список исчез между запросами — пропускаем
       }
     }
-    writeBackup({ v: 1, savedAt: new Date().toISOString(), lists })
+    if (!epoch) return // не смогли подтвердить эпоху — не трогаем бэкап
+
+    const prev = readBackup()
+    const base = { v: 1 as const, savedAt: new Date().toISOString(), epoch, lists: server }
+    if (!prev) {
+      writeBackup(base)
+      return
+    }
+
+    if (prev.epoch && prev.epoch !== epoch) {
+      // База пересоздавалась после прошлого бэкапа: слова, которых ещё нет
+      // на сервере (восстановление могло не пройти), оставляем в бэкапе.
+      writeBackup(mergeBackups(prev, base))
+      return
+    }
+    if (sameOrRicher(server, prev.lists)) {
+      // База живая и содержит всё, что было в бэкапе (или больше) —
+      // обновляем бэкап актуальным состоянием (удаления слово-в-слово честны).
+      writeBackup(base)
+      return
+    }
+    if (prev.epoch === epoch) {
+      // Сервер беднее бэкапа, но база точно та же — значит слова удалил сам игрок.
+      // Честно синхронизируем удаление (иначе удалённое «воскресало» бы после сбоя).
+      writeBackup(base)
+      return
+    }
+    // Сервер беднее бэкапа, эпоха не подтверждена (старый бэкап без эпохи):
+    // скорее всего восстановление в процессе. Объединяем — прежние слова не теряем.
+    writeBackup(mergeBackups(prev, base))
   } catch {
     // сервер недоступен — оставляем прежний бэкап
   }
+}
+
+// true — серверный снапшот содержит не меньше списков и слов, чем бэкап
+function sameOrRicher(server: BackupList[], backup: BackupList[]): boolean {
+  const byName = new Map(server.map((l) => [normName(l.name), l]))
+  for (const bl of backup) {
+    const found = byName.get(normName(bl.name))
+    if (!found || found.words.length < bl.words.length) return false
+  }
+  return server.length >= backup.length
+}
+
+// Объединение: серверные списки и слова приоритетны, недостающее добирается из бэкапа
+function mergeBackups(prev: BroccoliBackup, next: BroccoliBackup): BroccoliBackup {
+  const byName = new Map<string, BackupList>()
+  for (const l of prev.lists) byName.set(normName(l.name), { ...l, words: [...l.words] })
+  for (const l of next.lists) {
+    const existing = byName.get(normName(l.name))
+    if (!existing) {
+      byName.set(normName(l.name), { ...l, words: [...l.words] })
+      continue
+    }
+    const have = new Set(existing.words.map((w) => normTerm(w.term)))
+    for (const w of l.words) if (!have.has(normTerm(w.term))) existing.words.push(w)
+    if (l.emoji) existing.emoji = l.emoji
+  }
+  return { v: 1, savedAt: next.savedAt, epoch: next.epoch, lists: [...byName.values()] }
 }
 
 export interface BroccoliRestoreReport {
@@ -103,9 +186,9 @@ export interface BroccoliRestoreReport {
 
 let restoreInFlight: Promise<BroccoliRestoreReport | null> | null = null
 
-// Восстановить списки из бэкапа, если на сервере их не хватает.
-// Вызывается при старте мини-игры «броуГалли»; параллельные вызовы
-// схлопываются в один. Ничего не делает, если сервер в порядке.
+// Восстановить списки из бэкапа, если база пересоздавалась (эпоха сменилась).
+// Вызывается при старте приложения и при открытии мини-игры; параллельные
+// вызовы схлопываются в один. Ничего не делает, если сервер в порядке.
 export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | null> {
   if (typeof window === 'undefined') return null
   if (restoreInFlight) return restoreInFlight
@@ -116,6 +199,14 @@ export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | nu
       await captureBroccoliBackup()
       return null
     }
+    const epoch = await fetchDbEpoch()
+    if (!epoch) return null // сервер недоступен — попробуем при следующем запуске
+    // Подтверждённый сброс: эпоха сменилась относительно бэкапа. Старые бэкапы
+    // без эпохи (до введения механизма) восстановлению не подлежат — чтобы
+    // случайно не «воскресить» то, что игрок удалил давным-давно.
+    const dbReset = Boolean(backup.epoch) && backup.epoch !== epoch
+    if (!dbReset) return null // база живая — удаления намеренные, ничего не трогаем
+
     let server: Awaited<ReturnType<typeof api.getBroccoliLists>>['lists']
     try {
       server = (await api.getBroccoliLists()).lists
@@ -130,7 +221,7 @@ export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | nu
     for (const bl of backup.lists) {
       const found = byName.get(normName(bl.name))
       if (!found) {
-        // Список пропал с сервера — пересоздаём целиком со всеми словами
+        // Список пропал при пересоздании базы — восстанавливаем целиком со всеми словами
         try {
           await api.createBroccoliList({
             name: bl.name,
@@ -140,7 +231,7 @@ export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | nu
           restored += 1
           dirty = true
         } catch {
-          // пропускаем неудачный список, продолжаем остальные
+          // не удалось — бэкап сохранён, попробуем при следующем запуске
         }
         continue
       }
@@ -166,12 +257,15 @@ export async function restoreBroccoliLists(): Promise<BroccoliRestoreReport | nu
             dirty = true
           }
         } catch {
-          // пропускаем
+          // не удалось — бэкап сохранён, попробуем при следующем запуске
         }
       }
     }
 
-    if (dirty) await captureBroccoliBackup()
+    if (dirty) {
+      // после успешного восстановления бэкап можно перезаписать свежим состоянием
+      await captureBroccoliBackup()
+    }
     return restored + merged > 0 ? { restored, merged } : null
   })()
   try {

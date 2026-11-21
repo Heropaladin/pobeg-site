@@ -62,12 +62,30 @@ export function readStatsBackup(): StatsBackup | null {
   return backup
 }
 
-// Запомнить склад булочек (с желаниями) — вызывается после ответа /api/player/buns
+// Запомнить склад булочек (с желаниями) — вызывается после ответа /api/player/buns.
+// Защита от «самоуничтожения» бэкапа: если сервер только что потерял данные
+// (деплой) и отдал пустые желания, прежний бэкап желаний НЕ затираем —
+// объединяем по номеру слота, предпочитая непустые тексты.
 export function captureBunsBackup(buns: { index: number; giftText: string; giftState: string }[]): void {
   if (!Array.isArray(buns)) return
-  const slim: BunBackup[] = buns
+  const slim = buns
     .filter((b) => b && Number.isFinite(b.index))
     .map((b) => ({ index: Math.floor(b.index), giftText: String(b.giftText ?? ''), giftState: String(b.giftState ?? 'WISH') }))
+  const prev = readBunsBackup()
+  if (prev.length > 0 && slim.length > 0) {
+    const merged = new Map(prev.map((b) => [b.index, { ...b }]))
+    for (const b of slim) {
+      const old = merged.get(b.index)
+      if (!old) {
+        merged.set(b.index, b)
+        continue
+      }
+      // берём более «богатый» вариант: серверный, если он не пустее прежнего
+      if (b.giftText.trim().length >= old.giftText.trim().length) merged.set(b.index, b)
+    }
+    writeJson(BUNS_KEY, [...merged.values()].sort((a, b) => a.index - b.index))
+    return
+  }
   writeJson(BUNS_KEY, slim)
 }
 

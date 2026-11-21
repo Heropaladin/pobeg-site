@@ -142,7 +142,10 @@ export const api = {
       body: JSON.stringify({ playerId: player.id, name: player.name, avatar: player.avatar }),
     })
     const prevBackup = readStatsBackup()
-    const needRestore = shouldRestoreStats(res.stats)
+    // Восстанавливаем только бэкап ЭТОГО профиля: на одном устройстве могут
+    // по очереди входить разные аккаунты — чужой бэкап заливать нельзя.
+    const isSamePlayer = prevBackup?.stats?.id === player.id
+    const needRestore = isSamePlayer && shouldRestoreStats(res.stats)
 
     if (needRestore && prevBackup) {
       try {
@@ -161,13 +164,37 @@ export const api = {
         captureStatsBackup(restored.stats)
         return restored
       } catch {
-        // восстановить не удалось — отдаём серверное состояние как есть
+        // Восстановить не удалось (например, сервер отдаёт 500 сразу после деплоя).
+        // НЕ перезаписываем бэкап пустым серверным состоянием — попробуем снова
+        // при следующем вызове, иначе бэкап «самоуничтожится» и прогресс пропадёт.
+        return res
       }
     }
 
     captureStatsBackup(res.stats)
     return res
   },
+
+  // ─── Аккаунт: один профиль на всех устройствах ──────────────────────────
+
+  // mode 'link' — закрепить аккаунт за текущим профилем (создание из Настроек);
+  // mode 'login' — вход с другого устройства по имени и паролю.
+  authAccount: (data: {
+    username: string
+    password: string
+    mode: 'login' | 'link'
+    playerId?: string
+    name?: string
+    avatar?: string
+  }) =>
+    json<{ playerId: string; username: string; name: string; avatar: string; created: boolean }>(
+      '/api/auth/account',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
+  // Текущая «эпоха» базы: сменилась — база пересоздавалась (деплой),
+  // и «Мои списки» надо восстановить из localStorage-бэкапа.
+  getDbEpoch: () => json<{ epoch: string }>('/api/db-epoch'),
 
   // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд
   recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string }) =>

@@ -15,6 +15,7 @@ import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer } from '@/lib/player'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
+import { syncAccountOnLaunch } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
@@ -35,11 +36,37 @@ export default function App() {
   const [soloPreset, setSoloPreset] = useState<SoloPreset | null>(null)
   const [duelBusy, setDuelBusy] = useState(false)
   const [broccoliBusy, setBroccoliBusy] = useState(false)
+  // Автоматический вход в аккаунт: до его завершения вкладки не рендерим,
+  // чтобы дуэли/профиль обращались к серверу уже с правильным playerId.
+  const [accountReady, setAccountReady] = useState(false)
   const { toast } = useToast()
 
   useEffect(() => {
     warmUpVoices()
   }, [])
+
+  useEffect(() => {
+    if (!mounted) return
+    let alive = true
+    void (async () => {
+      try {
+        const sync = await syncAccountOnLaunch()
+        if (alive && sync?.recovered) {
+          toast({
+            title: 'Аккаунт восстановлен',
+            description: `Профиль «${sync.username}» снова закреплён за устройством, прогресс возвращён.`,
+          })
+        }
+      } catch {
+        // авто-вход не критичен — работаем как гость
+      } finally {
+        if (alive) setAccountReady(true)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [mounted, toast])
 
   // Защита от сброса базы при обновлении приложения: при каждом запуске
   // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,
@@ -85,7 +112,7 @@ export default function App() {
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1]">
       <main className={`flex-1 ${hideNav ? 'pb-4' : 'pb-24'} pt-5`}>
-        {!mounted ? (
+        {!mounted || !accountReady ? (
           <div className="grid place-items-center py-24 text-teal-500">
             <div className="text-center">
               <GameLogo size={64} className="mx-auto mb-3 rounded-3xl shadow-lg" />

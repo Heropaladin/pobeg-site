@@ -127,7 +127,10 @@ model BroccoliWord {
 
 // Серверный профиль игрока: XP-кошелёк (ставки/магазин), рейтинг, лига, серии
 model PlayerStats {
-  id              String   @id // playerId клиента (uuid из localStorage)
+  id              String   @id // playerId клиента (uuid из localStorage). Один и тот же на всех устройствах игрока при входе в аккаунт
+  username        String?  @unique // логин аккаунта (null — у профиля пока нет аккаунта, вход только с этого устройства)
+  passwordHash    String   @default("") // scrypt-хеш пароля (пусто — аккаунта нет)
+  passwordSalt    String   @default("")
   name            String   @default("Игрок")
   avatar          String   @default("🦙")
   xp              Int      @default(0) // расходуемый баланс: ставки и покупки
@@ -218,4 +221,14 @@ model DuelRivalry {
 
   @@index([aId])
   @@index([bId])
+}
+
+// Маркер «эпохи» базы: случайный id в единственной строке. Если файл БД пересоздан
+// (деплой с перезаливкой) — маркер меняется, и клиент понимает, что нужно
+// восстановить «Мои списки» из localStorage-бэкапа. При живой базе маркер тот же —
+// удаления списков/слов считаются намеренными и не «воскресают».
+model DbMeta {
+  id        String   @id
+  value     String
+  createdAt DateTime @default(now())
 }
