@@ -1,8 +1,13 @@
 // Создание юнита 2 английского курса по учебнику (Murphy, Unit 3 «I am doing — present continuous»).
 // Запуск: bun scripts/seed-english-unit2.ts
 // Не трогает юнит 1! Удаляет только прежний «Юнит 2» (вместе с вопросами/словами/правилами/шагами — cascade)
-// и создаёт новый: вокабуляр, грамматика, большой пул вопросов с ruleTag (для адаптивного квиза)
-// и 7 шагов урока, включая адаптивную проверку раундами по 5 вопросов.
+// и создаёт новый.
+// Структура урока (10 шагов): Обзор + 4 шага теории + 4 ЗАДАНИЯ (упражнения 3.1–3.4 из учебника,
+// каждое — отдельный адаптивный квиз: раунд из 5 вопросов; есть ошибки → показываем нужное правило
+// → новая пятёрка похожих, но других вопросов; раунд без ошибок завершает задание, после открывается
+// следующее) + Вокабуляр.
+// Отдельно в пул юнита кладём аудирование и орфографию — они используются в «Практике юнита»,
+// но не входят в задания урока.
 import { PrismaClient } from '@prisma/client'
 
 const db = new PrismaClient()
@@ -71,7 +76,7 @@ const GRAMMAR = [
   },
 ]
 
-// ─── Правила адаптивного квиза (карточки между раундами) ──────────────────────
+// ─── Правила адаптивных квизов (карточки между раундами) ──────────────────────
 const RULES = [
   {
     tag: 'form',
@@ -111,9 +116,13 @@ const RULES = [
   },
 ]
 
-const RULE_TITLES: Record<string, string> = Object.fromEntries(RULES.map((r) => [r.tag, r.title]))
+const ruleByTag = (tag: string) => {
+  const r = RULES.find((x) => x.tag === tag)
+  if (!r) throw new Error(`Правило с тегом ${tag} не найдено`)
+  return r
+}
 
-// ─── Пул вопросов: упражнения 3.1–3.4 и похожие варианты ──────────────────────
+// ─── Пул вопросов ─────────────────────────────────────────────────────────────
 type Q = {
   type: string
   topic: string
@@ -125,54 +134,87 @@ type Q = {
   audioText?: string
 }
 
-const QUESTIONS: Q[] = [
-  // ── Правило 1: am / is / are (упр. 3.1, 3.2) ──
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'She ___ eating an apple.', options: ['am', 'is', 'are', 'be'], correctAnswer: 'is', explanation: 'she → is: She\'s eating. He/she/it — всегда is.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'They ___ playing football.', options: ['am', 'is', 'are', 'be'], correctAnswer: 'are', explanation: 'they → are: They\'re playing football.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'He ___ waiting for a bus.', options: ['am', 'is', 'are', 'be'], correctAnswer: 'is', explanation: 'he → is: He\'s waiting for a bus.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'I ___ working now.', options: ['is', 'am', 'are', 'does'], correctAnswer: 'am', explanation: 'I → am: I\'m working. С местоимением I всегда am.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'We ___ having dinner.', options: ['am', 'is', 'are', 'be'], correctAnswer: 'are', explanation: 'we → are: We\'re having dinner.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'The children ___ doing their homework.', options: ['is', 'are', 'am', 'be'], correctAnswer: 'are', explanation: 'children — много → are: The children are doing their homework.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'The bus ___ coming.', options: ['am', 'is', 'are', 'be'], correctAnswer: 'is', explanation: 'the bus — один предмет (it) → is: The bus is coming.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'The sun ___ shining.', options: ['are', 'is', 'am', 'be'], correctAnswer: 'is', explanation: 'the sun — it → is: The sun is shining.' },
-
-  // ── Правило 2: отрицания (упр. 3.3, 3.4) ──
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Она не ест: She ___ eating.', options: ["isn't", "aren't", 'am not', 'not is'], correctAnswer: "isn't", explanation: "she → is not = isn't: She isn't eating (= She's not eating)." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Они не идут: They ___ walking.', options: ["isn't", "aren't", 'am not', 'not are'], correctAnswer: "aren't", explanation: "they → are not = aren't: They aren't walking." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Я не смотрю телевизор: I ___ watching TV.', options: ["isn't", "aren't", 'am not', "don't"], correctAnswer: 'am not', explanation: "I → am not: I'm not watching TV." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Солнце не светит: The sun ___ shining.', options: ["aren't", "isn't", 'am not', 'not is'], correctAnswer: "isn't", explanation: "the sun — it → isn't: The sun isn't shining." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Джейн не ужинает: Jane ___ having dinner.', options: ["aren't", "isn't", 'am not', 'not have'], correctAnswer: "isn't", explanation: "Jane — она → isn't: Jane isn't having dinner." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Мы вас не слушаем: We ___ listening to you.', options: ["isn't", "aren't", 'am not', 'not are'], correctAnswer: "aren't", explanation: "we → aren't: We aren't listening to you." },
-
-  // ── Правило 3: орфография -ing (Appendix 5) ──
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол come + ing — как правильно?', options: ['comeing', 'coming', 'commeing', 'comming'], correctAnswer: 'coming', explanation: 'Глагол на -e: буква e исчезает — come → coming.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол run + ing — как правильно?', options: ['runing', 'running', 'runnning', 'ranning'], correctAnswer: 'running', explanation: 'Короткий глагол: согласная удваивается — run → running.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол write + ing — как правильно?', options: ['writeing', 'writting', 'writing', 'wrieting'], correctAnswer: 'writing', explanation: 'Глагол на -e: e исчезает — write → writing.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол sit + ing — как правильно?', options: ['siting', 'sitting', 'sittting', 'satting'], correctAnswer: 'sitting', explanation: 'Короткий глагол: t удваивается — sit → sitting.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол swim + ing — как правильно?', options: ['swiming', 'swimming', 'swimmming', 'swamming'], correctAnswer: 'swimming', explanation: 'Короткий глагол: m удваивается — swim → swimming.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол dance + ing — как правильно?', options: ['danceing', 'danccing', 'dancing', 'danceying'], correctAnswer: 'dancing', explanation: 'Глагол на -e: e исчезает — dance → dancing.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол lie + ing — как правильно?', options: ['lieing', 'lying', 'liying', 'lyeing'], correctAnswer: 'lying', explanation: 'ie → y: lie → lying.' },
-
-  // ── Правило 4: что происходит сейчас (упр. 3.2) ──
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'Where's John?' 'He's in the kitchen. He ___.'", options: ['cooks', 'is cooking', 'cook', 'are cooking'], correctAnswer: 'is cooking', explanation: "Говорим о том, что он делает СЕЙЧАС → present continuous: He's cooking." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'Look! Somebody ___ in the river.', options: ['swims', 'is swimming', 'swim', 'are swimming'], correctAnswer: 'is swimming', explanation: "Look! — смотри, происходит сейчас: Somebody is swimming." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'We're here on holiday. We ___ at the Central Hotel.'", options: ['stay', 'stays', 'are staying', 'is staying'], correctAnswer: 'are staying', explanation: 'we → are + -ing: We are staying at the Central Hotel.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'Where's Sue?' 'She ___ a shower.'", options: ['has', 'is having', 'have', 'are having'], correctAnswer: 'is having', explanation: "she → is + -ing: She's having a shower." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'They ___ a new hotel in the city centre at the moment.', options: ['build', 'builds', 'are building', 'is building'], correctAnswer: 'are building', explanation: 'at the moment — сейчас, they → are building.' },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'Please be quiet. I ___ . (work)', options: ['works', 'am working', 'is working', 'work'], correctAnswer: 'am working', explanation: "Please be quiet — прошу тишины, потому что работаю СЕЙЧАС: I'm working." },
-  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'You can turn off the television. I ___ it.'", options: ['am not watching', 'not watching', "isn't watching", "don't watch"], correctAnswer: 'am not watching', explanation: "I → am not + -ing: I'm not watching it — я его сейчас не смотрю." },
-
-  // ── Правило 5: перевод (упр. 3.1–3.4 в формате перевода) ──
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи на английский: Она ест яблоко.', correctAnswer: "She's eating an apple|She is eating an apple", explanation: "she → is + eating: She's eating an apple." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Он ждёт автобус.', correctAnswer: "He's waiting for a bus|He is waiting for a bus", explanation: "he → is + waiting: He's waiting for a bus." },
+// ── ЗАДАНИЕ 1 (упр. 3.1). Что делают эти люди? Глаголы: eat, have, lie, play, sit, wait ──
+const EX1: Q[] = [
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Она ест яблоко.', correctAnswer: "She's eating an apple|She is eating an apple", explanation: "she → is + eating: She's eating an apple." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Он ждёт автобус.', correctAnswer: "He's waiting for a bus|He is waiting for a bus|He's waiting for the bus|He is waiting for the bus", explanation: "he → is + waiting: He's waiting for a bus." },
   { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Они играют в футбол.', correctAnswer: "They're playing football|They are playing football", explanation: "they → are + playing: They're playing football." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Я сейчас работаю.', correctAnswer: "I'm working|I am working", explanation: "I → am + working: I'm working." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Она принимает душ.', correctAnswer: "She's having a shower|She is having a shower", explanation: "have a shower — «принимать душ»: She's having a shower." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Дети делают уроки.', correctAnswer: 'The children are doing their homework|The children are doing homework', explanation: 'children — мн. число → are + doing: The children are doing their homework.' },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'spell', prompt: 'Переведи: Она лежит на полу.', correctAnswer: "She's lying on the floor|She is lying on the floor", explanation: 'lie → lying: ie превращается в y.' },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Они завтракают.', correctAnswer: "They're having breakfast|They are having breakfast", explanation: "have breakfast — «завтракать»: They're having breakfast." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'spell', prompt: 'Переведи: Она сидит за столом.', correctAnswer: "She's sitting at the table|She is sitting at the table|She's sitting on the table|She is sitting on the table", explanation: 'sit → sitting — короткий глагол, согласная удваивается.' },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Он читает книгу.', correctAnswer: "He's reading a book|He is reading a book|He's reading the book|He is reading the book", explanation: "he → is + reading: He's reading a book." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'spell', prompt: 'Переведи: Она пишет письмо.', correctAnswer: "She's writing a letter|She is writing a letter", explanation: 'write → writing: глагол на -e, буква e исчезает.' },
   { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Идёт дождь.', correctAnswer: "It's raining|It is raining", explanation: "Погода всегда с it: It's raining." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Мы ужинаем.', correctAnswer: "We're having dinner|We are having dinner", explanation: "have dinner — «ужинать»: We're having dinner." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Мы смотрим телевизор.', correctAnswer: "We're watching TV|We are watching TV", explanation: "we → are + watching: We're watching TV." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Дети бегут.', correctAnswer: "The children are running|The children're running|They're running|They are running", explanation: 'children — много → are + running.' },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Я делаю уроки.', correctAnswer: "I'm doing my homework|I am doing my homework|I'm doing homework|I am doing homework", explanation: "I → am + doing: I'm doing my homework." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'She ___ an apple.', options: ['is eating', 'are eating', 'am eating', 'eating'], correctAnswer: 'is eating', explanation: "she → is: She's eating an apple." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'They ___ football.', options: ['is playing', 'are playing', 'am playing', 'play'], correctAnswer: 'are playing', explanation: "they → are: They're playing football." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'He ___ for a bus.', options: ['are waiting', 'is waiting', 'am waiting', 'wait'], correctAnswer: 'is waiting', explanation: "he → is: He's waiting for a bus." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол lie + ing — как правильно?', options: ['lieing', 'lying', 'liying', 'lyeing'], correctAnswer: 'lying', explanation: 'ie → y: lie → lying.' },
+]
 
-  // ── Правило 6: аудирование ──
+// ── ЗАДАНИЕ 2 (упр. 3.2). Дополните предложения. Глаголы: build, cook, go, have, stand, stay, swim, work ──
+const EX2: Q[] = [
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'Please be quiet. I ___ . (work)', options: ['am working', 'work', 'works', 'is working'], correctAnswer: 'am working', explanation: "Please be quiet — прошу тишины, потому что работаю СЕЙЧАС: I'm working." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'Where's John?' 'He's in the kitchen. He ___ .' (cook)", options: ['cooks', 'is cooking', 'cook', 'are cooking'], correctAnswer: 'is cooking', explanation: "Говорим о том, что он делает СЕЙЧАС → He's cooking." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'You ___ on my foot.' 'Oh, I'm sorry.' (stand)", options: ['stand', 'are standing', 'is standing', 'stands'], correctAnswer: 'are standing', explanation: "you → are + -ing: You're standing on my foot." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'Look! Somebody ___ in the river. (swim)', options: ['swims', 'is swimming', 'swim', 'are swimming'], correctAnswer: 'is swimming', explanation: "Look! — происходит сейчас: Somebody is swimming (swim → swimming)." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'We're here on holiday. We ___ at the Central Hotel.' (stay)", options: ['stay', 'are staying', 'is staying', 'stays'], correctAnswer: 'are staying', explanation: 'we → are + -ing: We are staying at the Central Hotel.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: "'Where's Sue?' 'She ___ a shower.' (have)", options: ['has', 'is having', 'have', 'are having'], correctAnswer: 'is having', explanation: "she → is + -ing: She's having a shower." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'They ___ a new hotel in the city centre at the moment. (build)', options: ['build', 'are building', 'is building', 'builds'], correctAnswer: 'are building', explanation: 'at the moment — сейчас, they → are building.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'I ___ now. Goodbye. (go)', options: ['go', 'am going', 'is going', 'goes'], correctAnswer: 'am going', explanation: "I → am + going: I'm going now. Goodbye." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Я сейчас работаю.', correctAnswer: "I'm working|I am working", explanation: "I → am + working: I'm working. Слово now можно не писать — «сейчас» уже в смысле." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Он готовит ужин.', correctAnswer: "He's cooking dinner|He is cooking dinner|He's making dinner|He is making dinner", explanation: "cook — готовить (еду): He's cooking dinner." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Мы останавливаемся в отеле.', correctAnswer: "We're staying at a hotel|We are staying at a hotel|We're staying in a hotel|We are staying in a hotel|We're staying at the hotel|We are staying at the hotel", explanation: "stay at/in a hotel — «остановиться в отеле»: We're staying at a hotel." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Смотри! Кто-то плывёт в реке.', correctAnswer: "Somebody is swimming in the river|Somebody's swimming in the river|Someone is swimming in the river|Someone's swimming in the river", explanation: "Look! — происходит сейчас: Somebody is swimming in the river." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'tr', prompt: 'Переведи: Они строят новый дом.', correctAnswer: "They're building a new house|They are building a new house", explanation: "they → are + building: They're building a new house." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'We ___ dinner at the moment. (have)', options: ['have', 'are having', 'is having', 'has'], correctAnswer: 'are having', explanation: "we → are + -ing: We're having dinner." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'form', prompt: 'The children ___ their homework.', options: ['is doing', 'are doing', 'am doing', 'does'], correctAnswer: 'are doing', explanation: 'children — много → are: The children are doing their homework.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'now', prompt: 'Listen! The birds ___ . (sing)', options: ['sing', 'are singing', 'is singing', 'sings'], correctAnswer: 'are singing', explanation: "Listen! — происходит сейчас: The birds are singing." },
+]
+
+// ── ЗАДАНИЕ 3 (упр. 3.3). Расскажите о Джейн: She's -ing или She isn't -ing ──
+// «Фото» Джейн: она сидит на полу, смотрит телевизор и смеётся.
+const EX3: Q[] = [
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'form', prompt: 'Переведите про Джейн: Она смотрит телевизор.', correctAnswer: "She's watching TV|She is watching TV|Jane's watching TV|Jane is watching TV", explanation: "Положительное: she → She's watching TV." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'form', prompt: 'Переведите про Джейн: Она сидит на полу.', correctAnswer: "She's sitting on the floor|She is sitting on the floor|Jane's sitting on the floor|Jane is sitting on the floor", explanation: "sit → sitting: She's sitting on the floor." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'form', prompt: 'Переведите про Джейн: Она смеётся.', correctAnswer: "She's laughing|She is laughing|Jane's laughing|Jane is laughing", explanation: "Положительное: She's laughing — она смеётся." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Джейн: Она не ужинает.', correctAnswer: "Jane isn't having dinner|Jane is not having dinner|She isn't having dinner|She is not having dinner|Jane's not having dinner", explanation: "Отрицание: she → She isn't having dinner (= She's not having dinner)." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Джейн: Она не читает книгу.', correctAnswer: "She isn't reading a book|She is not reading a book|She's not reading a book|Jane isn't reading a book|Jane is not reading a book|Jane's not reading a book", explanation: "she → isn't: She isn't reading a book." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Джейн: Она не играет на пианино.', correctAnswer: "She isn't playing the piano|She is not playing the piano|She's not playing the piano|Jane isn't playing the piano|Jane is not playing the piano|Jane's not playing the piano", explanation: "she → isn't: She isn't playing the piano." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Джейн: Она не носит шляпу.', correctAnswer: "She isn't wearing a hat|She is not wearing a hat|She's not wearing a hat|Jane isn't wearing a hat|Jane is not wearing a hat|Jane's not wearing a hat", explanation: "wear — носить (одежду): She isn't wearing a hat." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Джейн: Она не пьёт кофе.', correctAnswer: "She isn't drinking coffee|She is not drinking coffee|She's not drinking coffee|Jane isn't drinking coffee|Jane is not drinking coffee|Jane's not drinking coffee", explanation: "she → isn't: She isn't drinking coffee." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про Тома: Он не спит.', correctAnswer: "He isn't sleeping|He is not sleeping|He's not sleeping|Tom isn't sleeping|Tom is not sleeping|Tom's not sleeping", explanation: "he → isn't: He isn't sleeping." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'form', prompt: 'Переведите про Тома: Он ест банан.', correctAnswer: "He's eating a banana|He is eating a banana|Tom's eating a banana|Tom is eating a banana", explanation: "he → He's eating a banana." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'neg', prompt: 'Переведите про детей: Они не смотрят телевизор.', correctAnswer: "They aren't watching TV|They are not watching TV|They're not watching TV|The children aren't watching TV|The children are not watching TV|The children're not watching TV", explanation: "they → aren't: They aren't watching TV." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'form', prompt: 'Переведите про Сару: Она готовит.', correctAnswer: "She's cooking|She is cooking|Sarah's cooking|Sarah is cooking", explanation: "she → She's cooking." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Она не ест: She ___ eating.', options: ["isn't", "aren't", 'am not', "don't"], correctAnswer: "isn't", explanation: "she → is not = isn't: She isn't eating." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Они не идут: They ___ walking.', options: ["aren't", "isn't", 'am not', 'not are'], correctAnswer: "aren't", explanation: "they → are not = aren't: They aren't walking." },
+]
+
+// ── ЗАДАНИЕ 4 (упр. 3.4). Что происходит сейчас? Правдивые предложения о себе ──
+// В этих вопросах верен и положительный, и отрицательный ответ (зависит от правды),
+// поэтому в эталоне перечислены оба через «|». Лишнее now — не ошибка.
+const EX4: Q[] = [
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / wash / my hair) — вы сейчас моете голову? Напишите правдивое предложение по-английски.', correctAnswer: "I'm not washing my hair|I am not washing my hair|I'm washing my hair|I am washing my hair", explanation: "Правда обычно «нет»: I'm not washing my hair." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(it / snow) — сейчас идёт снег? Напишите по-английски, что происходит (да или нет).', correctAnswer: "It's snowing|It is snowing|It isn't snowing|It is not snowing", explanation: "О погоде говорим через it: It's snowing / It isn't snowing." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / sit / on a chair) — вы сейчас сидите на стуле? Напишите по-английски.', correctAnswer: "I'm sitting on a chair|I am sitting on a chair|I'm sitting on the chair|I am sitting on the chair|I'm not sitting on a chair|I am not sitting on a chair", explanation: "sit → sitting: I'm sitting on a chair." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / eat) — вы сейчас едите? Напишите по-английски.', correctAnswer: "I'm eating|I am eating|I'm not eating|I am not eating", explanation: "I → am: I'm eating / I'm not eating." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(It / rain) — сейчас идёт дождь? Напишите по-английски.', correctAnswer: "It's raining|It is raining|It isn't raining|It is not raining", explanation: "О погоде говорим через it: It's raining / It isn't raining." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / learn / English) — вы учите английский прямо сейчас? Напишите по-английски.', correctAnswer: "I'm learning English|I am learning English|I'm not learning English|I am not learning English", explanation: "I → am + learning: I'm learning English." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / listen / to music) — вы сейчас слушаете музыку? Напишите по-английски.', correctAnswer: "I'm listening to music|I am listening to music|I'm not listening to music|I am not listening to music", explanation: "listen to music: I'm listening to music / I'm not listening to music." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(the sun / shine) — светит ли сейчас солнце? Напишите по-английски.', correctAnswer: "The sun is shining|The sun's shining|The sun isn't shining|The sun is not shining", explanation: "the sun — it → is: The sun is shining / The sun isn't shining." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / wear / shoes) — вы сейчас в обуви? Напишите по-английски.', correctAnswer: "I'm wearing shoes|I am wearing shoes|I'm not wearing shoes|I am not wearing shoes", explanation: "wear — носить (обувь/одежду): I'm wearing shoes." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / read / a newspaper) — вы сейчас читаете газету? Напишите по-английски.', correctAnswer: "I'm reading a newspaper|I am reading a newspaper|I'm not reading a newspaper|I am not reading a newspaper", explanation: "I → am + reading: I'm reading a newspaper / I'm not reading a newspaper." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(we / study / English) — вы сейчас учитесь? Напишите по-английски про себя и друзей.', correctAnswer: "We're studying English|We are studying English|We aren't studying English|We are not studying English", explanation: "we → are + studying: We're studying English." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(the wind / blow) — дует ли сейчас ветер? Напишите по-английски.', correctAnswer: "The wind is blowing|The wind's blowing|The wind isn't blowing|The wind is not blowing", explanation: "the wind — it → is: The wind is blowing / The wind isn't blowing." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Ты не слушаешь музыку. Ответь одним предложением: I ___ to music.', options: ['am not listening', "isn't listening", "aren't listening", 'not listening'], correctAnswer: 'am not listening', explanation: "I → am not + -ing: I'm not listening to music." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Ты не читаешь газету. Ответь: I ___ a newspaper.', options: ['am not reading', "isn't reading", "aren't reading", "don't read"], correctAnswer: 'am not reading', explanation: "I → am not + -ing: I'm not reading a newspaper." },
+]
+
+// ── Пул «Практики юнита» (в заданиях урока не участвуют): аудирование и орфография ──
+const PRACTICE_EXTRA: Q[] = [
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Она ест яблоко.', 'Она читает книгу.', 'Она ждёт автобус.', 'Она готовит ужин.'], correctAnswer: 'Она ест яблоко.', audioText: "She's eating an apple.", explanation: "She's eating an apple — Она ест яблоко." },
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Он ждёт автобус.', 'Он едет на автобусе.', 'Он покупает билет.', 'Он опаздывает на работу.'], correctAnswer: 'Он ждёт автобус.', audioText: "He's waiting for a bus.", explanation: "waiting for — «ждёт»: He's waiting for a bus." },
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Они играют в футбол.', 'Они смотрят футбол.', 'Они делают уроки.', 'Они ужинают.'], correctAnswer: 'Они играют в футбол.', audioText: "They're playing football.", explanation: "They're playing football — Они играют в футбол." },
@@ -181,9 +223,17 @@ const QUESTIONS: Q[] = [
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Дети делают уроки.', 'Дети смотрят телевизор.', 'Дети играют в парке.', 'Дети ужинают.'], correctAnswer: 'Дети делают уроки.', audioText: 'The children are doing their homework.', explanation: 'doing their homework — «делают уроки».' },
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Идёт дождь.', 'Светит солнце.', 'Идёт снег.', 'Дует ветер.'], correctAnswer: 'Идёт дождь.', audioText: "It's raining.", explanation: "It's raining — Идёт дождь." },
   { type: 'LISTENING', topic: 'LISTENING', ruleTag: 'listen', prompt: 'Прослушай фразу и выбери перевод.', options: ['Мы сейчас ужинаем. Можешь перезвонить позже?', 'Мы сейчас завтракаем. Звони пораньше.', 'Мы ужинаем в ресторане завтра.', 'Мы обедаем каждый день.'], correctAnswer: 'Мы сейчас ужинаем. Можешь перезвонить позже?', audioText: "We're having dinner now. Can you call later?", explanation: "having dinner — «ужинаем»; call later — «перезвонить позже»." },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол come + ing — как правильно?', options: ['comeing', 'coming', 'commeing', 'comming'], correctAnswer: 'coming', explanation: 'Глагол на -e: буква e исчезает — come → coming.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол run + ing — как правильно?', options: ['runing', 'running', 'runnning', 'ranning'], correctAnswer: 'running', explanation: 'Короткий глагол: согласная удваивается — run → running.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол write + ing — как правильно?', options: ['writeing', 'writting', 'writing', 'wrieting'], correctAnswer: 'writing', explanation: 'Глагол на -e: e исчезает — write → writing.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол sit + ing — как правильно?', options: ['siting', 'sitting', 'sittting', 'satting'], correctAnswer: 'sitting', explanation: 'Короткий глагол: t удваивается — sit → sitting.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол swim + ing — как правильно?', options: ['swiming', 'swimming', 'swimmming', 'swamming'], correctAnswer: 'swimming', explanation: 'Короткий глагол: m удваивается — swim → swimming.' },
+  { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'spell', prompt: 'Глагол dance + ing — как правильно?', options: ['danceing', 'danccing', 'dancing', 'danceying'], correctAnswer: 'dancing', explanation: 'Глагол на -e: e исчезает — dance → dancing.' },
 ]
 
-// ─── Шаги урока ───────────────────────────────────────────────────────────────
+const ALL_QUESTIONS = [...EX1, ...EX2, ...EX3, ...EX4, ...PRACTICE_EXTRA]
+
+// ─── Шаги урока: теория ───────────────────────────────────────────────────────
 const THEORY_1 = {
   sections: [
     {
@@ -348,6 +398,9 @@ const THEORY_4 = {
   ],
 }
 
+// Подсказка о мягкой проверке для интро заданий
+const FLEX_NOTE = 'Полная и краткая формы равнозначны (I am working = I\'m working). Лишние слова вроде now (по-русски «сейчас») ошибкой не считаются — главное, чтобы костяк предложения был верный.'
+
 async function main() {
   const course = await db.course.findFirst({ where: { name: COURSE_NAME } })
   if (!course) throw new Error(`Курс «${COURSE_NAME}» не найден`)
@@ -364,12 +417,33 @@ async function main() {
       order: 1,
       words: { create: WORDS.map((w, i) => ({ ...w, order: i })) },
       grammar: { create: GRAMMAR.map((g, i) => ({ ...g, order: i })) },
-      questions: { create: QUESTIONS.map((q) => ({ ...q, explanation: q.explanation ?? '' })) },
+      questions: { create: ALL_QUESTIONS.map((q) => ({ ...q, explanation: q.explanation ?? '' })) },
     },
   })
 
   const questions = await db.question.findMany({ where: { unitId: unit.id }, orderBy: { createdAt: 'asc' } })
-  const questionIds = questions.map((q) => q.id)
+  const idsByPrompt = new Map(questions.map((q) => [q.prompt, q.id]))
+  const idsFor = (pool: Q[]) => pool.map((q) => idsByPrompt.get(q.prompt)).filter((x): x is string => Boolean(x))
+
+  const quizStep = (
+    order: number,
+    title: string,
+    subtitle: string,
+    pool: Q[],
+    ruleTags: string[],
+    intro: string,
+  ) => ({
+    order,
+    kind: 'QUIZ',
+    title,
+    subtitle,
+    body: {
+      questionIds: idsFor(pool),
+      batchSize: 5,
+      rules: ruleTags.map(ruleByTag),
+      intro,
+    },
+  })
 
   const steps: { order: number; kind: string; title: string; subtitle: string; body: unknown }[] = [
     {
@@ -383,7 +457,7 @@ async function main() {
           'Научитесь выбирать am, is или are в зависимости от того, кто действует',
           'Поставите любой глагол в форму -ing: run → running, come → coming',
           'Построите отрицания: I\'m not watching TV — «Я не смотрю телевизор»',
-          'Поймёте на слух фразы о том, что происходит сейчас',
+          'Пройдёте 4 задания из учебника — от «Что делают люди?» до правдивых предложений о себе',
         ],
         applications: [
           'Бытовые разговоры: кто чем сейчас занят, где кто находится',
@@ -393,51 +467,46 @@ async function main() {
         ],
       },
     },
+    { order: 1, kind: 'THEORY', title: 'Шаг 1. Что такое present continuous: am/is/are + -ing', subtitle: 'Как сказать, что происходит прямо сейчас', body: THEORY_1 },
+    { order: 2, kind: 'THEORY', title: 'Шаг 2. Краткие формы и отрицания', subtitle: "I'm, she's, they're · I'm not, isn't, aren't", body: THEORY_2 },
+    { order: 3, kind: 'THEORY', title: 'Шаг 3. Орфография: как добавить -ing', subtitle: 'come → coming, run → running, lie → lying', body: THEORY_3 },
+    { order: 4, kind: 'THEORY', title: 'Шаг 4. Когда говорят в present continuous', subtitle: 'Действие происходит в момент речи: now, Look!, Please be quiet', body: THEORY_4 },
+    quizStep(
+      5,
+      'Задание 1. Что делают эти люди?',
+      'Упражнение 3.1 · глаголы eat, have, lie, play, sit, wait · раунды по 5 вопросов',
+      EX1,
+      ['form', 'spell', 'tr'],
+      `Упражнение 3.1 из учебника: опишите, что делают люди, — используйте глаголы eat, have, lie, play, sit, wait. Пишите предложение полностью: She's eating an apple. ${FLEX_NOTE}`,
+    ),
+    quizStep(
+      6,
+      'Задание 2. Дополните предложения',
+      'Упражнение 3.2 · глаголы build, cook, go, have, stand, stay, swim, work',
+      EX2,
+      ['now', 'form', 'tr'],
+      `Упражнение 3.2 из учебника: дополните предложения глаголами build, cook, go, have, stand, stay, swim, work — все действия происходят прямо сейчас. ${FLEX_NOTE}`,
+    ),
+    quizStep(
+      7,
+      'Задание 3. Расскажите о Джейн',
+      "Упражнение 3.3 · She's -ing или She isn't -ing",
+      EX3,
+      ['form', 'neg'],
+      `Упражнение 3.3 из учебника. Представьте «фото» Джейн: она сидит на полу, смотрит телевизор и смеётся. Скажите, что она делает (She's …) и чего не делает (She isn't …). ${FLEX_NOTE}`,
+    ),
+    quizStep(
+      8,
+      'Задание 4. Что происходит сейчас?',
+      'Упражнение 3.4 · правдивые предложения о себе',
+      EX4,
+      ['now', 'neg', 'tr'],
+      `Упражнение 3.4 из учебника: напишите правдивые предложения о себе — что происходит прямо сейчас. И положительный, и отрицательный ответ засчитывается, если это правда о вас. ${FLEX_NOTE}`,
+    ),
     {
-      order: 1,
-      kind: 'THEORY',
-      title: 'Шаг 1. Что такое present continuous: am/is/are + -ing',
-      subtitle: 'Как сказать, что происходит прямо сейчас',
-      body: THEORY_1,
-    },
-    {
-      order: 2,
-      kind: 'THEORY',
-      title: 'Шаг 2. Краткие формы и отрицания',
-      subtitle: "I'm, she's, they're · I'm not, isn't, aren't",
-      body: THEORY_2,
-    },
-    {
-      order: 3,
-      kind: 'THEORY',
-      title: 'Шаг 3. Орфография: как добавить -ing',
-      subtitle: 'come → coming, run → running, lie → lying',
-      body: THEORY_3,
-    },
-    {
-      order: 4,
-      kind: 'THEORY',
-      title: 'Шаг 4. Когда говорят в present continuous',
-      subtitle: 'Действие происходит в момент речи: now, Look!, Please be quiet',
-      body: THEORY_4,
-    },
-    {
-      order: 5,
-      kind: 'QUIZ',
-      title: 'Шаг 5. Проверка: раунды по 5 вопросов',
-      subtitle: 'Ошибка в раунде — покажем правило и дадим новую пятёрку',
-      body: {
-        questionIds,
-        batchSize: 5,
-        rules: RULES,
-        intro:
-          'Отвечайте по 5 вопросов за раунд. Если в раунде есть ошибки — покажем правила, которые надо знать, и дадим новую пятёрку похожих, но других вопросов. Раунд без ошибок завершает проверку!',
-      },
-    },
-    {
-      order: 6,
+      order: 9,
       kind: 'VOCABULARY',
-      title: 'Шаг 6. Вокабуляр: 14 фраз',
+      title: 'Вокабуляр: 14 фраз',
       subtitle: 'Ваш список фраз этого юнита',
       body: {
         intro: 'Нажмите 🔊, чтобы прослушать фразу. Эти фразы встретятся вам в практике и дуэлях.',
@@ -451,12 +520,18 @@ async function main() {
     })
   }
 
-  const byRule: Record<string, number> = {}
-  for (const q of QUESTIONS) byRule[RULE_TITLES[q.ruleTag] ?? q.ruleTag] = (byRule[RULE_TITLES[q.ruleTag] ?? q.ruleTag] ?? 0) + 1
+  const groupCount = (name: string, pool: Q[]) => {
+    const tags: Record<string, number> = {}
+    for (const q of pool) tags[q.ruleTag] = (tags[q.ruleTag] ?? 0) + 1
+    console.log(`  ${name}: ${pool.length} вопросов (${Object.entries(tags).map(([k, v]) => `${k}×${v}`).join(', ')})`)
+  }
   console.log(`Создан юнит ${unit.id} «${unit.title}» (order ${unit.order})`)
-  console.log(`Слов: ${WORDS.length} · Правил: ${GRAMMAR.length} · Вопросов: ${QUESTIONS.length} · Шагов: ${steps.length}`)
-  console.log('Вопросы по правилам:')
-  for (const [k, v] of Object.entries(byRule)) console.log(`  ${k}: ${v}`)
+  console.log(`Слов: ${WORDS.length} · Правил: ${GRAMMAR.length} · Вопросов: ${ALL_QUESTIONS.length} · Шагов: ${steps.length}`)
+  groupCount('Задание 1 (упр. 3.1)', EX1)
+  groupCount('Задание 2 (упр. 3.2)', EX2)
+  groupCount('Задание 3 (упр. 3.3)', EX3)
+  groupCount('Задание 4 (упр. 3.4)', EX4)
+  groupCount('Практика (аудио/орфография)', PRACTICE_EXTRA)
 }
 
 main()

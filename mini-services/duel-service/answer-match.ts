@@ -6,8 +6,12 @@
 //  - полная и краткая форма равнозначны: i am = i'm, is not = isn't, they are = they're…
 //  - порядок строк не важен (можно вводить строки эталона в любом порядке)
 //  - эталон может содержать варианты через «|» — засчитывается любой
-// ВАЖНО: duel-сервис (mini-services/duel-service/answer-match.ts) держит свою копию
-// этой логики — при изменении правил синхронизируйте оба файла.
+//  - лишние слова-«маячки» времени не считаются ошибкой, если костяк предложения
+//    верный: «я сейчас работаю» можно перевести и как i'm working, и как
+//    i'm working now — русское «сейчас» провоцирует лишнее now, и это не ошибка
+// ВАЖНО: duel-сервис (mini-services/duel-service/answer-match.ts) и broccoli-сервис
+// (mini-services/broccoli-service/answer-match.ts) держат свои копии
+// этой логики — при изменении правил синхронизируйте все три файла.
 
 // Апострофы, которые нужно унифицировать до клавиатурного '
 const APOSTROPHES_RE = /[\u2018\u2019\u02BC\u00B4`\u2032]/g
@@ -45,6 +49,51 @@ const EXPANSIONS: [RegExp, string][] = [
   [/'d\b/g, ' would'],
   [/'s\b/g, ' is'],
 ]
+
+// Слова-«маячки» времени и обстоятельства, которые можно добавлять/опускать
+// без потери смысла ответа. Порядок важен: составные раньше простых
+// («right now» до «now», «прямо сейчас» до «сейчас»).
+const FILLER_PATTERNS: string[] = [
+  // английские
+  'right now',
+  'just now',
+  'at the very moment',
+  'at the moment',
+  'at the present moment',
+  'at present',
+  'these days',
+  'this week',
+  'this month',
+  'this year',
+  'nowadays',
+  'currently',
+  'now',
+  'today',
+  'tonight',
+  'still',
+  'already',
+  // русские (на случай обратных переводов)
+  'прямо сейчас',
+  'в данный момент',
+  'в настоящий момент',
+  'в этот момент',
+  'сейчас же',
+  'сейчас',
+  'сегодня',
+  'теперь',
+]
+
+// Составляем регулярки один раз; \\s+ между словами — на случай лишних пробелов
+const FILLER_RE: RegExp[] = FILLER_PATTERNS.map(
+  (p) => new RegExp(`\\b${p.split(/\s+/).join('\\s+')}\\b`, 'g'),
+)
+
+// Убрать слова-маячки и схлопнуть пробелы
+function stripFillerWords(s: string): string {
+  let out = s
+  for (const re of FILLER_RE) out = out.replace(re, ' ')
+  return out.replace(/\s+/g, ' ').trim()
+}
 
 // Нормализация одного прохода: expand=true раскрывает краткие формы (i'm → i am),
 // expand=false просто убирает апострофы (i'm → im) — для possessive-форм (Galina's).
@@ -88,9 +137,13 @@ export function isTextAnswerCorrect(typed: string, correctAnswer: string): boole
   const typedStr = coreNormalize(typed, false)
   if (!typedExp) return false
 
+  // «Гибкий» вариант ответа: без слов-маячков (now, сейчас, at the moment…)
+  const typedFlex = stripFillerWords(typedExp)
+
   for (const alt of String(correctAnswer ?? '').split('|')) {
     const altExp = coreNormalize(alt, true)
     const altStr = coreNormalize(alt, false)
+    const altFlex = stripFillerWords(altExp)
 
     // точное совпадение (в том числе построчное, если игрок переносил строки)
     if (typedExp === altExp) return true
@@ -103,6 +156,18 @@ export function isTextAnswerCorrect(typed: string, correctAnswer: string): boole
       const a = sortedLines(typedExp).join('\n')
       const b = sortedLines(altExp).join('\n')
       if (a === b) return true
+    }
+
+    // Костяк предложения верный + лишние/недостающие слова-маячки — не ошибка:
+    // i'm working now = i'm working; right now she is eating = she's eating.
+    if (typedFlex && typedFlex !== typedExp) {
+      if (typedFlex === altExp) return true
+      if (withoutLines(typedFlex) === withoutLines(altExp)) return true
+      if (altFlex && typedFlex === altFlex) return true
+    }
+    if (altFlex && altFlex !== altExp) {
+      if (typedExp === altFlex) return true
+      if (withoutLines(typedExp) === withoutLines(altFlex)) return true
     }
   }
   return false

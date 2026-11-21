@@ -404,7 +404,7 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
         {phase === 'revealed' && reveal && (
           <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
             <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${reveal.answer}`}
+              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
             </div>
             {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
             <div className="mt-3 text-center">
@@ -431,6 +431,15 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
 // показываем правила, которые надо знать, и даём новый раунд из похожих, но
 // других вопросов (приоритет — вопросы «слабых» правил). Раунд без ошибок
 // завершает проверку.
+
+// Эталон с вариантами через «|» показываем красиво: «I'm working или I am working»
+function formatAnswer(answer: string): string {
+  return String(answer ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(' или ')
+}
 
 function shuffleArr<T>(arr: T[]): T[] {
   const a = [...arr]
@@ -686,7 +695,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
         {phase === 'revealed' && reveal && (
           <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
             <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${reveal.answer}`}
+              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${formatAnswer(reveal.answer)}`}
             </div>
             {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
             <div className="mt-3 text-center">
@@ -964,6 +973,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
           {step.kind === 'QUIZ' &&
             (quizBody?.batchSize && quizBody.rules?.length ? (
               <AdaptiveQuiz
+                key={step.id}
                 questions={quizQuestions}
                 rules={quizBody.rules}
                 batchSize={quizBody.batchSize}
@@ -977,6 +987,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
               />
             ) : (
               <LessonQuiz
+                key={step.id}
                 questions={quizQuestions}
                 intro={quizBody?.intro}
                 onFinish={(correct, total) => {
