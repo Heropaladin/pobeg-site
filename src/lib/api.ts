@@ -7,6 +7,7 @@ import type {
   UnitDetail,
   WordItem,
   QuestionTopic,
+  QuestionType,
   BroccoliListSummary,
   BroccoliListDetail,
 } from './types'
@@ -66,9 +67,22 @@ export const api = {
   updateWord: (id: string, data: { term?: string; translation?: string; transcription?: string; example?: string; audioUrl?: string }) =>
     json<{ word: unknown }>(`/api/words/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
-  // Правка вопроса (аудио-файл / фраза озвучки / картинка)
-  updateQuestion: (id: string, data: { audioUrl?: string; audioText?: string; imageUrl?: string }) =>
-    json<{ question: unknown }>(`/api/questions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  // Правка вопроса: все поля редактора (тип/тема/текст/варианты/эталон/пояснение) + медиа.
+  // options: null — очистить варианты (для TEXT_INPUT); audioUrl: '' — вернуть синтез речи.
+  updateQuestion: (
+    id: string,
+    data: {
+      type?: QuestionType
+      topic?: QuestionTopic
+      prompt?: string
+      options?: string[] | null
+      correctAnswer?: string
+      explanation?: string
+      audioUrl?: string
+      audioText?: string
+      imageUrl?: string
+    },
+  ) => json<{ question: unknown }>(`/api/questions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Загрузка аудиофайла в public/audio/ → { url: "/audio/…" }
   uploadAudio: async (file: File) => {

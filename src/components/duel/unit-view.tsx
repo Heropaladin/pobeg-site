@@ -11,13 +11,47 @@ import { api } from '@/lib/api'
 import { playQuestionAudio, playWordAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
 import { formatAnswer } from '@/lib/utils'
-import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
+import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
 import { Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
+
+const inputCls = 'h-11 rounded-2xl'
+
+// Состояние формы вопроса — общая для добавления и правки
+interface QuestionFormState {
+  type: QuestionType
+  topic: QuestionTopic
+  prompt: string
+  options: string
+  correctAnswer: string
+  explanation: string
+  audioText: string
+  audioUrl: string
+  imageUrl: string
+}
+
+const EMPTY_Q_FORM: QuestionFormState = {
+  type: 'MULTIPLE_CHOICE',
+  topic: 'VOCABULARY',
+  prompt: '',
+  options: '',
+  correctAnswer: '',
+  explanation: '',
+  audioText: '',
+  audioUrl: '',
+  imageUrl: '',
+}
+
+// Парсим варианты ответа из textarea (по одному в строке)
+const parseOptions = (raw: string) =>
+  raw
+    .split('\n')
+    .map((o) => o.trim())
+    .filter(Boolean)
 
 interface UnitViewProps {
   unitId: string
@@ -109,6 +143,98 @@ function EmptyHint({ text }: { text: string }) {
   )
 }
 
+// Общие поля формы вопроса (тип, тема, текст, варианты, эталон, пояснение, картинка).
+// Используется и при добавлении, и при правке существующего вопроса.
+function QuestionFormFields({
+  form,
+  setForm,
+}: {
+  form: QuestionFormState
+  setForm: (f: QuestionFormState) => void
+}) {
+  return (
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">Тип</Label>
+          <Select value={form.type} onValueChange={(v) => setForm({ ...form, type: v as QuestionType })}>
+            <SelectTrigger className={inputCls}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {QUESTION_TYPES.map((t) => (
+                <SelectItem key={t} value={t}>
+                  {TYPE_LABELS[t]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">Тема</Label>
+          <Select value={form.topic} onValueChange={(v) => setForm({ ...form, topic: v as QuestionTopic })}>
+            <SelectTrigger className={inputCls}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {QUESTION_TOPICS.map((t) => (
+                <SelectItem key={t} value={t}>
+                  {TOPIC_ICONS[t]} {TOPIC_LABELS[t]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <Input
+        value={form.prompt}
+        onChange={(e) => setForm({ ...form, prompt: e.target.value })}
+        placeholder="Текст вопроса: Как переводится «hola»?"
+        className={inputCls}
+      />
+      {(form.type === 'MULTIPLE_CHOICE' || form.type === 'LISTENING') && (
+        <Textarea
+          value={form.options}
+          onChange={(e) => setForm({ ...form, options: e.target.value })}
+          placeholder={'Варианты ответа (каждый с новой строки):\nпривет\nпока\nспасибо\nдобрый вечер'}
+          rows={4}
+          className="rounded-2xl border-orange-100"
+        />
+      )}
+      {form.type === 'LISTENING' && (
+        <Input
+          value={form.audioText}
+          onChange={(e) => setForm({ ...form, audioText: e.target.value })}
+          placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
+          className={inputCls}
+        />
+      )}
+      <Input
+        value={form.correctAnswer}
+        onChange={(e) => setForm({ ...form, correctAnswer: e.target.value })}
+        placeholder={
+          form.type === 'TEXT_INPUT'
+            ? 'Правильный ответ (строчными; варианты через |): hola|¡hola'
+            : 'Правильный ответ (точно как вариант): привет'
+        }
+        className={inputCls}
+      />
+      <Input
+        value={form.explanation}
+        onChange={(e) => setForm({ ...form, explanation: e.target.value })}
+        placeholder="Пояснение после ответа (необязательно)"
+        className={inputCls}
+      />
+      <Input
+        value={form.imageUrl}
+        onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+        placeholder="URL картинки (необязательно): /images/bakery.png или https://…"
+        className={inputCls}
+      />
+    </div>
+  )
+}
+
 function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   const { toast } = useToast()
   const settings = usePlayer((s) => s.settings)
@@ -189,18 +315,11 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   }
   // Грамматика
   const [gForm, setGForm] = useState({ title: '', explanation: '', examples: '' })
-  // Вопрос
-  const [qForm, setQForm] = useState({
-    type: 'MULTIPLE_CHOICE' as QuestionType,
-    topic: 'VOCABULARY' as QuestionTopic,
-    prompt: '',
-    options: '',
-    correctAnswer: '',
-    explanation: '',
-    audioText: '',
-    audioUrl: '',
-    imageUrl: '',
-  })
+  // Вопрос (добавление)
+  const [qForm, setQForm] = useState<QuestionFormState>(EMPTY_Q_FORM)
+  // Правка вопроса: id редактируемого вопроса + черновик полей (карандаш в строке вопроса)
+  const [editQId, setEditQId] = useState<string | null>(null)
+  const [qEditForm, setQEditForm] = useState<QuestionFormState>(EMPTY_Q_FORM)
 
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setBusy(true)
@@ -273,10 +392,7 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
       return
     }
     const isChoice = qForm.type === 'MULTIPLE_CHOICE' || qForm.type === 'LISTENING'
-    const options = qForm.options
-      .split('\n')
-      .map((o) => o.trim())
-      .filter(Boolean)
+    const options = parseOptions(qForm.options)
     if (isChoice && options.length < 2) {
       toast({ title: 'Добавьте минимум 2 варианта (каждый с новой строки)' })
       return
@@ -307,7 +423,59 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
     if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '', audioUrl: '', imageUrl: '' })
   }
 
-  const inputCls = 'h-11 rounded-2xl'
+  const startEditQuestion = (q: QuestionItem) => {
+    setEditQId(q.id)
+    setQEditForm({
+      type: q.type,
+      topic: q.topic,
+      prompt: q.prompt,
+      options: (q.options ?? []).join('\n'),
+      correctAnswer: q.correctAnswer,
+      explanation: q.explanation,
+      audioText: q.audioText,
+      audioUrl: q.audioUrl,
+      imageUrl: q.imageUrl,
+    })
+  }
+
+  const saveQuestion = async () => {
+    if (!editQId) return
+    const orig = unit.questions.find((q) => q.id === editQId)
+    if (!orig) return
+    if (!qEditForm.prompt.trim() || !qEditForm.correctAnswer.trim()) {
+      toast({ title: 'Нужны текст вопроса и правильный ответ' })
+      return
+    }
+    const isChoice = qEditForm.type === 'MULTIPLE_CHOICE' || qEditForm.type === 'LISTENING'
+    const options = parseOptions(qEditForm.options)
+    if (isChoice && options.length < 2) {
+      toast({ title: 'Добавьте минимум 2 варианта (каждый с новой строки)' })
+      return
+    }
+    if (isChoice && !options.includes(qEditForm.correctAnswer.trim())) {
+      toast({ title: 'Правильный ответ должен совпадать с одним из вариантов' })
+      return
+    }
+    if (qEditForm.type === 'LISTENING' && !qEditForm.audioText.trim() && !orig.audioUrl) {
+      toast({ title: 'Укажите фразу для прослушивания или прикрепите аудиофайл (кнопка с нотой)' })
+      return
+    }
+    const ok = await run(
+      () =>
+        api.updateQuestion(editQId, {
+          type: qEditForm.type,
+          topic: qEditForm.topic,
+          prompt: qEditForm.prompt,
+          options: isChoice ? options : null,
+          correctAnswer: qEditForm.correctAnswer,
+          explanation: qEditForm.explanation,
+          audioText: qEditForm.audioText,
+          imageUrl: qEditForm.imageUrl,
+        }),
+      'Вопрос обновлён — изменения сразу в уроке, практике и дуэлях',
+    )
+    if (ok) setEditQId(null)
+  }
 
   return (
     <div className="space-y-6">
@@ -496,8 +664,25 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
       {/* ── Вопросы ── */}
       <section className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
         <h3 className="mb-2 font-black text-gray-800">❓ Вопросы ({unit.questions.length})</h3>
-        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-          {unit.questions.map((q) => (
+        <p className="mb-2 text-xs text-gray-400">
+          Нажмите ✏️ у вопроса, чтобы исправить текст, варианты или правильный ответ.
+        </p>
+        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1 nice-scroll">
+          {unit.questions.map((q) =>
+            editQId === q.id ? (
+              /* ── Инлайн-форма правки вопроса ── */
+              <div key={q.id} className="rounded-xl border-2 border-teal-200 bg-teal-50/40 px-3 py-3">
+                <QuestionFormFields form={qEditForm} setForm={setQEditForm} />
+                <div className="mt-2 flex gap-2">
+                  <Button onClick={saveQuestion} disabled={busy} className="h-10 flex-1 rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
+                    {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Сохранить
+                  </Button>
+                  <Button onClick={() => setEditQId(null)} variant="outline" className="h-10 rounded-2xl font-bold">
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            ) : (
             <div key={q.id} className="flex items-center gap-1.5 rounded-xl bg-gray-50 px-3 py-2 text-sm">
               <span className="shrink-0" aria-hidden>
                 {TOPIC_ICONS[q.topic]}
@@ -547,6 +732,14 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
                 </button>
               )}
               <button
+                onClick={() => startEditQuestion(q)}
+                aria-label="Редактировать вопрос"
+                title="Редактировать вопрос"
+                className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
+              >
+                <Pencil className="h-4 w-4" />
+              </button>
+              <button
                 onClick={() => void run(() => api.deleteQuestion(q.id), 'Вопрос удалён')}
                 aria-label="Удалить вопрос"
                 className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
@@ -554,68 +747,15 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
                 <Trash2 className="h-4 w-4" />
               </button>
             </div>
-          ))}
+            )
+          )}
           {!unit.questions.length && (
             <p className="p-2 text-sm text-gray-400">Без вопросов юнит не сможет участвовать в практике и дуэлях.</p>
           )}
         </div>
 
         <div className="mt-3 space-y-2">
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <Label className="text-xs text-gray-500">Тип</Label>
-              <Select value={qForm.type} onValueChange={(v) => setQForm({ ...qForm, type: v as QuestionType })}>
-                <SelectTrigger className={inputCls}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {QUESTION_TYPES.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {TYPE_LABELS[t]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-xs text-gray-500">Тема</Label>
-              <Select value={qForm.topic} onValueChange={(v) => setQForm({ ...qForm, topic: v as QuestionTopic })}>
-                <SelectTrigger className={inputCls}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {QUESTION_TOPICS.map((t) => (
-                    <SelectItem key={t} value={t}>
-                      {TOPIC_ICONS[t]} {TOPIC_LABELS[t]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <Input
-            value={qForm.prompt}
-            onChange={(e) => setQForm({ ...qForm, prompt: e.target.value })}
-            placeholder="Текст вопроса: Как переводится «hola»?"
-            className={inputCls}
-          />
-          {(qForm.type === 'MULTIPLE_CHOICE' || qForm.type === 'LISTENING') && (
-            <Textarea
-              value={qForm.options}
-              onChange={(e) => setQForm({ ...qForm, options: e.target.value })}
-              placeholder={'Варианты ответа (каждый с новой строки):\nпривет\nпока\nспасибо\nдобрый вечер'}
-              rows={4}
-              className="rounded-2xl border-orange-100"
-            />
-          )}
-          {qForm.type === 'LISTENING' && (
-            <Input
-              value={qForm.audioText}
-              onChange={(e) => setQForm({ ...qForm, audioText: e.target.value })}
-              placeholder="Фраза для прослушивания: ¡Hola! Me llamo María."
-              className={inputCls}
-            />
-          )}
+          <QuestionFormFields form={qForm} setForm={setQForm} />
           {/* Свой аудиофайл: доступен для ЛЮБОГО типа вопроса и для ЛИСТЕНИНГА тоже */}
           <div className="flex gap-2">
             <Input
@@ -639,28 +779,6 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
               <span className="ml-1">Загрузить</span>
             </Button>
           </div>
-          <Input
-            value={qForm.correctAnswer}
-            onChange={(e) => setQForm({ ...qForm, correctAnswer: e.target.value })}
-            placeholder={
-              qForm.type === 'TEXT_INPUT'
-                ? 'Правильный ответ (строчными; варианты через |): hola|¡hola'
-                : 'Правильный ответ (точно как вариант): привет'
-            }
-            className={inputCls}
-          />
-          <Input
-            value={qForm.explanation}
-            onChange={(e) => setQForm({ ...qForm, explanation: e.target.value })}
-            placeholder="Пояснение после ответа (необязательно)"
-            className={inputCls}
-          />
-          <Input
-            value={qForm.imageUrl}
-            onChange={(e) => setQForm({ ...qForm, imageUrl: e.target.value })}
-            placeholder="URL картинки (необязательно): /images/bakery.png или https://…"
-            className={inputCls}
-          />
           <Button onClick={addQuestion} disabled={busy} className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
             {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />} Добавить вопрос
           </Button>
