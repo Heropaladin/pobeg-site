@@ -1,0 +1,715 @@
+     1→     1→'use client'
+     2→     2→
+     3→     3→import { useCallback, useEffect, useMemo, useState } from 'react'
+     4→     4→import { Button } from '@/components/ui/button'
+     5→     5→import { Progress } from '@/components/ui/progress'
+     6→     6→import { QuestionCard } from './question-card'
+     7→     7→import { speak } from '@/lib/speech'
+     8→     8→import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
+     9→     9→import { api } from '@/lib/api'
+    10→    10→import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
+    11→    11→import { useToast } from '@/hooks/use-toast'
+    12→    12→import { isTextAnswerCorrect } from '@/lib/answer-match'
+    13→    13→import { sfx } from '@/lib/sound'
+    14→    14→import type {
+    15→    15→  IntroBody,
+    16→    16→  LessonStepItem,
+    17→    17→  QuestionItem,
+    18→    18→  QuizBody,
+    19→    19→  QuizQuestion,
+    20→    20→  TheoryBody,
+    21→    21→  TheorySection,
+    22→    22→  UnitDetail,
+    23→    23→  VocabularyBody,
+    24→    24→} from '@/lib/types'
+    25→    25→import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
+    26→    26→
+    27→    27→interface LessonStepperProps {
+    28→    28→  unit: UnitDetail
+    29→    29→  onStartPractice: (courseId: string, unitId: string) => void
+    30→    30→}
+    31→    31→
+    32→    32→const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: string }> = {
+    33→    33→  INTRO: { label: 'Обзор', icon: '🎯' },
+    34→    34→  THEORY: { label: 'Теория', icon: '📘' },
+    35→    35→  QUIZ: { label: 'Проверка', icon: '✏️' },
+    36→    36→  VOCABULARY: { label: 'Вокабуляр', icon: '📖' },
+    37→    37→}
+    38→    38→
+    39→    39→// Фрагменты в **двойных звёздочках** → жирный текст
+    40→    40→function RichText({ text }: { text: string }) {
+    41→    41→  const parts = text.split('**')
+    42→    42→  return (
+    43→    43→    <>
+    44→    44→      {parts.map((p, i) =>
+    45→    45→        i % 2 === 1 ? (
+    46→    46→          <strong key={i} className="font-black text-gray-900">
+    47→    47→            {p}
+    48→    48→          </strong>
+    49→    49→        ) : (
+    50→    50→          <span key={i}>{p}</span>
+    51→    51→        ),
+    52→    52→      )}
+    53→    53→    </>
+    54→    54→  )
+    55→    55→}
+    56→    56→
+    57→    57→// Тапабельный пример: английский текст озвучивается, серым — перевод
+    58→    58→function ExampleLine({
+    59→    59→  text,
+    60→    60→  translation,
+    61→    61→  speechLang,
+    62→    62→  speechRate,
+    63→    63→  size = 'md',
+    64→    64→}: {
+    65→    65→  text: string
+    66→    66→  translation?: string
+    67→    67→  speechLang: string
+    68→    68→  speechRate: number
+    69→    69→  size?: 'md' | 'sm'
+    70→    70→}) {
+    71→    71→  return (
+    72→    72→    <li className="flex items-start gap-1.5">
+    73→    73→      <button
+    74→    74→        type="button"
+    75→    75→        onClick={() => speak(text, speechLang, speechRate)}
+    76→    76→        className={`text-left font-bold text-gray-800 transition hover:text-teal-600 ${size === 'sm' ? 'text-sm' : 'text-base'}`}
+    77→    77→        aria-label={`Прослушать: ${text}`}
+    78→    78→      >
+    79→    79→        {text}
+    80→    80→      </button>
+    81→    81→      {translation && <span className={`text-gray-400 ${size === 'sm' ? 'text-xs' : 'text-sm'}`}>— {translation}</span>}
+    82→    82→    </li>
+    83→    83→  )
+    84→    84→}
+    85→    85→
+    86→    86→// ─── Рендер теории ────────────────────────────────────────────────────────────
+    87→    87→
+    88→    88→function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speechLang: string; speechRate: number }) {
+    89→    89→  return (
+    90→    90→    <div className="space-y-4">
+    91→    91→      {body.sections?.map((section: TheorySection, si) => (
+    92→    92→        <div key={si} className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+    93→    93→          {section.heading && (
+    94→    94→            <h3 className="mb-2 flex items-center gap-2 text-base font-black text-teal-700">
+    95→    95→              <span className="inline-block h-2 w-2 rounded-full bg-teal-400" aria-hidden />
+    96→    96→              {section.heading}
+    97→    97→            </h3>
+    98→    98→          )}
+    99→    99→
+   100→   100→          {section.paragraphs?.map((p, i) => (
+   101→   101→            <p key={i} className="mb-2 text-sm leading-relaxed text-gray-700 sm:text-base">
+   102→   102→              <RichText text={p} />
+   103→   103→            </p>
+   104→   104→          ))}
+   105→   105→
+   106→   106→          {section.bullets && (
+   107→   107→            <ul className="space-y-3">
+   108→   108→              {section.bullets.map((b, i) => (
+   109→   109→                <li key={i} className="rounded-2xl bg-orange-50/50 p-3">
+   110→   110→                  <div className="flex flex-wrap items-baseline gap-x-2">
+   111→   111→                    <span className="rounded-lg bg-teal-500 px-2.5 py-0.5 font-mono text-sm font-black text-white">{b.lead}</span>
+   112→   112→                    <span className="text-sm text-gray-700 sm:text-base">{b.text}</span>
+   113→   113→                  </div>
+   114→   114→                  {b.examples && b.examples.length > 0 && (
+   115→   115→                    <ul className="mt-2 space-y-1 border-l-2 border-teal-200 pl-3">
+   116→   116→                      {b.examples.map((ex, i) => (
+   117→   117→                        <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} size="sm" />
+   118→   118→                      ))}
+   119→   119→                    </ul>
+   120→   120→                  )}
+   121→   121→                </li>
+   122→   122→              ))}
+   123→   123→            </ul>
+   124→   124→          )}
+   125→   125→
+   126→   126→          {section.examples && section.examples.length > 0 && (
+   127→   127→            <ul className="mt-2 space-y-1 border-l-2 border-orange-200 pl-3">
+   128→   128→              {section.examples.map((ex, i) => (
+   129→   129→                <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} />
+   130→   130→              ))}
+   131→   131→            </ul>
+   132→   132→          )}
+   133→   133→
+   134→   134→          {section.table && (
+   135→   135→            <div className="mt-3 overflow-x-auto rounded-2xl ring-1 ring-orange-100">
+   136→   136→              <table className="w-full min-w-[420px] border-collapse text-sm">
+   137→   137→                <thead>
+   138→   138→                  <tr className="bg-teal-50/80">
+   139→   139→                    {section.table.headers.map((h, i) => (
+   140→   140→                      <th key={i} className="px-3 py-2 text-left text-xs font-black uppercase tracking-wide text-teal-700">
+   141→   141→                        {h}
+   142→   142→                      </th>
+   143→   143→                    ))}
+   144→   144→                  </tr>
+   145→   145→                </thead>
+   146→   146→                <tbody>
+   147→   147→                  {section.table.rows.map((row, ri) => (
+   148→   148→                    <tr key={ri} className={ri % 2 === 1 ? 'bg-orange-50/30' : 'bg-white'}>
+   149→   149→                      {row.map((cell, ci) => (
+   150→   150→                        <td key={ci} className={`px-3 py-2 align-top ${ci === 0 ? 'font-bold text-gray-800' : 'text-gray-700'}`}>
+   151→   151→                          {cell}
+   152→   152→                        </td>
+   153→   153→                      ))}
+   154→   154→                    </tr>
+   155→   155→                  ))}
+   156→   156→                </tbody>
+   157→   157→              </table>
+   158→   158→            </div>
+   159→   159→          )}
+   160→   160→
+   161→   161→          {section.callout && (
+   162→   162→            <div className="mt-3 rounded-2xl border-l-4 border-orange-400 bg-orange-50/60 p-3">
+   163→   163→              {section.callout.title && <div className="text-sm font-black text-orange-600">{section.callout.title}:</div>}
+   164→   164→              <div className="text-sm italic text-gray-700">{section.callout.text}</div>
+   165→   165→            </div>
+   166→   166→          )}
+   167→   167→        </div>
+   168→   168→      ))}
+   169→   169→    </div>
+   170→   170→  )
+   171→   171→}
+   172→   172→
+   173→   173→// ─── Обзор: два раскрывающихся блока-кнопки, чтобы не грузить страницу стеной текста ─────
+   174→   174→
+   175→   175→function IntroView({ body }: { body: IntroBody }) {
+   176→   176→  const [open, setOpen] = useState({ learn: false, apply: false })
+   177→   177→  const objectives = body.objectives ?? []
+   178→   178→  const applications = body.applications ?? []
+   179→   179→
+   180→   180→  return (
+   181→   181→    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+   182→   182→      <p className="mb-3 text-sm font-semibold text-gray-500">
+   183→   183→        Нажмите на кнопку — список раскроется. Так на экране только то, что вам сейчас нужно.
+   184→   184→      </p>
+   185→   185→
+   186→   186→      {objectives.length > 0 && (
+   187→   187→        <div className="mb-2.5">
+   188→   188→          <button
+   189→   189→            type="button"
+   190→   190→            onClick={() => setOpen((o) => ({ ...o, learn: !o.learn }))}
+   191→   191→            aria-expanded={open.learn}
+   192→   192→            className="flex w-full items-center gap-3 rounded-2xl border-2 border-teal-100 bg-teal-50/50 px-4 py-3.5 font-black text-teal-700 transition hover:border-teal-300 hover:bg-teal-50"
+   193→   193→          >
+   194→   194→            <span className="text-xl" aria-hidden>
+   195→   195→              🎓
+   196→   196→            </span>
+   197→   197→            <span className="flex-1 text-left">Чему вы научитесь</span>
+   198→   198→            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-xs font-black text-teal-600">{objectives.length}</span>
+   199→   199→            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.learn ? 'rotate-180' : ''}`} aria-hidden />
+   200→   200→          </button>
+   201→   201→          {open.learn && (
+   202→   202→            <ul className="mt-2.5 space-y-2">
+   203→   203→              {objectives.map((o, i) => (
+   204→   204→                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-teal-50/50 p-3">
+   205→   205→                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-500 text-white" aria-hidden>
+   206→   206→                    <Check className="h-3.5 w-3.5" />
+   207→   207→                  </span>
+   208→   208→                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{o}</span>
+   209→   209→                </li>
+   210→   210→              ))}
+   211→   211→            </ul>
+   212→   212→          )}
+   213→   213→        </div>
+   214→   214→      )}
+   215→   215→
+   216→   216→      {applications.length > 0 && (
+   217→   217→        <div>
+   218→   218→          <button
+   219→   219→            type="button"
+   220→   220→            onClick={() => setOpen((o) => ({ ...o, apply: !o.apply }))}
+   221→   221→            aria-expanded={open.apply}
+   222→   222→            className="flex w-full items-center gap-3 rounded-2xl border-2 border-orange-100 bg-orange-50/50 px-4 py-3.5 font-black text-orange-600 transition hover:border-orange-300 hover:bg-orange-50"
+   223→   223→          >
+   224→   224→            <span className="text-xl" aria-hidden>
+   225→   225→              🌍
+   226→   226→            </span>
+   227→   227→            <span className="flex-1 text-left">Где применить эти знания</span>
+   228→   228→            <span className="rounded-full bg-orange-100 px-2 py-0.5 text-xs font-black text-orange-600">{applications.length}</span>
+   229→   229→            <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open.apply ? 'rotate-180' : ''}`} aria-hidden />
+   230→   230→          </button>
+   231→   231→          {open.apply && (
+   232→   232→            <ul className="mt-2.5 space-y-2">
+   233→   233→              {applications.map((a, i) => (
+   234→   234→                <li key={i} className="flex items-start gap-2.5 rounded-2xl bg-orange-50/60 p-3">
+   235→   235→                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-orange-400 text-white" aria-hidden>
+   236→   236→                    <Globe className="h-3.5 w-3.5" />
+   237→   237→                  </span>
+   238→   238→                  <span className="text-sm leading-snug text-gray-700 sm:text-base">{a}</span>
+   239→   239→                </li>
+   240→   240→              ))}
+   241→   241→            </ul>
+   242→   242→          )}
+   243→   243→        </div>
+   244→   244→      )}
+   245→   245→    </div>
+   246→   246→  )
+   247→   247→}
+   248→   248→
+   249→   249→// ─── Вокабулярный шаг ─────────────────────────────────────────────────────────
+   250→   250→
+   251→   251→function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail }) {
+   252→   252→  const settings = usePlayer((s) => s.settings)
+   253→   253→  return (
+   254→   254→    <div className="space-y-3">
+   255→   255→      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+   256→   256→        <div className="mb-3 flex items-center gap-3">
+   257→   257→          <span className="grid h-12 w-12 place-items-center rounded-2xl bg-orange-100 text-2xl" aria-hidden>
+   258→   258→            📖
+   259→   259→          </span>
+   260→   260→          <div>
+   261→   261→            <h2 className="text-lg font-black text-gray-900">Ваш список фраз ({unit.words.length})</h2>
+   262→   262→            <p className="text-xs text-gray-400">{body.intro || 'Нажмите 🔊, чтобы прослушать фразу'}</p>
+   263→   263→          </div>
+   264→   264→        </div>
+   265→   265→        <div className="max-h-96 space-y-2 overflow-y-auto rounded-3xl bg-orange-50/30 p-3">
+   266→   266→          {unit.words.map((w) => (
+   267→   267→            <div key={w.id} className="flex items-start gap-3 rounded-2xl bg-white p-2 transition hover:bg-orange-50/60">
+   268→   268→              <button
+   269→   269→                type="button"
+   270→   270→                onClick={() => playWordAudio(w, unit.course.speechLang, settings.speechRate)}
+   271→   271→                aria-label={`Прослушать ${w.term}`}
+   272→   272→                className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
+   273→   273→              >
+   274→   274→                <Volume2 className="h-4 w-4" />
+   275→   275→              </button>
+   276→   276→              <div className="min-w-0 flex-1">
+   277→   277→                <div className="flex flex-wrap items-baseline gap-x-2">
+   278→   278→                  <span className="font-black text-gray-900">{w.term}</span>
+   279→   279→                  {w.audioUrl && (
+   280→   280→                    <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-600" title="Озвучено голосом автора курса">
+   281→   281→                      🎧 голос
+   282→   282→                    </span>
+   283→   283→                  )}
+   284→   284→                </div>
+   285→   285→                <div className="text-sm font-bold text-teal-700">{w.translation}</div>
+   286→   286→                {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
+   287→   287→              </div>
+   288→   288→            </div>
+   289→   289→          ))}
+   290→   290→          {unit.words.length === 0 && (
+   291→   291→            <p className="p-2 text-sm text-gray-400">В юните пока нет слов — добавьте их во вкладке «Редактор».</p>
+   292→   292→          )}
+   293→   293→        </div>
+   294→   294→      </div>
+   295→   295→    </div>
+   296→   296→  )
+   297→   297→}
+   298→   298→
+   299→   299→// ─── Шаг-проверка: лёгкий встроенный квиз ─────────────────────────────────────
+   300→   300→
+   301→   301→interface LessonQuizProps {
+   302→   302→  questions: QuizQuestion[]
+   303→   303→  intro?: string
+   304→   304→  onFinish: (correct: number, total: number) => void
+   305→   305→}
+   306→   306→
+   307→   307→function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
+   308→   308→  const settings = usePlayer((s) => s.settings)
+   309→   309→  const addMistakes = usePlayer((s) => s.addMistakes)
+   310→   310→  const clearMistake = usePlayer((s) => s.clearMistake)
+   311→   311→  const [index, setIndex] = useState(0)
+   312→   312→  const [phase, setPhase] = useState<'answering' | 'revealed'>('answering')
+   313→   313→  const [selected, setSelected] = useState<string | null>(null)
+   314→   314→  const [typed, setTyped] = useState('')
+   315→   315→  const [reveal, setReveal] = useState<{ correct: boolean; answer: string; explanation: string } | null>(null)
+   316→   316→  const [correctCount, setCorrectCount] = useState(0)
+   317→   317→  const [finished, setFinished] = useState(false)
+   318→   318→
+   319→   319→  const q = questions[index]
+   320→   320→  const total = questions.length
+   321→   321→  const soundOn = settings.sound
+   322→   322→
+   323→   323→  const settle = (isCorrect: boolean, answer: string) => {
+   324→   324→    if (phase === 'revealed' || !q) return
+   325→   325→    setReveal({ correct: isCorrect, answer: q.correctAnswer ?? '', explanation: q.explanation ?? '' })
+   326→   326→    setPhase('revealed')
+   327→   327→    if (isCorrect) {
+   328→   328→      setCorrectCount((c) => c + 1)
+   329→   329→      clearMistake(q.id)
+   330→   330→    } else {
+   331→   331→      addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+   332→   332→    }
+   333→   333→    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+   334→   334→    stopQuestionAudio()
+   335→   335→  }
+   336→   336→
+   337→   337→  // Озвучка аудирования (если в проверку попали listening-вопросы)
+   338→   338→  useEffect(() => {
+   339→   339→    if (!q || q.type !== 'LISTENING' || phase !== 'answering') return
+   340→   340→    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, settings.speechRate), 350)
+   341→   341→    return () => clearTimeout(t)
+   342→   342→  }, [index])
+   343→   343→
+   344→   344→  const next = () => {
+   345→   345→    if (index + 1 >= total) {
+   346→   346→      setFinished(true)
+   347→   347→      onFinish(correctCount + 0, total)
+   348→   348→      if (soundOn) sfx.finish()
+   349→   349→    } else {
+   350→   350→      setIndex((i) => i + 1)
+   351→   351→      setPhase('answering')
+   352→   352→      setSelected(null)
+   353→   353→      setTyped('')
+   354→   354→      setReveal(null)
+   355→   355→    }
+   356→   356→  }
+   357→   357→
+   358→   358→  if (!q) {
+   359→   359→    return (
+   360→   360→      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+   361→   361→        Для проверки пока нет вопросов.
+   362→   362→      </div>
+   363→   363→    )
+   364→   364→  }
+   365→   365→
+   366→   366→  if (finished) {
+   367→   367→    const pct = total ? Math.round((correctCount / total) * 100) : 0
+   368→   368→    return (
+   369→   369→      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+   370→   370→        <div className="text-5xl" aria-hidden>
+   371→   371→          {pct >= 80 ? '🏆' : pct >= 50 ? '💪' : '📚'}
+   372→   372→        </div>
+   373→   373→        <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
+   374→   374→        <p className="mt-1 font-bold text-gray-600">
+   375→   375→          Верно {correctCount} из {total} ({pct}%)
+   376→   376→        </p>
+   377→   377→        <p className="mt-2 text-sm text-gray-400">{pct >= 80 ? 'Отлично — можно двигаться дальше!' : 'Ничего страшного: нажмите «Назад» и повторите шаги теории.'}</p>
+   378→   378→      </div>
+   379→   379→    )
+   380→   380→  }
+   381→   381→
+   382→   382→  return (
+   383→   383→    <div className="space-y-3">
+   384→   384→      {intro && index === 0 && phase === 'answering' && (
+   385→   385→        <p className="rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{intro}</p>
+   386→   386→      )}
+   387→   387→      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+   388→   388→        <QuestionCard
+   389→   389→          q={q}
+   390→   390→          phase={phase}
+   391→   391→          selected={selected}
+   392→   392→          typed={typed}
+   393→   393→          revealedAnswer={reveal?.answer}
+   394→   394→          onSelect={(option) => {
+   395→   395→            if (phase !== 'answering') return
+   396→   396→            setSelected(option)
+   397→   397→            settle(option === q.correctAnswer, option)
+   398→   398→          }}
+   399→   399→          onTypedChange={setTyped}
+   400→   400→          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
+   401→   401→          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
+   402→   402→        />
+   403→   403→        {phase === 'revealed' && reveal && (
+   404→   404→          <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
+   405→   405→            <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
+   406→   406→              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${reveal.answer}`}
+   407→   407→            </div>
+   408→   408→            {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
+   409→   409→            <div className="mt-3 text-center">
+   410→   410→              <Button onClick={next} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
+   411→   411→                {index + 1 >= total ? 'Завершить проверку' : 'Далее →'}
+   412→   412→              </Button>
+   413→   413→            </div>
+   414→   414→          </div>
+   415→   415→        )}
+   416→   416→      </div>
+   417→   417→      <div className="flex items-center gap-3">
+   418→   418→        <span className="shrink-0 text-xs font-bold text-gray-400">
+   419→   419→          {index + 1}/{total}
+   420→   420→        </span>
+   421→   421→        <Progress value={(index / total) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+   422→   422→        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {correctCount}</span>
+   423→   423→      </div>
+   424→   424→    </div>
+   425→   425→  )
+   426→   426→}
+   427→   427→
+   428→   428→// Восстановление прогресса урока из localStorage (per-unit).
+   429→   429→// Храним также сигнатуру шагов: если состав шагов изменился (пересид/правка урока),
+   430→   430→// старый прогресс сбрасывается — индексы больше не соответствуют тем же шагам.
+   431→   431→// Вызывается в ленивой инициализации state: LessonStepper монтируется только после
+   432→   432→// загрузки юнита на клиенте, поэтому localStorage здесь безопасен.
+   433→   433→function loadProgress(unitId: string, signature: string, total: number): { completed: number[]; current: number } {
+   434→   434→  try {
+   435→   435→    const raw = localStorage.getItem(`idioma-lesson-${unitId}`)
+   436→   436→    if (raw) {
+   437→   437→      const data = JSON.parse(raw) as { completed?: number[]; sig?: string }
+   438→   438→      if (!data.sig || data.sig !== signature) return { completed: [], current: 0 }
+   439→   439→      const done = (data.completed ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < total)
+   440→   440→      const firstUn = Array.from({ length: total }, (_, i) => i).find((i) => !done.includes(i))
+   441→   441→      return { completed: done, current: firstUn === undefined ? total : firstUn }
+   442→   442→    }
+   443→   443→  } catch {
+   444→   444→    // повреждённый прогресс — начинаем с начала
+   445→   445→  }
+   446→   446→  return { completed: [], current: 0 }
+   447→   447→}
+   448→   448→
+   449→   449→// ─── Степпер урока ─────────────────────────────────────���──────────────────────
+   450→   450→
+   451→   451→export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
+   452→   452→  const settings = usePlayer((s) => s.settings)
+   453→   453→  const speechLang = unit.course.speechLang
+   454→   454→  const speechRate = settings.speechRate
+   455→   455→  const steps = unit.steps
+   456→   456→
+   457→   457→  // Сигнатура шагов: меняется при пересоздании/перестановке шагов → прогресс сбросится
+   458→   458→  const signature = useMemo(() => steps.map((s) => s.id).join(','), [steps])
+   459→   459→  // Ленивая гидрация прогресса из localStorage (один раз при монтировании).
+   460→   460→  // LessonStepper монтируется только после загрузки юнита на клиенте, поэтому
+   461→   461→  // localStorage безопасен, а смена юнита обрабатывается key={unit.id} (ремаунт).
+   462→   462→  const [initial] = useState(() => loadProgress(unit.id, signature, steps.length))
+   463→   463→  const [current, setCurrent] = useState(initial.current)
+   464→   464→  const [completed, setCompleted] = useState<number[]>(initial.completed)
+   465→   465→  const [quizResults, setQuizResults] = useState<Record<number, { correct: number; total: number }>>({})
+   466→   466→
+   467→   467→  // Сохранение прогресса при изменениях
+   468→   468→  useEffect(() => {
+   469→   469→    try {
+   470→   470→      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed, sig: signature }))
+   471→   471→    } catch {
+   472→   472→      // ignore
+   473→   473→    }
+   474→   474→  }, [completed, unit.id, signature])
+   475→   475→
+   476→   476→  const markCompleted = useCallback(
+   477→   477→    (i: number) => setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b))),
+   478→   478→    [],
+   479→   479→  )
+   480→   480→
+   481→   481→  // ── Бипки: юнит пройден — отмечаем учебный день на сервере ──
+   482→   482→  const [studyNote, setStudyNote] = useState<string | null>(null)
+   483→   483→  const [bunAwarded, setBunAwarded] = useState<BunDto | null>(null)
+   484→   484→  const { toast } = useToast()
+   485→   485→
+   486→   486→  const finishLesson = useCallback(() => {
+   487→   487→    const p = usePlayer.getState().profile
+   488→   488→    api
+   489→   489→      .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id })
+   490→   490→      .then((res) => {
+   491→   491→        applyServerStats(res.stats)
+   492→   492→        const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
+   493→   493→        if (res.bun) {
+   494→   494→          const awarded = bunKind(res.bun.index)
+   495→   495→          setBunAwarded(res.bun)
+   496→   496→          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Стрик: ${res.streak} дней подряд`)
+   497→   497→          toast({
+   498→   498→            title: `${awarded.emoji} ${awarded.name} — ваша!`,
+   499→   499→            description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
+   500→   500→          })
+   501→   501→        } else if (res.countedToday) {
+   502→   502→          setStudyNote(`⚡ Бипка за сегодня! Стрик: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
+   503→   503→        } else {
+   504→   504→          setStudyNote(`⚡ Бипка за сегодня уже получена · стрик: ${res.streak}`)
+   505→   505→        }
+   506→   506→      })
+   507→   507→      .catch(() => undefined)
+   508→   508→  }, [unit.id, toast])
+   509→   509→
+   510→   510→  const goNext = useCallback(() => {
+   511→   511→    markCompleted(current)
+   512→   512→    // Завершение последнего шага = юнит пройден → учебный день в копилку бипок
+   513→   513→    if (current === steps.length - 1) finishLesson()
+   514→   514→    setCurrent((c) => Math.min(c + 1, steps.length))
+   515→   515→    window.scrollTo({ top: 0, behavior: 'smooth' })
+   516→   516→  }, [current, markCompleted, steps.length, finishLesson])
+   517→   517→
+   518→   518→  const goBack = useCallback(() => {
+   519→   519→    setCurrent((c) => Math.max(0, c - 1))
+   520→   520→    window.scrollTo({ top: 0, behavior: 'smooth' })
+   521→   521→  }, [])
+   522→   522→
+   523→   523→  const restart = useCallback(() => {
+   524→   524→    setCompleted([])
+   525→   525→    setQuizResults({})
+   526→   526→    setStudyNote(null)
+   527→   527→    setBunAwarded(null)
+   528→   528→    setCurrent(0)
+   529→   529→    window.scrollTo({ top: 0, behavior: 'smooth' })
+   530→   530→  }, [])
+   531→   531→
+   532→   532→  const finished = current >= steps.length
+   533→   533→  const progressValue = steps.length ? (completed.length / steps.length) * 100 : 0
+   534→   534→
+   535→   535→  // Вопросы для QUIZ-шага
+   536→   536→  const questionsById = useMemo(() => new Map(unit.questions.map((q) => [q.id, q])), [unit.questions])
+   537→   537→
+   538→   538→  const toQuizQuestion = useCallback(
+   539→   539→    (q: QuestionItem): QuizQuestion => ({
+   540→   540→      id: q.id,
+   541→   541→      type: q.type,
+   542→   542→      topic: q.topic,
+   543→   543→      prompt: q.prompt,
+   544→   544→      options: q.options,
+   545→   545→      audioText: q.audioText,
+   546→   546→      audioUrl: q.audioUrl,
+   547→   547→      imageUrl: q.imageUrl,
+   548→   548→      correctAnswer: q.correctAnswer,
+   549→   549→      explanation: q.explanation,
+   550→   550→      speechLang,
+   551→   551→    }),
+   552→   552→    [speechLang],
+   553→   553→  )
+   554→   554→
+   555→   555→  if (steps.length === 0) {
+   556→   556→    return (
+   557→   557→      <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+   558→   558→        Урок пока пуст — добавьте слова, грамматику и вопросы во вкладке «Редактор».
+   559→   559→      </div>
+   560→   560→    )
+   561→   561→  }
+   562→   562→
+   563→   563→  const step = steps[Math.min(current, steps.length - 1)]
+   564→   564→  const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
+   565→   565→  const quizQuestions = quizBody ? (quizBody.questionIds ?? []).map((id) => questionsById.get(id)).filter(Boolean).map((q) => toQuizQuestion(q!)) : []
+   566→   566→  const quizBlocked = step.kind === 'QUIZ' && !completed.includes(current)
+   567→   567→  const isLast = current === steps.length - 1
+   568→   568→
+   569→   569→  return (
+   570→   570→    <div className="space-y-4">
+   571→   571→      {/* ── Прогресс-шкала (сверху) ── */}
+   572→   572→      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+   573→   573→        <div className="mb-2 flex items-baseline justify-between gap-2">
+   574→   574→          <span className="text-sm font-black text-gray-800">
+   575→   575→            {finished ? '🎉 Урок пройден' : step.kind === 'INTRO' ? '🎯 Обзор' : `Шаг ${current} из ${steps.length - 1}`}
+   576→   576→          </span>
+   577→   577→          <span className="text-xs font-bold text-teal-600">
+   578→   578→            {Math.round(progressValue)}% · {completed.length}/{steps.length} шагов
+   579→   579→          </span>
+   580→   580→        </div>
+   581→   581→        <Progress value={progressValue} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" aria-label="Прогресс урока" />
+   582→   582→        <div className="sr-only" aria-live="polite">
+   583→   583→          {finished ? 'Урок пройден полностью.' : `Пройдено ${completed.length} из ${steps.length} шагов.`}
+   584→   584→        </div>
+   585→   585→
+   586→   586→        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди */}
+   587→   587→        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+   588→   588→          {steps.map((s, i) => {
+   589→   589→            const done = completed.includes(i)
+   590→   590→            const isCurrent = i === current
+   591→   591→            const clickable = done || isCurrent
+   592→   592→            return (
+   593→   593→              <button
+   594→   594→                key={s.id}
+   595→   595→                type="button"
+   596→   596→                onClick={() => {
+   597→   597→                  if (!clickable) return
+   598→   598→                  setCurrent(i)
+   599→   599→                  window.scrollTo({ top: 0, behavior: 'smooth' })
+   600→   600→                }}
+   601→   601→                aria-label={`${STEP_KIND_META[s.kind].label}: ${s.title}${done ? ' (пройден)' : ''}`}
+   602→   602→                aria-current={isCurrent ? 'step' : undefined}
+   603→   603→                className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
+   604→   604→                  isCurrent
+   605→   605→                    ? 'bg-orange-500 text-white shadow-sm'
+   606→   606→                    : done
+   607→   607→                      ? 'bg-teal-100 text-teal-700 hover:bg-teal-200'
+   608→   608→                      : 'bg-gray-100 text-gray-400'
+   609→   609→                } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
+   610→   610→              >
+   611→   611→                {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
+   612→   612→                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : `Шаг ${i}`}
+   613→   613→              </button>
+   614→   614→            )
+   615→   615→          })}
+   616→   616→        </div>
+   617→   617→      </div>
+   618→   618→
+   619→   619→      {/* ── Контент шага ── */}
+   620→   620→      {finished ? (
+   621→   621→        <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+   622→   622→          <div className="text-6xl" aria-hidden>
+   623→   623→            🥐
+   624→   624→          </div>
+   625→   625→          <h2 className="mt-2 text-2xl font-black text-gray-900">Урок пройден!</h2>
+   626→   626→          <p className="mt-1 text-sm font-semibold text-gray-500">
+   627→   627→            Все {steps.length} шагов юнита «{unit.title}» завершены
+   628→   628→          </p>
+   629→   629→          {Object.entries(quizResults).length > 0 && (
+   630→   630→            <div className="mt-3 inline-block rounded-2xl bg-teal-50 px-5 py-2 font-black text-teal-700">
+   631→   631→              {Object.values(quizResults)
+   632→   632→                .map((r) => `Проверка: ${r.correct}/${r.total}`)
+   633→   633→                .join(' · ')}
+   634→   634→            </div>
+   635→   635→          )}
+   636→   636→          {bunAwarded && (
+   637→   637→            <div className="mx-auto mt-4 max-w-sm rounded-3xl border-2 border-orange-300 bg-orange-50 p-4">
+   638→   638→              <img
+   639→   639→                src={bunKind(bunAwarded.index).img}
+   640→   640→                alt={bunKind(bunAwarded.index).name}
+   641→   641→                className="mx-auto h-20 w-20 object-contain drop-shadow-[0_4px_10px_rgba(234,88,12,0.3)]"
+   642→   642→                aria-hidden
+   643→   643→              />
+   644→   644→              <div className="mt-1 font-black text-orange-600">{bunKind(bunAwarded.index).name} — ваша!</div>
+   645→   645→              <div className="mt-1 text-xs font-semibold text-gray-500">
+   646→   646→                30 бипок подряд! Булочка на складе в профиле — выберите награду, которую хотите получить.
+   647→   647→              </div>
+   648→   648→            </div>
+   649→   649→          )}
+   650→   650→          {studyNote && !bunAwarded && (
+   651→   651→            <div className="mt-3 inline-block rounded-2xl bg-orange-50 px-5 py-2 text-sm font-bold text-orange-600">{studyNote}</div>
+   652→   652→          )}
+   653→   653→          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
+   654→   654→            <Button
+   655→   655→              onClick={() => onStartPractice(unit.courseId, unit.id)}
+   656→   656→              className="h-12 rounded-2xl bg-orange-500 px-6 font-black shadow-lg shadow-orange-200 hover:bg-orange-600"
+   657→   657→            >
+   658→   658→              <Zap className="mr-1 h-5 w-5" /> Практика юнита
+   659→   659→            </Button>
+   660→   660→            <Button onClick={restart} variant="outline" className="h-12 rounded-2xl px-6 font-black">
+   661→   661→              Пройти урок заново
+   662→   662→            </Button>
+   663→   663→          </div>
+   664→   664→        </div>
+   665→   665→      ) : (
+   666→   666→        <>
+   667→   667→          <header className="flex items-center gap-3">
+   668→   668→            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
+   669→   669→              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : '📘'}
+   670→   670→            </span>
+   671→   671→            <div className="min-w-0">
+   672→   672→              <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
+   673→   673→              {step.subtitle && <p className="truncate text-xs text-gray-400">{step.subtitle}</p>}
+   674→   674→            </div>
+   675→   675→          </header>
+   676→   676→
+   677→   677→          {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
+   678→   678→          {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
+   679→   679→          {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
+   680→   680→          {step.kind === 'QUIZ' && (
+   681→   681→            <LessonQuiz
+   682→   682→              questions={quizQuestions}
+   683→   683→              intro={quizBody?.intro}
+   684→   684→              onFinish={(correct, total) => {
+   685→   685→                setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+   686→   686→                markCompleted(current)
+   687→   687→              }}
+   688→   688→            />
+   689→   689→          )}
+   690→   690→
+   691→   691→          {/* ── Навигация шагов ── */}
+   692→   692→          <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">
+   693→   693→            <Button
+   694→   694→              onClick={goBack}
+   695→   695→              disabled={current === 0}
+   696→   696→              variant="outline"
+   697→   697→              className="h-14 flex-1 rounded-2xl border-2 border-orange-100 font-black text-gray-500 hover:bg-orange-50 disabled:opacity-30"
+   698→   698→            >
+   699→   699→              <ChevronLeft className="h-5 w-5" /> Назад
+   700→   700→            </Button>
+   701→   701→            <Button
+   702→   702→              onClick={goNext}
+   703→   703→              disabled={quizBlocked}
+   704→   704→              className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
+   705→   705→            >
+   706→   706→              {quizBlocked ? 'Пройдите проверку' : isLast ? 'Завершить урок' : 'Дальше'}
+   707→   707→              {!quizBlocked && <ChevronRight className="ml-1 h-5 w-5" />}
+   708→   708→            </Button>
+   709→   709→          </nav>
+   710→   710→        </>
+   711→   711→      )}
+   712→   712→    </div>
+   713→   713→  )
+   714→   714→}
+   715→   715→

@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
 import { QuestionCard } from './question-card'
@@ -17,6 +17,7 @@ import type {
   QuestionItem,
   QuizBody,
   QuizQuestion,
+  QuizRule,
   TheoryBody,
   TheorySection,
   UnitDetail,
@@ -425,6 +426,288 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
   )
 }
 
+// ─── Шаг-проверка с адаптивным пулом: раунды по N вопросов ───────────────────
+// Ученик отвечает на batchSize вопросов за раунд. Если в раунде есть ошибки —
+// показываем правила, которые надо знать, и даём новый раунд из похожих, но
+// других вопросов (приоритет — вопросы «слабых» правил). Раунд без ошибок
+// завершает проверку.
+
+function shuffleArr<T>(arr: T[]): T[] {
+  const a = [...arr]
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[a[i], a[j]] = [a[j], a[i]]
+  }
+  return a
+}
+
+/**
+ * Составление раунда из пула:
+ *  1. «Слабые» правила (ошибки прошлого раунда), ещё не отвеченные верно — до 2 шт.
+ *  2. Свежие вопросы (ни разу не отвечены верно) — остальное.
+ *  3. Закрепление слабого правила (уже отвечено верно) — до 1 шт.
+ *  4. Повторение освоенного — если не хватает нового.
+ * Вопросы последнего раунда не повторяются, чтобы не решать одно и то же подряд.
+ */
+function buildRound(
+  pool: QuizQuestion[],
+  weakTags: string[],
+  correctEver: Set<string>,
+  lastRound: Set<string>,
+  size: number,
+): QuizQuestion[] {
+  const candidates = pool.filter((q) => !lastRound.has(q.id))
+  const weak = new Set(weakTags)
+  const isWeak = (q: QuizQuestion) => Boolean(q.ruleTag) && weak.has(q.ruleTag!)
+  const chosen: QuizQuestion[] = []
+  const chosenIds = new Set<string>()
+  const push = (list: QuizQuestion[], max?: number) => {
+    for (const q of list) {
+      if (chosen.length >= size) return
+      if (max !== undefined && max <= 0) return
+      if (chosenIds.has(q.id)) continue
+      chosenIds.add(q.id)
+      chosen.push(q)
+      if (max !== undefined) max -= 1
+    }
+  }
+  push(shuffleArr(candidates.filter((q) => isWeak(q) && !correctEver.has(q.id))), 2)
+  push(shuffleArr(candidates.filter((q) => !isWeak(q) && !correctEver.has(q.id))))
+  push(shuffleArr(candidates.filter((q) => isWeak(q) && correctEver.has(q.id))), 1)
+  push(shuffleArr(candidates.filter((q) => !isWeak(q) && correctEver.has(q.id))))
+  if (chosen.length < size) push(shuffleArr(pool)) // пул исчерпан — добираем любыми
+  return chosen
+}
+
+interface AdaptiveQuizProps {
+  questions: QuizQuestion[]
+  rules: QuizRule[]
+  batchSize: number
+  intro?: string
+  speechLang: string
+  speechRate: number
+  onFinish: (correct: number, total: number) => void
+}
+
+function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish }: AdaptiveQuizProps) {
+  const settings = usePlayer((s) => s.settings)
+  const addMistakes = usePlayer((s) => s.addMistakes)
+  const clearMistake = usePlayer((s) => s.clearMistake)
+  const [roundNumber, setRoundNumber] = useState(1)
+  const [queue, setQueue] = useState<QuizQuestion[]>(() => buildRound(questions, [], new Set(), new Set(), batchSize))
+  const [index, setIndex] = useState(0)
+  const [phase, setPhase] = useState<'answering' | 'revealed' | 'rules' | 'finished'>('answering')
+  const [selected, setSelected] = useState<string | null>(null)
+  const [typed, setTyped] = useState('')
+  const [reveal, setReveal] = useState<{ correct: boolean; answer: string; explanation: string } | null>(null)
+  const [roundCorrect, setRoundCorrect] = useState(0)
+  const [wrongTags, setWrongTags] = useState<string[]>([])
+  const [shownRules, setShownRules] = useState<QuizRule[]>([])
+  const [totalCorrect, setTotalCorrect] = useState(0)
+  const [totalAnswered, setTotalAnswered] = useState(0)
+  const correctEver = useRef<Set<string>>(new Set())
+  const lastRound = useRef<Set<string>>(new Set())
+
+  const q = queue[index]
+  const soundOn = settings.sound
+
+  const settle = (isCorrect: boolean, answer: string) => {
+    if (phase !== 'answering' || !q) return
+    setReveal({ correct: isCorrect, answer: q.correctAnswer ?? '', explanation: q.explanation ?? '' })
+    setPhase('revealed')
+    setTotalAnswered((n) => n + 1)
+    if (isCorrect) {
+      setTotalCorrect((n) => n + 1)
+      setRoundCorrect((n) => n + 1)
+      correctEver.current.add(q.id)
+      clearMistake(q.id)
+    } else {
+      addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+      if (q.ruleTag) setWrongTags((tags) => (tags.includes(q.ruleTag!) ? tags : [...tags, q.ruleTag!]))
+    }
+    if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
+    stopQuestionAudio()
+  }
+
+  // Озвучка аудирования (если в раунде попались listening-вопросы)
+  useEffect(() => {
+    if (!q || q.type !== 'LISTENING' || phase !== 'answering') return
+    const t = setTimeout(() => playQuestionAudio(q, q.speechLang, settings.speechRate), 350)
+    return () => clearTimeout(t)
+  }, [queue, index, phase])
+
+  const next = () => {
+    if (index + 1 < queue.length) {
+      setIndex((i) => i + 1)
+      setPhase('answering')
+      setSelected(null)
+      setTyped('')
+      setReveal(null)
+      return
+    }
+    // Раунд завершён
+    lastRound.current = new Set(queue.map((x) => x.id))
+    if (wrongTags.length === 0) {
+      // Раунд без ошибок — проверка пройдена
+      setPhase('finished')
+      onFinish(totalCorrect, totalAnswered)
+      if (soundOn) sfx.finish()
+    } else {
+      const tags = new Set(wrongTags)
+      setShownRules(rules.filter((r) => tags.has(r.tag)))
+      setPhase('rules')
+    }
+  }
+
+  const startNextRound = () => {
+    setRoundNumber((n) => n + 1)
+    setQueue(buildRound(questions, wrongTags, correctEver.current, lastRound.current, batchSize))
+    setIndex(0)
+    setPhase('answering')
+    setSelected(null)
+    setTyped('')
+    setReveal(null)
+    setRoundCorrect(0)
+    setWrongTags([])
+    setShownRules([])
+  }
+
+  if (!q) {
+    return (
+      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+        Для проверки пока нет вопросов.
+      </div>
+    )
+  }
+
+  if (phase === 'finished') {
+    const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+    return (
+      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+        <div className="text-5xl" aria-hidden>
+          {pct >= 80 ? '🏆' : pct >= 50 ? '💪' : '📚'}
+        </div>
+        <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
+        <p className="mt-1 font-bold text-gray-600">
+          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+        </p>
+        <p className="mt-1 text-sm text-gray-400">
+          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
+        </p>
+      </div>
+    )
+  }
+
+  if (phase === 'rules') {
+    return (
+      <div className="space-y-3">
+        <div className="rounded-3xl border border-orange-200 bg-white p-5 shadow-sm">
+          <div className="text-center">
+            <div className="text-4xl" aria-hidden>
+              📚
+            </div>
+            <h3 className="mt-1 text-lg font-black text-gray-900">
+              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
+            </h3>
+            <p className="mt-1 text-sm font-semibold text-gray-500">
+              Повторите правила, которые нужно знать, и пройдите новый раунд из {batchSize} похожих вопросов.
+            </p>
+          </div>
+          <div className="mt-4 space-y-3">
+            {shownRules.map((rule) => (
+              <div key={rule.tag} className="rounded-2xl border border-teal-100 bg-teal-50/50 p-4">
+                <div className="font-black text-teal-800">{rule.title}</div>
+                <div className="mt-1 text-sm leading-relaxed text-gray-700">
+                  <RichText text={rule.text} />
+                </div>
+                {rule.examples && rule.examples.length > 0 && (
+                  <ul className="mt-2 space-y-1">
+                    {rule.examples.map((ex) => {
+                      const dash = ex.indexOf(' — ')
+                      const en = dash > 0 ? ex.slice(0, dash) : ex
+                      const ru = dash > 0 ? ex.slice(dash + 3) : ''
+                      return (
+                        <li key={ex} className="flex items-start gap-1.5 text-sm">
+                          <button
+                            type="button"
+                            onClick={() => speak(en, speechLang, speechRate)}
+                            className="text-left font-bold text-gray-800 transition hover:text-teal-600"
+                            aria-label={`Прослушать: ${en}`}
+                          >
+                            {en}
+                          </button>
+                          {ru && <span className="text-gray-400">— {ru}</span>}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+          <Button
+            onClick={startNextRound}
+            className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+          >
+            Пройти ещё {batchSize} вопросов →
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      {intro && roundNumber === 1 && index === 0 && phase === 'answering' && (
+        <p className="rounded-2xl bg-teal-50/70 p-3 text-sm font-semibold text-teal-800">{intro}</p>
+      )}
+      <div className="flex items-center justify-between rounded-2xl bg-orange-50/80 px-4 py-2 text-xs font-black text-orange-600">
+        <span>
+          Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
+        </span>
+        <span>✓ {roundCorrect} в раунде</span>
+      </div>
+      <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
+        <QuestionCard
+          q={q}
+          phase={phase}
+          selected={selected}
+          typed={typed}
+          revealedAnswer={reveal?.answer}
+          onSelect={(option) => {
+            if (phase !== 'answering') return
+            setSelected(option)
+            settle(option === q.correctAnswer, option)
+          }}
+          onTypedChange={setTyped}
+          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
+          onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
+        />
+        {phase === 'revealed' && reveal && (
+          <div className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}>
+            <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
+              {reveal.correct ? '✓ Верно!' : `✗ Правильный ответ: ${reveal.answer}`}
+            </div>
+            {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
+            <div className="mt-3 text-center">
+              <Button onClick={next} className="h-11 w-full max-w-xs rounded-full bg-teal-500 font-black hover:bg-teal-600">
+                {index + 1 >= queue.length ? 'Завершить раунд' : 'Далее →'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="flex items-center gap-3">
+        <span className="shrink-0 text-xs font-bold text-gray-400">
+          {index + 1}/{queue.length}
+        </span>
+        <Progress value={(index / queue.length) * 100} className="h-1.5 bg-orange-100 [&>div]:bg-orange-400" />
+        <span className="shrink-0 text-xs font-bold text-teal-600">✓ {totalCorrect}</span>
+      </div>
+    </div>
+  )
+}
+
 // Восстановление прогресса урока из localStorage (per-unit).
 // Храним также сигнатуру шагов: если состав шагов изменился (пересид/правка урока),
 // старый прогресс сбрасывается — индексы больше не соответствуют тем же шагам.
@@ -547,6 +830,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
       imageUrl: q.imageUrl,
       correctAnswer: q.correctAnswer,
       explanation: q.explanation,
+      ruleTag: q.ruleTag,
       speechLang,
     }),
     [speechLang],
@@ -677,16 +961,30 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
           {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
           {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
           {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
-          {step.kind === 'QUIZ' && (
-            <LessonQuiz
-              questions={quizQuestions}
-              intro={quizBody?.intro}
-              onFinish={(correct, total) => {
-                setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
-                markCompleted(current)
-              }}
-            />
-          )}
+          {step.kind === 'QUIZ' &&
+            (quizBody?.batchSize && quizBody.rules?.length ? (
+              <AdaptiveQuiz
+                questions={quizQuestions}
+                rules={quizBody.rules}
+                batchSize={quizBody.batchSize}
+                intro={quizBody.intro}
+                speechLang={speechLang}
+                speechRate={speechRate}
+                onFinish={(correct, total) => {
+                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                  markCompleted(current)
+                }}
+              />
+            ) : (
+              <LessonQuiz
+                questions={quizQuestions}
+                intro={quizBody?.intro}
+                onFinish={(correct, total) => {
+                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                  markCompleted(current)
+                }}
+              />
+            ))}
 
           {/* ── Навигация шагов ── */}
           <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">

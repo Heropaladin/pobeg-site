@@ -57,6 +57,8 @@ export interface QuestionItem {
   audioText: string
   audioUrl: string
   imageUrl: string
+  /** Тег правила для адаптивных пулов (QUIZ с batchSize) — при ошибке показываем правило с этим тегом */
+  ruleTag?: string
   /** Язык озвучки курса — приходит из /api/questions/by-ids */
   speechLang?: string
 }
@@ -106,10 +108,29 @@ export interface IntroBody {
   applications?: string[]
 }
 
+// Карточка правила адаптивного квиза: показывается между раундами, если ученик ошибся
+export interface QuizRule {
+  /** Тег, связывающий вопрос (Question.ruleTag) с правилом */
+  tag: string
+  title: string
+  /** Текст правила; фрагменты в **двойных звёздочках** выделяются жирным */
+  text: string
+  /** Короткие примеры «английский — перевод» */
+  examples?: string[]
+}
+
 export interface QuizBody {
   /** id вопросов юнита, которые входят в проверку */
   questionIds: string[]
   intro?: string
+  /**
+   * Адаптивный пул: размер раунда (например 5). Ученик отвечает на batchSize вопросов;
+   * если есть ошибки — показываем правила и даём новый раунд из похожих, но других вопросов.
+   * Без batchSize — все вопросы подряд, как раньше.
+   */
+  batchSize?: number
+  /** Правила для показа между раундами (по ошибкам раунда) */
+  rules?: QuizRule[]
 }
 
 export interface VocabularyBody {
@@ -141,6 +162,7 @@ export interface QuizQuestion {
   imageUrl?: string | null
   correctAnswer?: string
   explanation?: string
+  ruleTag?: string
 }
 
 export interface GeneratedSet {

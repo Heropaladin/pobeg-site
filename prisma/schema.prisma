@@ -94,6 +94,7 @@ model Question {
   audioText     String   @default("") // текст, который произносится для LISTENING
   audioUrl      String   @default("") // путь к своему аудиофайлу (иначе TTS по audioText)
   imageUrl      String   @default("") // картинка к вопросу (например, лого булочной «Галлины»)
+  ruleTag       String   @default("") // тег правила для адаптивных пулов (QUIZ с batchSize): при ошибке показываем это правило
   createdAt     DateTime @default(now())
 
   @@index([unitId])

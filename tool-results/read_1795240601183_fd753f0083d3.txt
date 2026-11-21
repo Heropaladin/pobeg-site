@@ -1,0 +1,704 @@
+     1→/**
+     2→ * Seed-скрипт: наполняет БД контентом для приложения-дуэли по языкам.
+     3→ * Запуск: cd /home/z/my-project && bun run prisma/seed.ts
+     4→ * Идемпотентен: сначала удаляет все строки (с учётом FK), затем вставляет заново.
+     5→ */
+     6→
+     7→process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
+     8→
+     9→import { PrismaClient } from '@prisma/client';
+    10→import { extraEnglishUnits } from './english-units';
+    11→import { englishUnit1 } from './english-unit1';
+    12→
+    13→const prisma = new PrismaClient();
+    14→
+    15→// ─────────────────────────────────────────────────────────────
+    16→// Типы
+    17→// ─────────────────────────────────────────────────────────────
+    18→
+    19→type GrammarExample = { text: string; translation: string };
+    20→
+    21→type WordSeed = {
+    22→  term: string;
+    23→  translation: string;
+    24→  transcription: string;
+    25→  example: string; // "Предложение на языке — перевод"
+    26→  audioUrl?: string; // путь к своему аудиофайлу слова (иначе TTS)
+    27→};
+    28→
+    29→type GrammarSeed = {
+    30→  title: string;
+    31→  explanation: string;
+    32→  examples: GrammarExample[];
+    33→};
+    34→
+    35→type QuestionSeed = {
+    36→  type: 'MULTIPLE_CHOICE' | 'TEXT_INPUT' | 'LISTENING';
+    37→  topic: 'VOCABULARY' | 'GRAMMAR' | 'LISTENING' | 'TRANSLATION';
+    38→  prompt: string;
+    39→  options?: string[];
+    40→  correctAnswer: string;
+    41→  explanation: string;
+    42→  audioText?: string;
+    43→  audioUrl?: string; // путь к своему аудиофайлу (иначе TTS по audioText)
+    44→};
+    45→
+    46→type UnitSeed = {
+    47→  title: string;
+    48→  subtitle: string;
+    49→  words: WordSeed[];
+    50→  grammar: GrammarSeed[];
+    51→  questions: QuestionSeed[];
+    52→};
+    53→
+    54→type CourseSeed = {
+    55→  name: string;
+    56→  emoji: string;
+    57→  speechLang: string;
+    58→  description: string;
+    59→  units: UnitSeed[];
+    60→};
+    61→
+    62→// ─────────────────────────────────────────────────────────────
+    63→// КУРС 1: ИСПАНСКИЙ
+    64→// ─────────────────────────────────────────────────────────────
+    65→
+    66→const spanish: CourseSeed = {
+    67→  name: 'Испанский',
+    68→  emoji: '🇪🇸',
+    69→  speechLang: 'es-ES',
+    70→  description: 'Лексика, грамматика и аудирование по испанскому языку',
+    71→  units: [
+    72→    // ── Юнит 1. Приветствия и знакомство ────────────────────
+    73→    {
+    74→      title: 'Юнит 1. Приветствия и знакомство',
+    75→      subtitle: 'Saludos y presentaciones',
+    76→      words: [
+    77→        { term: 'hola', translation: 'привет', transcription: '[о́ла]', example: '¡Hola! ¿Qué tal? — Привет! Как дела?' },
+    78→        { term: 'buenos días', translation: 'добрый день', transcription: '[буэ́нос ди́ас]', example: 'Buenos días, señora. — Добрый день, сеньора.' },
+    79→        { term: 'buenas noches', translation: 'добрый вечер / доброй ночи', transcription: '[буэ́нас но́чэс]', example: 'Buenas noches, hasta mañana. — Доброй ночи, до завтра.' },
+    80→        { term: 'adiós', translation: 'до свидания', transcription: '[адьё́с]', example: 'Adiós, hasta luego. — До свидания, до встречи.' },
+    81→        { term: 'gracias', translation: 'спасибо', transcription: '[гра́сиас]', example: 'Muchas gracias. — Большое спасибо.' },
+    82→        { term: 'por favor', translation: 'пожалуйста', transcription: '[пор фаво́р]', example: 'Un café, por favor. — Кофе, пожалуйста.' },
+    83→        { term: 'me llamo…', translation: 'меня зовут…', transcription: '[мэ я́мо]', example: 'Me llamo Ana. — Меня зовут Ана.' },
+    84→        { term: '¿cómo te llamas?', translation: 'как тебя зовут?', transcription: '[ко́мо тэ я́мас]', example: '¿Cómo te llamas, chico? — Как тебя зовут, парень?' },
+    85→        { term: 'mucho gusto', translation: 'очень приятно', transcription: '[му́чо гу́сто]', example: 'Mucho gusto, soy Juan. — Очень приятно, я Хуан.' },
+    86→        { term: '¿cómo estás?', translation: 'как дела?', transcription: '[ко́мо эстэ́с]', example: 'Hola, ¿cómo estás? — Привет, как дела?' },
+    87→        { term: 'bien, gracias', translation: 'хорошо, спасибо', transcription: '[бье́н гра́сиас]', example: 'Estoy bien, gracias. — Я в порядке, спасибо.' },
+    88→        { term: 'hasta luego', translation: 'до встречи', transcription: '[а́ста луэ́го]', example: 'Hasta luego, amigos. — До встречи, друзья.' },
+    89→        { term: 'soy de Rusia', translation: 'я из России', transcription: '[сой дэ ру́сиа]', example: 'Soy de Rusia, de Moscú. — Я из России, из Москвы.' },
+    90→      ],
+    91→      grammar: [
+    92→        {
+    93→          title: 'Глагол SER (быть)',
+    94→          explanation:
+    95→            'Спряжение в настоящем времени: yo soy (я есть), tú eres (ты есть), él/ella es (он/она есть), nosotros somos (мы есть), vosotros sois (вы есть), ellos/ellas son (они есть). Глагол ser используют для постоянных признаков: имя, происхождение, профессия.',
+    96→          examples: [
+    97→            { text: 'Yo soy Ana.', translation: 'Я Ана.' },
+    98→            { text: 'Nosotros somos amigos.', translation: 'Мы друзья.' },
+    99→            { text: '¿De dónde eres?', translation: 'Откуда ты?' },
+   100→          ],
+   101→        },
+   102→        {
+   103→          title: 'Вопросительные слова',
+   104→          explanation:
+   105→            '¿Cómo? — как?; ¿Qué? — что? какой?; ¿Dónde? — где?; ¿Cuántos? — сколько? Вопросительное предложение начинается с перевёрнутого знака ¿ и заканчивается знаком ?.',
+   106→          examples: [
+   107→            { text: '¿Cómo estás?', translation: 'Как дела?' },
+   108→            { text: '¿Qué significa esta palabra?', translation: 'Что значит это слово?' },
+   109→            { text: '¿Dónde está Madrid?', translation: 'Где Мадрид?' },
+   110→          ],
+   111→        },
+   112→      ],
+   113→      questions: [
+   114→        {
+   115→          type: 'MULTIPLE_CHOICE',
+   116→          topic: 'VOCABULARY',
+   117→          prompt: 'Как переводится «hola»?',
+   118→          options: ['привет', 'пока', 'спасибо', 'добрый вечер'],
+   119→          correctAnswer: 'привет',
+   120→          explanation: '«hola» — универсальное приветствие: и «привет», и «здравствуйте».',
+   121→        },
+   122→        {
+   123→          type: 'MULTIPLE_CHOICE',
+   124→          topic: 'VOCABULARY',
+   125→          prompt: 'Что означает «mucho gusto»?',
+   126→          options: ['очень приятно', 'большое спасибо', 'как дела?', 'до встречи'],
+   127→          correctAnswer: 'очень приятно',
+   128→          explanation: '«Mucho gusto» — дословно «много удовольствия», то есть «очень приятно».',
+   129→        },
+   130→        {
+   131→          type: 'MULTIPLE_CHOICE',
+   132→          topic: 'VOCABULARY',
+   133→          prompt: 'Как сказать «до свидания»?',
+   134→          options: ['adiós', 'hola', 'gracias', 'por favor'],
+   135→          correctAnswer: 'adiós',
+   136→          explanation: '«Adiós» — прощание, а «hola» — приветствие.',
+   137→        },
+   138→        {
+   139→          type: 'TEXT_INPUT',
+   140→          topic: 'VOCABULARY',
+   141→          prompt: 'Напишите по-испански: «привет»',
+   142→          correctAnswer: 'hola|¡hola',
+   143→          explanation: '«Hola» — самое частое приветствие в испанском языке.',
+   144→        },
+   145→        {
+   146→          type: 'TEXT_INPUT',
+   147→          topic: 'VOCABULARY',
+   148→          prompt: 'Напишите по-испански: «спасибо»',
+   149→          correctAnswer: 'gracias',
+   150→          explanation: '«Gracias» — спасибо; усиленная форма — muchas gracias.',
+   151→        },
+   152→        {
+   153→          type: 'MULTIPLE_CHOICE',
+   154→          topic: 'GRAMMAR',
+   155→          prompt: 'Yo ___ Ana.',
+   156→          options: ['soy', 'eres', 'es', 'son'],
+   157→          correctAnswer: 'soy',
+   158→          explanation: 'yo → soy: Yo soy Ana. — Я Ана.',
+   159→        },
+   160→        {
+   161→          type: 'MULTIPLE_CHOICE',
+   162→          topic: 'GRAMMAR',
+   163→          prompt: '¿___ te llamas?',
+   164→          options: ['Cómo', 'Qué', 'Dónde', 'Cuántos'],
+   165→          correctAnswer: 'Cómo',
+   166→          explanation: '¿Cómo te llamas? — Как тебя зовут?',
+   167→        },
+   168→        {
+   169→          type: 'MULTIPLE_CHOICE',
+   170→          topic: 'GRAMMAR',
+   171→          prompt: 'Nosotros ___ amigos.',
+   172→          options: ['somos', 'sois', 'son', 'es'],
+   173→          correctAnswer: 'somos',
+   174→          explanation: 'nosotros → somos: Nosotros somos amigos. — Мы друзья.',
+   175→        },
+   176→        {
+   177→          type: 'TEXT_INPUT',
+   178→          topic: 'GRAMMAR',
+   179→          prompt: 'Вставь нужную форму глагола ser: Yo ___ María.',
+   180→          correctAnswer: 'soy',
+   181→          explanation: 'С местоимением yo всегда используется форма soy.',
+   182→        },
+   183→        {
+   184→          type: 'LISTENING',
+   185→          topic: 'LISTENING',
+   186→          prompt: 'Как зовут девушку?',
+   187→          audioText: '¡Hola! Me llamo María. ¿Cómo te llamas?',
+   188→          options: ['María', 'Ana', 'Lucía', 'Sofía'],
+   189→          correctAnswer: 'María',
+   190→          explanation: 'Me llamo María — Меня зовут Мария.',
+   191→        },
+   192→        {
+   193→          type: 'LISTENING',
+   194→          topic: 'LISTENING',
+   195→          prompt: 'Что спросили?',
+   196→          audioText: 'Buenos días, ¿cómo estás?',
+   197→          options: ['Как дела?', 'Как тебя зовут?', 'Откуда ты?', 'Сколько тебе лет?'],
+   198→          correctAnswer: 'Как дела?',
+   199→          explanation: '¿Cómo estás? — Как дела?',
+   200→        },
+   201→        {
+   202→          type: 'TEXT_INPUT',
+   203→          topic: 'TRANSLATION',
+   204→          prompt: 'Переведи на испанский: «очень приятно»',
+   205→          correctAnswer: 'mucho gusto',
+   206→          explanation: 'Mucho gusto — устойчивое выражение при знакомстве.',
+   207→        },
+   208→        {
+   209→          type: 'TEXT_INPUT',
+   210→          topic: 'TRANSLATION',
+   211→          prompt: 'Переведи на испанский: «спасибо»',
+   212→          correctAnswer: 'gracias',
+   213→          explanation: 'Gracias — «спасибо»; вежливо добавить por favor и muchas gracias.',
+   214→        },
+   215→      ],
+   216→    },
+   217→
+   218→    // ── Юнит 2. Семья ────────────────────────────────────────
+   219→    {
+   220→      title: 'Юнит 2. Семья',
+   221→      subtitle: 'La familia',
+   222→      words: [
+   223→        { term: 'la madre', translation: 'мама, мать', transcription: '[ла ма́дрэ]', example: 'Mi madre es profesora. — Моя мама — учительница.' },
+   224→        { term: 'el padre', translation: 'папа, отец', transcription: '[эль па́дрэ]', example: 'Mi padre trabaja mucho. — Мой папа много работает.' },
+   225→        { term: 'el hermano', translation: 'брат', transcription: '[эль эрма́но]', example: 'Mi hermano se llama Pedro. — Моего брата зовут Педро.' },
+   226→        { term: 'la hermana', translation: 'сестра', transcription: '[ла эрма́на]', example: 'Mi hermana tiene diez años. — Моей сестре десять лет.' },
+   227→        { term: 'el hijo', translation: 'сын', transcription: '[эль и́хо]', example: 'Su hijo es muy alto. — Их сын очень высокий.' },
+   228→        { term: 'la hija', translation: 'дочь', transcription: '[ла и́ха]', example: 'Nuestra hija estudia español. — Наша дочь учит испанский.' },
+   229→        { term: 'la familia', translation: 'семья', transcription: '[ла фами́лиа]', example: 'Tengo una familia grande. — У меня большая семья.' },
+   230→        { term: 'el abuelo', translation: 'дедушка', transcription: '[эль абвэ́ло]', example: 'Mi abuelo vive en Rusia. — Мой дедушка живёт в России.' },
+   231→        { term: 'la abuela', translation: 'бабушка', transcription: '[ла абвэ́ла]', example: 'Mi abuela cocina muy bien. — Моя бабушка очень хорошо готовит.' },
+   232→        { term: 'el esposo', translation: 'муж, супруг', transcription: '[эль эспо́со]', example: 'Su esposo es médico. — Её муж — врач.' },
+   233→        { term: 'la esposa', translation: 'жена, супруга', transcription: '[ла эспо́са]', example: 'La esposa de Juan es abogada. — Жена Хуана — адвокат.' },
+   234→        { term: 'los padres', translation: 'родители', transcription: '[лос па́дрэс]', example: 'Mis padres viven en Madrid. — Мои родители живут в Мадриде.' },
+   235→        { term: 'el hermano menor', translation: 'младший брат', transcription: '[эль эрма́но мэнно́р]', example: 'Mi hermano menor tiene cinco años. — Моему младшему брату пять лет.' },
+   236→      ],
+   237→      grammar: [
+   238→        {
+   239→          title: 'Притяжательные местоимения',
+   240→          explanation:
+   241→            'mi/mis (мой/мои), tu/tus (твой/твои), su/sus (его, её, их), nuestro/nuestra (наш/наша). Притяжательное местоимение согласуется в числе со следующим существительным, а не с владельцем: mi hermano — mis hermanos.',
+   242→          examples: [
+   243→            { text: 'Mi hermana se llama Elena.', translation: 'Мою сестру зовут Элена.' },
+   244→            { text: '¿Cómo se llama tu padre?', translation: 'Как зовут твоего отца?' },
+   245→            { text: 'Nuestra familia es grande.', translation: 'Наша семья большая.' },
+   246→          ],
+   247→        },
+   248→        {
+   249→          title: 'Артикль el и la',
+   250→          explanation:
+   251→            'В испанском у существительных есть род: el — мужской (el padre), la — женский (la madre). Часто слова на -o — мужского рода, на -a — женского. Во множественном числе артикли меняются: los/las (los padres — родители).',
+   252→          examples: [
+   253→            { text: 'el padre', translation: 'отец' },
+   254→            { text: 'la madre', translation: 'мать' },
+   255→            { text: 'los padres', translation: 'родители (мн. ч.)' },
+   256→          ],
+   257→        },
+   258→      ],
+   259→      questions: [
+   260→        {
+   261→          type: 'MULTIPLE_CHOICE',
+   262→          topic: 'VOCABULARY',
+   263→          prompt: 'Как переводится «la madre»?',
+   264→          options: ['мама, мать', 'папа, отец', 'сестра', 'бабушка'],
+   265→          correctAnswer: 'мама, мать',
+   266→          explanation: '«La madre» — мать; слово женского рода, поэтому артикль la.',
+   267→        },
+   268→        {
+   269→          type: 'MULTIPLE_CHOICE',
+   270→          topic: 'VOCABULARY',
+   271→          prompt: 'Что означает «el hermano»?',
+   272→          options: ['брат', 'сестра', 'сын', 'дедушка'],
+   273→          correctAnswer: 'брат',
+   274→          explanation: '«El hermano» — брат; «la hermana» — сестра.',
+   275→        },
+   276→        {
+   277→          type: 'MULTIPLE_CHOICE',
+   278→          topic: 'VOCABULARY',
+   279→          prompt: 'Как сказать «семья»?',
+   280→          options: ['la familia', 'la hija', 'la esposa', 'la abuela'],
+   281→          correctAnswer: 'la familia',
+   282→          explanation: '«La familia» — семья; el/la — это артикли.',
+   283→        },
+   284→        {
+   285→          type: 'TEXT_INPUT',
+   286→          topic: 'VOCABULARY',
+   287→          prompt: 'Напишите по-испански: «сестра»',
+   288→          correctAnswer: 'hermana|la hermana',
+   289→          explanation: '«Hermana» — сестра; слово женского рода, артикль la.',
+   290→        },
+   291→        {
+   292→          type: 'TEXT_INPUT',
+   293→          topic: 'VOCABULARY',
+   294→          prompt: 'Напишите по-испански: «дедушка»',
+   295→          correctAnswer: 'abuelo|el abuelo',
+   296→          explanation: '«Abuelo» — дедушка; «abuela» — бабушка.',
+   297→        },
+   298→        {
+   299→          type: 'MULTIPLE_CHOICE',
+   300→          topic: 'GRAMMAR',
+   301→          prompt: '___ hermana se llama Elena.',
+   302→          options: ['Mi', 'Tu', 'Su', 'Mis'],
+   303→          correctAnswer: 'Mi',
+   304→          explanation: '«Mi hermana» — моя сестра; mi не меняется по роду: mi hermano, mi hermana.',
+   305→        },
+   306→        {
+   307→          type: 'MULTIPLE_CHOICE',
+   308→          topic: 'GRAMMAR',
+   309→          prompt: 'Tengo dos ___. (братьев)',
+   310→          options: ['hermanos', 'hermanas', 'hermano', 'hermana'],
+   311→          correctAnswer: 'hermanos',
+   312→          explanation: 'Множественное число: hermano → hermanos.',
+   313→        },
+   314→        {
+   315→          type: 'MULTIPLE_CHOICE',
+   316→          topic: 'GRAMMAR',
+   317→          prompt: '___ familia es grande.',
+   318→          options: ['Nuestra', 'Nuestro', 'Mis', 'Tu'],
+   319→          correctAnswer: 'Nuestra',
+   320→          explanation: 'Nuestra — «наша»: familia — слово женского рода.',
+   321→        },
+   322→        {
+   323→          type: 'TEXT_INPUT',
+   324→          topic: 'GRAMMAR',
+   325→          prompt: 'Вставь притяжательное местоимение: ___ padre es médico. (мой)',
+   326→          correctAnswer: 'mi',
+   327→          explanation: '«Mi padre» — мой папа; mi используется и с мужским, и с женским родом.',
+   328→        },
+   329→        {
+   330→          type: 'LISTENING',
+   331→          topic: 'LISTENING',
+   332→          prompt: 'Как зовут сестру говорящего?',
+   333→          audioText: 'Mi hermana se llama Elena. ¿Cómo se llama tu hermana?',
+   334→          options: ['Elena', 'Ana', 'María', 'Lucía'],
+   335→          correctAnswer: 'Elena',
+   336→          explanation: 'Mi hermana se llama Elena — Мою сестру зовут Элена.',
+   337→        },
+   338→        {
+   339→          type: 'LISTENING',
+   340→          topic: 'LISTENING',
+   341→          prompt: 'Кого нет у говорящего?',
+   342→          audioText: 'Tengo un hermano y una hermana.',
+   343→          options: ['сына', 'брата', 'сестры', 'отца'],
+   344→          correctAnswer: 'сына',
+   345→          explanation: 'Tengo un hermano y una hermana — У меня есть брат и сестра.',
+   346→        },
+   347→        {
+   348→          type: 'TEXT_INPUT',
+   349→          topic: 'TRANSLATION',
+   350→          prompt: 'Переведи на испанский: «семья»',
+   351→          correctAnswer: 'familia|la familia',
+   352→          explanation: '«Familia» — слово женского рода, часто употребляется с артиклем: la familia.',
+   353→        },
+   354→        {
+   355→          type: 'TEXT_INPUT',
+   356→          topic: 'TRANSLATION',
+   357→          prompt: 'Переведи на испанский: «моя мама»',
+   358→          correctAnswer: 'mi madre',
+   359→          explanation: '«Mi madre» — моя мама; притяжательное mi не зависит от рода существительного.',
+   360→        },
+   361→      ],
+   362→    },
+   363→
+   364→    // ── Юнит 3. Числа и возраст ──────────────────────────────
+   365→    {
+   366→      title: 'Юнит 3. Числа и возраст',
+   367→      subtitle: 'Números y edad',
+   368→      words: [
+   369→        { term: 'uno', translation: 'один', transcription: '[у́но]', example: 'Uno, dos, tres, ¡ya! — Раз, два, три, начали!' },
+   370→        { term: 'dos', translation: 'два', transcription: '[дос]', example: 'Dos cafés, por favor. — Два кофе, пожалуйста.' },
+   371→        { term: 'tres', translation: 'три', transcription: '[трэс]', example: 'Tengo tres hermanos. — У меня три брата.' },
+   372→        { term: 'cuatro', translation: 'четыре', transcription: '[куа́тро]', example: 'Son las cuatro. — Сейчас четыре часа.' },
+   373→        { term: 'cinco', translation: 'пять', transcription: '[си́нко]', example: 'Tengo cinco libros. — У меня пять книг.' },
+   374→        { term: 'seis', translation: 'шесть', transcription: '[сэйс]', example: 'Mi hermana tiene seis años. — Моей сестре шесть лет.' },
+   375→        { term: 'siete', translation: 'семь', transcription: '[сье́тэ]', example: 'La semana tiene siete días. — В неделе семь дней.' },
+   376→        { term: 'ocho', translation: 'восемь', transcription: '[о́чо]', example: 'Son las ocho de la mañana. — Сейчас восемь утра.' },
+   377→        { term: 'nueve', translation: 'девять', transcription: '[нуэ́вэ]', example: 'El tren sale a las nueve. — Поезд отправляется в девять.' },
+   378→        { term: 'diez', translation: 'десять', transcription: '[дьес]', example: 'Tengo diez euros. — У меня десять евро.' },
+   379→        { term: '¿cuántos años tienes?', translation: 'сколько тебе лет?', transcription: '[куа́нтос а́ньос тье́нэс]', example: '¿Cuántos años tienes, Miguel? — Сколько тебе лет, Мигель?' },
+   380→        { term: 'tengo … años', translation: 'мне … лет', transcription: '[тэ́нго … а́ньос]', example: 'Tengo veinte años. — Мне двадцать лет.' },
+   381→      ],
+   382→      grammar: [
+   383→        {
+   384→          title: 'Глагол TENER (иметь)',
+   385→          explanation:
+   386→            'Спряжение: yo tengo, tú tienes, él/ella tiene, nosotros tenemos, vosotros tenéis, ellos/ellas tienen. В испанском возраст выражают через tener (иметь): Tengo 20 años — буквально «Я имею 20 лет».',
+   387→          examples: [
+   388→            { text: 'Tengo veinte años.', translation: 'Мне двадцать лет.' },
+   389→            { text: '¿Cuántos años tienes?', translation: 'Сколько тебе лет?' },
+   390→            { text: 'Ella tiene dos hijos.', translation: 'У неё двое детей.' },
+   391→          ],
+   392→        },
+   393→        {
+   394→          title: 'Числа 1–10',
+   395→          explanation:
+   396→            'uno, dos, tres, cuatro, cinco, seis, siete, ocho, nueve, diez. Перед существительным мужского рода uno → un: un hermano (один брат).',
+   397→          examples: [
+   398→            { text: 'Tengo un hermano.', translation: 'У меня (один) брат.' },
+   399→            { text: 'Tengo tres hermanos.', translation: 'У меня три брата.' },
+   400→            { text: 'Dos cafés, por favor.', translation: 'Два кофе, пожалуйста.' },
+   401→          ],
+   402→        },
+   403→      ],
+   404→      questions: [
+   405→        {
+   406→          type: 'MULTIPLE_CHOICE',
+   407→          topic: 'VOCABULARY',
+   408→          prompt: 'Как по-испански «пять»?',
+   409→          options: ['cinco', 'cuatro', 'seis', 'siete'],
+   410→          correctAnswer: 'cinco',
+   411→          explanation: '«Cinco» — пять; рядом: cuatro (4) и seis (6).',
+   412→        },
+   413→        {
+   414→          type: 'MULTIPLE_CHOICE',
+   415→          topic: 'VOCABULARY',
+   416→          prompt: 'Что означает «diez»?',
+   417→          options: ['десять', 'девять', 'два', 'двенадцать'],
+   418→          correctAnswer: 'десять',
+   419→          explanation: '«Diez» — десять; звучит как «дьес».',
+   420→        },
+   421→        {
+   422→          type: 'MULTIPLE_CHOICE',
+   423→          topic: 'VOCABULARY',
+   424→          prompt: 'Как сказать «три»?',
+   425→          options: ['tres', 'dos', 'cuatro', 'trece'],
+   426→          correctAnswer: 'tres',
+   427→          explanation: '«Tres» — три; trece — это уже тринадцать.',
+   428→        },
+   429→        {
+   430→          type: 'TEXT_INPUT',
+   431→          topic: 'VOCABULARY',
+   432→          prompt: 'Напишите по-испански цифру 7',
+   433→          correctAnswer: 'siete',
+   434→          explanation: '«Siete» — семь.',
+   435→        },
+   436→        {
+   437→          type: 'TEXT_INPUT',
+   438→          topic: 'VOCABULARY',
+   439→          prompt: 'Напишите по-испански цифру 10',
+   440→          correctAnswer: 'diez',
+   441→          explanation: '«Diez» — десять.',
+   442→        },
+   443→        {
+   444→          type: 'MULTIPLE_CHOICE',
+   445→          topic: 'GRAMMAR',
+   446→          prompt: 'Вставь глагол tener: ¿Cuántos años ___ tú?',
+   447→          options: ['tienes', 'tengo', 'tiene', 'tenemos'],
+   448→          correctAnswer: 'tienes',
+   449→          explanation: 'С tú используем tienes: ¿Cuántos años tienes? — Сколько тебе лет?',
+   450→        },
+   451→        {
+   452→          type: 'MULTIPLE_CHOICE',
+   453→          topic: 'GRAMMAR',
+   454→          prompt: 'Ella ___ dos hijos.',
+   455→          options: ['tiene', 'tienes', 'tengo', 'tenemos'],
+   456→          correctAnswer: 'tiene',
+   457→          explanation: 'él/ella → tiene: Ella tiene dos hijos. — У неё двое детей.',
+   458→        },
+   459→        {
+   460→          type: 'MULTIPLE_CHOICE',
+   461→          topic: 'GRAMMAR',
+   462→          prompt: 'Tengo ___ hermano. (один)',
+   463→          options: ['un', 'uno', 'una', 'dos'],
+   464→          correctAnswer: 'un',
+   465→          explanation: 'Перед существительным мужского рода uno → un: un hermano.',
+   466→        },
+   467→        {
+   468→          type: 'TEXT_INPUT',
+   469→          topic: 'GRAMMAR',
+   470→          prompt: 'Вставь нужную форму глагола tener: Yo ___ veinte años.',
+   471→          correctAnswer: 'tengo',
+   472→          explanation: 'yo → tengo: Tengo veinte años. — Мне двадцать лет.',
+   473→        },
+   474→        {
+   475→          type: 'LISTENING',
+   476→          topic: 'LISTENING',
+   477→          prompt: 'Сколько у меня братьев?',
+   478→          audioText: 'Tengo dos hermanos.',
+   479→          options: ['один', 'два', 'три', 'десять'],
+   480→          correctAnswer: 'два',
+   481→          explanation: 'Tengo dos hermanos — У меня два брата.',
+   482→        },
+   483→        {
+   484→          type: 'LISTENING',
+   485→          topic: 'LISTENING',
+   486→          prompt: 'Сколько лет сестре?',
+   487→          audioText: 'Mi hermana tiene cinco años.',
+   488→          options: ['пять', 'четыре', 'шесть', 'семь'],
+   489→          correctAnswer: 'пять',
+   490→          explanation: 'Tiene cinco años — Ей пять лет.',
+   491→        },
+   492→        {
+   493→          type: 'TEXT_INPUT',
+   494→          topic: 'TRANSLATION',
+   495→          prompt: 'Переведи на испанский: «мне десять лет»',
+   496→          correctAnswer: 'tengo diez años',
+   497→          explanation: 'Возраст по-испански: tengo + число + años.',
+   498→        },
+   499→        {
+   500→          type: 'TEXT_INPUT',
+   501→          topic: 'TRANSLATION',
+   502→          prompt: 'Переведи на испанский: «сколько тебе лет?»',
+   503→          correctAnswer: '¿cuántos años tienes?|cuántos años tienes|cuantos años tienes',
+   504→          explanation: '¿Cuántos años tienes? — стандартный вопрос о возрасте.',
+   505→        },
+   506→      ],
+   507→    },
+   508→  ],
+   509→};
+   510→
+   511→// ─────────────────────────────────────────────────────────────
+   512→// КУРС 2: АНГЛИЙСКИЙ
+   513→// ─────────────────────────────────────────────────────────────
+   514→
+   515→const english: CourseSeed = {
+   516→  name: 'Английский',
+   517→  emoji: '🇬🇧',
+   518→  speechLang: 'en-US',
+   519→  description: 'Лексика, грамматика и аудирование по английскому языку',
+   520→  units: [
+   521→    englishUnit1,
+   522→    // Юниты 2-4 живут в prisma/english-units.ts — общий источник для seed и аддитивной вставки
+   523→    ...extraEnglishUnits,
+   524→  ],
+   525→};
+   526→
+   527→const courses: CourseSeed[] = [spanish, english];
+   528→
+   529→// ─────────────────────────────────────────────────────────────
+   530→// Валидация перед вставкой
+   531→// ─────────────────────────────────────────────────────────────
+   532→
+   533→function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
+   534→  const prompts = new Set<string>();
+   535→  for (const q of questions) {
+   536→    // LISTENING-вопросы сознательно используют один общий prompt («Прослушай фразу…»),
+   537→    // поэтому дубликаты разрешены для аудирования
+   538→    if (prompts.has(q.prompt) && q.type !== 'LISTENING') {
+   539→      throw new Error(`[${unitTitle}] Дублирующийся prompt: «${q.prompt}»`);
+   540→    }
+   541→    prompts.add(q.prompt);
+   542→
+   543→    if (!q.explanation || q.explanation.trim().length === 0) {
+   544→      throw new Error(`[${unitTitle}] Нет explanation у вопроса: «${q.prompt}»`);
+   545→    }
+   546→
+   547→    if (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING') {
+   548→      if (!q.options || q.options.length !== 4 || new Set(q.options).size !== 4) {
+   549→        throw new Error(`[${unitTitle}] «${q.prompt}»: нужно ровно 4 различных варианта`);
+   550→      }
+   551→      if (!q.options.includes(q.correctAnswer)) {
+   552→        throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer не совпадает ни с одним вариантом`);
+   553→      }
+   554→      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0) && !q.audioUrl) {
+   555→        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText или audioUrl`);
+   556→      }
+   557→    } else if (q.type === 'TEXT_INPUT') {
+   558→      if (q.options) {
+   559→        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть options`);
+   560→      }
+   561→      // Регистр не важен — сравнение ответов регистронезависимо (answer-match)
+   562→      if (q.audioText) {
+   563→        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioText`);
+   564→      }
+   565→      if (q.audioUrl) {
+   566→        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioUrl`);
+   567→      }
+   568→    } else {
+   569→      throw new Error(`[${unitTitle}] Неизвестный тип вопроса: ${q.type}`);
+   570→    }
+   571→  }
+   572→}
+   573→
+   574→function validateAll(): void {
+   575→  for (const course of courses) {
+   576→    for (const unit of course.units) {
+   577→      validateQuestions(`${course.name} / ${unit.title}`, unit.questions);
+   578→    }
+   579→  }
+   580→}
+   581→
+   582→// ─────────────────────────────────────────────────────────────
+   583→// Seed
+   584→// ─────────────────────────────────────────────────────────────
+   585→
+   586→async function seed(): Promise<void> {
+   587→  validateAll();
+   588→  console.log('✅ Валидация контента пройдена');
+   589→
+   590→  // Удаляем старые данные в порядке, безопасном для внешних ключей
+   591→  await prisma.question.deleteMany();
+   592→  await prisma.grammarRule.deleteMany();
+   593→  await prisma.word.deleteMany();
+   594→  await prisma.unit.deleteMany();
+   595→  await prisma.course.deleteMany();
+   596→  console.log('🧹 Старые данные удалены');
+   597→
+   598→  for (const [ci, course] of courses.entries()) {
+   599→    await prisma.course.create({
+   600→      data: {
+   601→        name: course.name,
+   602→        emoji: course.emoji,
+   603→        speechLang: course.speechLang,
+   604→        description: course.description,
+   605→        order: ci,
+   606→        units: {
+   607→          create: course.units.map((unit, ui) => ({
+   608→            title: unit.title,
+   609→            subtitle: unit.subtitle,
+   610→            order: ui,
+   611→            words: {
+   612→              create: unit.words.map((w, wi) => ({
+   613→                term: w.term,
+   614→                translation: w.translation,
+   615→                transcription: w.transcription,
+   616→                example: w.example,
+   617→                audioUrl: w.audioUrl ?? '',
+   618→                order: wi,
+   619→              })),
+   620→            },
+   621→            grammar: {
+   622→              create: unit.grammar.map((g, gi) => ({
+   623→                title: g.title,
+   624→                explanation: g.explanation,
+   625→                examples: g.examples,
+   626→                order: gi,
+   627→              })),
+   628→            },
+   629→            questions: {
+   630→              create: unit.questions.map((q) => ({
+   631→                type: q.type,
+   632→                topic: q.topic,
+   633→                prompt: q.prompt,
+   634→                options: q.options ?? undefined,
+   635→                correctAnswer: q.correctAnswer,
+   636→                explanation: q.explanation,
+   637→                audioText: q.audioText ?? '',
+   638→                audioUrl: q.audioUrl ?? '',
+   639→              })),
+   640→            },
+   641→          })),
+   642→        },
+   643→      },
+   644→    });
+   645→    console.log(`📚 Курс создан: ${course.emoji} ${course.name}`);
+   646→  }
+   647→}
+   648→
+   649→async function report(): Promise<void> {
+   650→  const [coursesCount, unitsCount, wordsCount, grammarCount, questionsCount] = await Promise.all([
+   651→    prisma.course.count(),
+   652→    prisma.unit.count(),
+   653→    prisma.word.count(),
+   654→    prisma.grammarRule.count(),
+   655→    prisma.question.count(),
+   656→  ]);
+   657→
+   658→  console.log('\n══════════════ ИТОГИ СИДА ══════════════');
+   659→  console.log(`Курсов:          ${coursesCount}`);
+   660→  console.log(`Юнитов:          ${unitsCount}`);
+   661→  console.log(`Слов:            ${wordsCount}`);
+   662→  console.log(`Грамм. правил:   ${grammarCount}`);
+   663→  console.log(`Вопросов:        ${questionsCount}`);
+   664→
+   665→  const courseRows = await prisma.course.findMany({
+   666→    orderBy: { order: 'asc' },
+   667→    include: {
+   668→      units: {
+   669→        orderBy: { order: 'asc' },
+   670→        include: { _count: { select: { words: true, grammar: true, questions: true } } },
+   671→      },
+   672→    },
+   673→  });
+   674→
+   675→  for (const course of courseRows) {
+   676→    const words = course.units.reduce((s, u) => s + u._count.words, 0);
+   677→    const grammar = course.units.reduce((s, u) => s + u._count.grammar, 0);
+   678→    const questions = course.units.reduce((s, u) => s + u._count.questions, 0);
+   679→    console.log(`\n${course.emoji} ${course.name} (${course.speechLang}) — юнитов: ${course.units.length}, слов: ${words}, правил: ${grammar}, вопросов: ${questions}`);
+   680→    for (const unit of course.units) {
+   681→      console.log(
+   682→        `   • ${unit.title} — слов: ${unit._count.words}, правил: ${unit._count.grammar}, вопросов: ${unit._count.questions}`,
+   683→      );
+   684→    }
+   685→  }
+   686→  console.log('\n🌱 Сид завершён успешно!');
+   687→}
+   688→
+   689→async function main(): Promise<void> {
+   690→  await seed();
+   691→  await report();
+   692→}
+   693→
+   694→main()
+   695→  .then(async () => {
+   696→    await prisma.$disconnect();
+   697→    process.exit(0);
+   698→  })
+   699→  .catch(async (err) => {
+   700→    console.error('❌ Ошибка сидирования:', err);
+   701→    await prisma.$disconnect();
+   702→    process.exit(1);
+   703→  });
+   704→
