@@ -32,6 +32,8 @@ export interface WordItem {
   transcription: string
   example: string
   audioUrl: string
+  /** WORD — слово из словаря юнита (идёт в тест слов); PHRASE — фраза-карточка вокабуляра */
+  kind?: string
 }
 
 export interface GrammarExample {

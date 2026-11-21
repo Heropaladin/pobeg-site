@@ -24,45 +24,49 @@ const db = new PrismaClient()
 const COURSE_NAME = 'Английский'
 
 // ─── Вокабуляр: фразы present continuous из учебника ─────────────────────────
+// kind: 'PHRASE' — фраза-карточка вокабуляра (в тест слов не попадает)
 const WORDS = [
-  { term: "I'm working.", translation: 'Я работаю (сейчас).', example: 'Please be quiet. I\'m working.' },
-  { term: "She's eating an apple.", translation: 'Она ест яблоко.', example: "Look! She's eating an apple." },
-  { term: "He's waiting for a bus.", translation: 'Он ждёт автобус.', example: "He isn't reading. He's waiting for a bus." },
-  { term: "They're playing football.", translation: 'Они играют в футбол.', example: "They aren't walking. They're running." },
-  { term: "It's raining.", translation: 'Идёт дождь.', example: 'Take an umbrella — it\'s raining.' },
-  { term: 'The sun is shining.', translation: 'Солнце светит.', example: "The weather is nice. The sun isn't shining, but it isn't raining." },
-  { term: "We're having dinner.", translation: 'Мы ужинаем.', example: "We're having dinner now. Can you call later?" },
-  { term: "She's having a shower.", translation: 'Она принимает душ.', example: "Where's Sue? She's having a shower." },
-  { term: 'The children are doing their homework.', translation: 'Дети делают уроки.', example: "The children aren't watching TV. They're doing their homework." },
-  { term: 'The bus is coming.', translation: 'Автобус подходит.', example: "Hurry up! The bus is coming." },
-  { term: "I'm not watching TV.", translation: 'Я не смотрю телевизор.', example: "You can turn off the television. I'm not watching it." },
-  { term: "She's wearing a brown coat.", translation: 'Она в коричневом пальто.', example: "Look, there's Sarah. She's wearing a brown coat." },
-  { term: 'Somebody is swimming in the river.', translation: 'Кто-то плывёт в реке.', example: 'Look! Somebody is swimming in the river.' },
-  { term: 'Can you call later?', translation: 'Можешь перезвонить позже?', example: "We're having dinner now. Can you call later?" },
+  { term: "I'm working.", translation: 'Я работаю (сейчас).', example: 'Please be quiet. I\'m working.', kind: 'PHRASE' },
+  { term: "She's eating an apple.", translation: 'Она ест яблоко.', example: "Look! She's eating an apple.", kind: 'PHRASE' },
+  { term: "He's waiting for a bus.", translation: 'Он ждёт автобус.', example: "He isn't reading. He's waiting for a bus.", kind: 'PHRASE' },
+  { term: "They're playing football.", translation: 'Они играют в футбол.', example: "They aren't walking. They're running.", kind: 'PHRASE' },
+  { term: "It's raining.", translation: 'Идёт дождь.', example: 'Take an umbrella — it\'s raining.', kind: 'PHRASE' },
+  { term: 'The sun is shining.', translation: 'Солнце светит.', example: "The weather is nice. The sun isn't shining, but it isn't raining.", kind: 'PHRASE' },
+  { term: "We're having dinner.", translation: 'Мы ужинаем.', example: "We're having dinner now. Can you call later?", kind: 'PHRASE' },
+  { term: "She's having a shower.", translation: 'Она принимает душ.', example: "Where's Sue? She's having a shower.", kind: 'PHRASE' },
+  { term: 'The children are doing their homework.', translation: 'Дети делают уроки.', example: "The children aren't watching TV. They're doing their homework.", kind: 'PHRASE' },
+  { term: 'The bus is coming.', translation: 'Автобус подходит.', example: "Hurry up! The bus is coming.", kind: 'PHRASE' },
+  { term: "I'm not watching TV.", translation: 'Я не смотрю телевизор.', example: "You can turn off the television. I'm not watching it.", kind: 'PHRASE' },
+  { term: "She's wearing a brown coat.", translation: 'Она в коричневом пальто.', example: "Look, there's Sarah. She's wearing a brown coat.", kind: 'PHRASE' },
+  { term: 'Somebody is swimming in the river.', translation: 'Кто-то плывёт в реке.', example: 'Look! Somebody is swimming in the river.', kind: 'PHRASE' },
+  { term: 'Can you call later?', translation: 'Можешь перезвонить позже?', example: "We're having dinner now. Can you call later?", kind: 'PHRASE' },
 ]
 
 // ─── Словарь юнита: слова, которые встречаются в заданиях ─────────────────
 // Элементар не может знать слова, которые мы просим вставить в упражнениях.
 // Перед заданиями — тест на изучение слов (шаг VOCAB_TEST). У многих слов
 // несколько равнозначных переводов («floor» — пол или этаж) — засчитывается любой.
+// Глаголы даём в начальной форме с частицей to (to cook — «готовить, варить»),
+// чтобы слово не путалось с существительным (cook — ещё и «повар»).
+// В тесте слов верен ответ и с to, и без (см. lesson-stepper: makeVocabQuestion).
 const VOCAB: { term: string; translations: string[] }[] = [
-  { term: 'eat', translations: ['есть', 'кушать'] },
-  { term: 'have', translations: ['иметь', 'владеть'] },
-  { term: 'lie', translations: ['лежать', 'врать', 'лгать'] },
-  { term: 'sit', translations: ['сидеть', 'садиться'] },
-  { term: 'wait', translations: ['ждать', 'ожидать'] },
-  { term: 'play', translations: ['играть'] },
+  { term: 'to eat', translations: ['есть', 'кушать'] },
+  { term: 'to have', translations: ['иметь', 'владеть'] },
+  { term: 'to lie', translations: ['лежать', 'врать', 'лгать'] },
+  { term: 'to sit', translations: ['сидеть', 'садиться'] },
+  { term: 'to wait', translations: ['ждать', 'ожидать'] },
+  { term: 'to play', translations: ['играть'] },
   { term: 'apple', translations: ['яблоко'] },
   { term: 'bus', translations: ['автобус'] },
   { term: 'floor', translations: ['пол', 'этаж'] },
   { term: 'breakfast', translations: ['завтрак'] },
-  { term: 'build', translations: ['строить', 'построить'] },
-  { term: 'cook', translations: ['готовить', 'варить'] },
-  { term: 'go', translations: ['идти', 'ехать', 'ходить'] },
-  { term: 'stand', translations: ['стоять', 'встать'] },
-  { term: 'stay', translations: ['оставаться', 'останавливаться'] },
-  { term: 'swim', translations: ['плавать', 'плыть'] },
-  { term: 'work', translations: ['работать'] },
+  { term: 'to build', translations: ['строить', 'построить'] },
+  { term: 'to cook', translations: ['готовить', 'варить'] },
+  { term: 'to go', translations: ['идти', 'ехать', 'ходить'] },
+  { term: 'to stand', translations: ['стоять', 'встать'] },
+  { term: 'to stay', translations: ['оставаться', 'останавливаться'] },
+  { term: 'to swim', translations: ['плавать', 'плыть'] },
+  { term: 'to work', translations: ['работать'] },
   { term: 'quiet', translations: ['тихий', 'тихо', 'молча'] },
   { term: 'foot', translations: ['ступня', 'стопа', 'нога'] },
   { term: 'somebody', translations: ['кто-то', 'кто-нибудь', 'кто-либо'] },
@@ -77,19 +81,19 @@ const VOCAB: { term: string; translations: string[] }[] = [
   { term: 'goodbye', translations: ['пока', 'до свидания', 'прощай'] },
   { term: 'picture', translations: ['картина', 'картинка', 'фотография', 'фото'] },
   { term: 'dinner', translations: ['ужин', 'обед'] },
-  { term: 'watch', translations: ['смотреть', 'наблюдать'] },
+  { term: 'to watch', translations: ['смотреть', 'наблюдать'] },
   { term: 'tv', translations: ['телевизор', 'ТВ'] },
   { term: 'piano', translations: ['пианино', 'фортепиано', 'рояль'] },
-  { term: 'laugh', translations: ['смеяться', 'хохотать'] },
-  { term: 'wear', translations: ['носить (одежду)', 'надевать'] },
+  { term: 'to laugh', translations: ['смеяться', 'хохотать'] },
+  { term: 'to wear', translations: ['носить (одежду)', 'надевать'] },
   { term: 'hat', translations: ['шляпа', 'шапка', 'шляпка'] },
-  { term: 'drink', translations: ['пить', 'выпить'] },
+  { term: 'to drink', translations: ['пить', 'выпить'] },
   { term: 'coffee', translations: ['кофе'] },
-  { term: 'wash', translations: ['мыть', 'стирать'] },
+  { term: 'to wash', translations: ['мыть', 'стирать'] },
   { term: 'hair', translations: ['волосы', 'волос'] },
-  { term: 'snow', translations: ['снег'] },
-  { term: 'listen', translations: ['слушать'] },
-  { term: 'shine', translations: ['светить', 'светиться', 'сиять'] },
+  { term: 'to snow', translations: ['идти (о снеге)', 'снег'] },
+  { term: 'to listen', translations: ['слушать'] },
+  { term: 'to shine', translations: ['светить', 'светиться', 'сиять'] },
   { term: 'shoes', translations: ['обувь', 'туфли', 'ботинки'] },
   { term: 'newspaper', translations: ['газета'] },
 ]
@@ -101,26 +105,26 @@ const VOCAB_EXTRA: { term: string; translations: string[] }[] = [
   { term: 'table', translations: ['стол'] },
   { term: 'book', translations: ['книга'] },
   { term: 'letter', translations: ['письмо'] },
-  { term: 'rain', translations: ['дождь'] },
+  { term: 'to rain', translations: ['идти (о дожде)', 'дождь'] },
   { term: 'homework', translations: ['уроки', 'домашнее задание', 'домашка'] },
   { term: 'house', translations: ['дом'] },
   { term: 'chair', translations: ['стул'] },
   { term: 'music', translations: ['музыка'] },
   { term: 'sun', translations: ['солнце'] },
-  { term: 'sleep', translations: ['спать', 'засыпать'] },
+  { term: 'to sleep', translations: ['спать', 'засыпать'] },
   { term: 'children', translations: ['дети', 'ребята'] },
   { term: 'bird', translations: ['птица'] },
-  { term: 'sing', translations: ['петь'] },
-  { term: 'run', translations: ['бегать', 'бежать'] },
-  { term: 'read', translations: ['читать'] },
-  { term: 'write', translations: ['писать'] },
-  { term: 'do', translations: ['делать'] },
-  { term: 'make', translations: ['делать', 'создавать', 'готовить'] },
-  { term: 'learn', translations: ['учить', 'учиться', 'изучать'] },
-  { term: 'study', translations: ['учиться', 'изучать', 'учить'] },
+  { term: 'to sing', translations: ['петь'] },
+  { term: 'to run', translations: ['бегать', 'бежать'] },
+  { term: 'to read', translations: ['читать'] },
+  { term: 'to write', translations: ['писать'] },
+  { term: 'to do', translations: ['делать'] },
+  { term: 'to make', translations: ['делать', 'создавать', 'готовить'] },
+  { term: 'to learn', translations: ['учить', 'учиться', 'изучать'] },
+  { term: 'to study', translations: ['учиться', 'изучать', 'учить'] },
   { term: 'english', translations: ['английский'] },
   { term: 'wind', translations: ['ветер'] },
-  { term: 'blow', translations: ['дуть'] },
+  { term: 'to blow', translations: ['дуть'] },
   { term: 'banana', translations: ['банан'] },
   { term: 'coat', translations: ['пальто'] },
 ]
@@ -516,7 +520,20 @@ async function main() {
       title: 'Юнит 2. Present continuous (I am doing)',
       subtitle: 'Что происходит сейчас: am/is/are + -ing, отрицания, орфография',
       order: 1,
-      words: { create: WORDS.map((w, i) => ({ ...w, order: i })) },
+      // 14 фраз-карточек (kind: PHRASE) + весь словарь юнита (kind: WORD) —
+      // все слова лежат в таблице Word, поэтому правятся в редакторе юнита:
+      // правка сразу видна в тесте слов, вокабуляре и списке слов урока
+      words: {
+        create: [
+          ...WORDS.map((w, i) => ({ ...w, order: i })),
+          ...VOCAB_ALL.map((w, i) => ({
+            term: w.term,
+            translation: w.translations.join('|'),
+            kind: 'WORD',
+            order: WORDS.length + i,
+          })),
+        ],
+      },
       grammar: { create: GRAMMAR.map((g, i) => ({ ...g, order: i })) },
       questions: { create: ALL_QUESTIONS.map((q) => ({ ...q, explanation: q.explanation ?? '' })) },
     },
@@ -618,10 +635,10 @@ async function main() {
     {
       order: 10,
       kind: 'VOCABULARY',
-      title: 'Вокабуляр: 14 фраз',
-      subtitle: 'Ваш список фраз этого юнита',
+      title: 'Вокабуляр: фразы и слова юнита',
+      subtitle: 'Ваш словарь этого юнита — фразы урока и слова теста',
       body: {
-        intro: 'Нажмите 🔊, чтобы прослушать фразу. Эти фразы встретятся вам в практике и дуэлях.',
+        intro: 'Нажмите 🔊, чтобы прослушать. Слова из этого списка встретятся в заданиях, практике и дуэлях — править их можно во вкладке «Редактор».',
       },
     },
   ]
@@ -638,7 +655,7 @@ async function main() {
     console.log(`  ${name}: ${pool.length} вопросов (${Object.entries(tags).map(([k, v]) => `${k}×${v}`).join(', ')})`)
   }
   console.log(`Создан юнит ${unit.id} «${unit.title}» (order ${unit.order})`)
-  console.log(`Слов: ${WORDS.length} · Словарь для теста: ${VOCAB_ALL.length} · Правил: ${GRAMMAR.length} · Вопросов: ${ALL_QUESTIONS.length} · Шагов: ${steps.length}`)
+  console.log(`Слов в таблице: ${WORDS.length} фраз + ${VOCAB_ALL.length} словарных · Правил: ${GRAMMAR.length} · Вопросов: ${ALL_QUESTIONS.length} · Шагов: ${steps.length}`)
   groupCount('Задание 1 (упр. 3.1)', EX1)
   groupCount('Задание 2 (упр. 3.2)', EX2)
   groupCount('Задание 3 (упр. 3.3)', EX3)

@@ -25,6 +25,7 @@ import type {
   VocabTestBody,
   VocabWord,
   VocabularyBody,
+  WordItem,
 } from '@/lib/types'
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
 
@@ -263,8 +264,8 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
             📖
           </span>
           <div>
-            <h2 className="text-lg font-black text-gray-900">Ваш список фраз ({unit.words.length})</h2>
-            <p className="text-xs text-gray-400">{body.intro || 'Нажмите 🔊, чтобы прослушать фразу'}</p>
+            <h2 className="text-lg font-black text-gray-900">Слова и фразы юнита ({unit.words.length})</h2>
+            <p className="text-xs text-gray-400">{body.intro || 'Нажмите 🔊, чтобы прослушать'}</p>
           </div>
         </div>
         <div className="max-h-96 space-y-2 overflow-y-auto rounded-3xl bg-orange-50/30 p-3">
@@ -287,7 +288,8 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
                     </span>
                   )}
                 </div>
-                <div className="text-sm font-bold text-teal-700">{w.translation}</div>
+                {/* Варианты перевода хранятся через «|» — показываем через запятую */}
+                <div className="text-sm font-bold text-teal-700">{translationsOf(w).join(', ')}</div>
                 {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
               </div>
             </div>
@@ -363,6 +365,10 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
     }
   }
   if (kind === 'RU_EN_INPUT') {
+    // Глаголы даны в начальной форме с «to» (to cook). Ученик может ввести
+    // и с частицей, и без неё — оба варианта засчитываются как верные.
+    const bare = word.term.replace(/^to\s+/i, '').trim()
+    const answer = bare && bare !== word.term ? `${word.term}|${bare}` : word.term
     return {
       key: `${word.term}|ru-en|${salt}`,
       term: word.term,
@@ -370,7 +376,7 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
       kind,
       prompt: `Как сказать по-английски: ${word.translations.join(', ')}?`,
       options: null,
-      answer: word.term,
+      answer,
     }
   }
   return {
@@ -390,14 +396,33 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
 
 interface VocabTestProps {
   body: VocabTestBody
+  unit: UnitDetail
   speechLang: string
   speechRate: number
   onFinish: (correct: number, total: number) => void
 }
 
-function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProps) {
+// Равнозначные переводы хранятся в одной строке через «|» («готовить|варить») —
+// разворачиваем в список. Ничего не потеряли — вернём хотя бы пустую строку.
+function translationsOf(word: WordItem): string[] {
+  const list = String(word.translation ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  return list.length > 0 ? list : ['']
+}
+
+function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTestProps) {
   const settings = usePlayer((s) => s.settings)
-  const words = body.words ?? []
+  // Слова берём из таблицы Word юнита (kind=WORD): правка в редакторе сразу
+  // видна в тесте. PHRASE-карточки («She's eating an apple.») в тест не идут.
+  // Если в юните ещё нет слов-строк (старые юниты) — откатываемся на слова,
+  // вшитые в шаг урока при создании.
+  const fromUnitWords: VocabWord[] = unit.words
+    .filter((w) => w.kind !== 'PHRASE')
+    .map((w) => ({ term: w.term, translations: translationsOf(w) }))
+    .filter((w) => w.term && w.translations.some(Boolean))
+  const words: VocabWord[] = fromUnitWords.length > 0 ? fromUnitWords : (body.words ?? [])
   // stage: study → test (обязательные 30) → choice (выбор: доучить остальные или идти дальше) → done
   const [stage, setStage] = useState<'study' | 'test' | 'choice' | 'done'>('study')
   // phase: mandatory — обязательная тридцатка, extended — «остальные слова» по выбору ученика
@@ -1484,6 +1509,7 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
             <VocabTestView
               key={step.id}
               body={step.body as VocabTestBody}
+              unit={unit}
               speechLang={speechLang}
               speechRate={speechRate}
               onFinish={(correct, total) => {

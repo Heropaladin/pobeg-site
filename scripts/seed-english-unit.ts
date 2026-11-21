@@ -9,19 +9,20 @@ const db = new PrismaClient()
 const COURSE_NAME = 'Английский'
 const BAKERY_IMAGE = '/images/gallina-bakery.png'
 
+// kind: 'PHRASE' — фраза-карточка вокабуляра (в тест слов не попадает: в юните 1 слов-теста нет)
 const WORDS = [
-  { term: "I'm interested in art.", translation: 'Я интересуюсь искусством.' },
-  { term: "I'm scared of dogs.", translation: 'Я боюсь собак.' },
-  { term: "I'm cold.", translation: 'Мне холодно.' },
-  { term: 'Steve is ill.', translation: 'Стив болен.' },
-  { term: "He's in bed.", translation: 'Он в постели.' },
-  { term: "It's ten o'clock.", translation: 'Десять часов.' },
-  { term: "You're late again.", translation: 'Ты опять опоздал.' },
-  { term: "I'm tired, but I'm not hungry.", translation: 'Я устал, но не голоден.' },
-  { term: "It's sunny today, but it isn't warm.", translation: 'Сегодня солнечно, но не тепло.' },
-  { term: "That's very kind of you.", translation: 'Это очень мило с твоей стороны.' },
-  { term: "Look! There's Chris.", translation: 'Смотри! Вон Крис.' },
-  { term: "Here's your key.", translation: 'Вот твой ключ.' },
+  { term: "I'm interested in art.", translation: 'Я интересуюсь искусством.', kind: 'PHRASE' },
+  { term: "I'm scared of dogs.", translation: 'Я боюсь собак.', kind: 'PHRASE' },
+  { term: "I'm cold.", translation: 'Мне холодно.', kind: 'PHRASE' },
+  { term: 'Steve is ill.', translation: 'Стив болен.', kind: 'PHRASE' },
+  { term: "He's in bed.", translation: 'Он в постели.', kind: 'PHRASE' },
+  { term: "It's ten o'clock.", translation: 'Десять часов.', kind: 'PHRASE' },
+  { term: "You're late again.", translation: 'Ты опять опоздал.', kind: 'PHRASE' },
+  { term: "I'm tired, but I'm not hungry.", translation: 'Я устал, но не голоден.', kind: 'PHRASE' },
+  { term: "It's sunny today, but it isn't warm.", translation: 'Сегодня солнечно, но не тепло.', kind: 'PHRASE' },
+  { term: "That's very kind of you.", translation: 'Это очень мило с твоей стороны.', kind: 'PHRASE' },
+  { term: "Look! There's Chris.", translation: 'Смотри! Вон Крис.', kind: 'PHRASE' },
+  { term: "Here's your key.", translation: 'Вот твой ключ.', kind: 'PHRASE' },
 ]
 
 const GRAMMAR = [

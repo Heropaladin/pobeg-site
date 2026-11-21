@@ -62,8 +62,8 @@ export const api = {
 
   deleteWord: (id: string) => json<{ ok: boolean }>(`/api/words/${id}`, { method: 'DELETE' }),
 
-  // Правка слова (пока — только аудио: свой звук вместо синтеза речи, '' — убрать)
-  updateWord: (id: string, data: { audioUrl?: string }) =>
+  // Правка слова: текстовые поля + аудио (свой звук вместо синтеза речи, '' — убрать)
+  updateWord: (id: string, data: { term?: string; translation?: string; transcription?: string; example?: string; audioUrl?: string }) =>
     json<{ word: unknown }>(`/api/words/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Правка вопроса (аудио-файл / фраза озвучки / картинка)

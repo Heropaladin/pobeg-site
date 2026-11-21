@@ -10,10 +10,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
 import { playQuestionAudio, playWordAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
-import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionTopic, type QuestionType, type UnitDetail } from '@/lib/types'
+import { formatAnswer } from '@/lib/utils'
+import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
-import { Loader2, Music, Plus, Trash2, Volume2, X } from 'lucide-react'
+import { Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -159,6 +160,33 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
 
   // Слова
   const [wordsText, setWordsText] = useState('')
+  // Правка слова: id редактируемого слова + черновик полей (карандаш в строке слова)
+  const [editWordId, setEditWordId] = useState<string | null>(null)
+  const [wordForm, setWordForm] = useState({ term: '', translation: '', transcription: '', example: '' })
+
+  const startEditWord = (w: WordItem) => {
+    setEditWordId(w.id)
+    setWordForm({ term: w.term, translation: w.translation, transcription: w.transcription, example: w.example })
+  }
+
+  const saveWord = async () => {
+    if (!editWordId) return
+    if (!wordForm.term.trim() || !wordForm.translation.trim()) {
+      toast({ title: 'Нужны слово и перевод' })
+      return
+    }
+    const ok = await run(
+      () =>
+        api.updateWord(editWordId, {
+          term: wordForm.term,
+          translation: wordForm.translation,
+          transcription: wordForm.transcription,
+          example: wordForm.example,
+        }),
+      'Слово обновлено — изменения сразу в уроке и тесте слов',
+    )
+    if (ok) setEditWordId(null)
+  }
   // Грамматика
   const [gForm, setGForm] = useState({ title: '', explanation: '', examples: '' })
   // Вопрос
@@ -195,7 +223,9 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
-        const parts = line.split(/\s*[—–|]\s*/)
+        // Разделяем только по тире: «|» внутри перевода — это варианты
+        // («готовить|варить»), а не разделитель полей
+        const parts = line.split(/\s*[—–]\s*/)
         return {
           term: parts[0] ?? '',
           translation: parts[1] ?? '',
@@ -283,63 +313,134 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
     <div className="space-y-6">
       {/* ── Слова ── */}
       <section className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
-        <h3 className="mb-2 font-black text-gray-800">📖 Слова ({unit.words.length})</h3>
-        <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
-          {unit.words.map((w) => (
-            <div key={w.id} className="flex items-center gap-1.5 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
-              <span className="min-w-0 flex-1 truncate">
-                <b>{w.term}</b> — {w.translation}
-                {w.transcription && <span className="text-gray-400"> {w.transcription}</span>}
-              </span>
-              {w.audioUrl && (
+        <h3 className="mb-1 font-black text-gray-800">📖 Слова ({unit.words.length})</h3>
+        <p className="mb-2 text-xs text-gray-400">
+          Глаголы — в начальной форме с «to» (to cook, to work): так «cook-готовить» не спутают с «cook-поваром».
+          Нажмите ✏️, чтобы исправить слово.
+        </p>
+        <div className="max-h-96 space-y-1.5 overflow-y-auto pr-1 nice-scroll">
+          {unit.words.map((w) =>
+            editWordId === w.id ? (
+              /* ── Инлайн-форма правки слова ── */
+              <div key={w.id} className="rounded-xl border-2 border-teal-200 bg-teal-50/40 px-3 py-3">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-gray-500">Слово (глагол — с «to»: to cook)</Label>
+                    <Input
+                      value={wordForm.term}
+                      onChange={(e) => setWordForm({ ...wordForm, term: e.target.value })}
+                      className={inputCls}
+                      autoFocus
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-gray-500">Перевод (варианты через |)</Label>
+                    <Input
+                      value={wordForm.translation}
+                      onChange={(e) => setWordForm({ ...wordForm, translation: e.target.value })}
+                      className={inputCls}
+                      placeholder="готовить|варить"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-gray-500">Транскрипция (необязательно)</Label>
+                    <Input
+                      value={wordForm.transcription}
+                      onChange={(e) => setWordForm({ ...wordForm, transcription: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-gray-500">Пример (необязательно)</Label>
+                    <Input
+                      value={wordForm.example}
+                      onChange={(e) => setWordForm({ ...wordForm, example: e.target.value })}
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div className="mt-2 flex gap-2">
+                  <Button onClick={saveWord} disabled={busy} className="h-10 flex-1 rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
+                    {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Сохранить
+                  </Button>
+                  <Button onClick={() => setEditWordId(null)} variant="outline" className="h-10 rounded-2xl font-bold">
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div key={w.id} className="flex items-center gap-1.5 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
+                <span
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    w.kind === 'PHRASE' ? 'bg-orange-100 text-orange-600' : 'bg-teal-100 text-teal-700'
+                  }`}
+                >
+                  {w.kind === 'PHRASE' ? 'фраза' : 'слово'}
+                </span>
+                <span className="min-w-0 flex-1 truncate">
+                  <b>{w.term}</b> — {formatAnswer(w.translation)}
+                  {w.transcription && <span className="text-gray-400"> {w.transcription}</span>}
+                </span>
+                {w.audioUrl && (
+                  <button
+                    onClick={() => playWordAudio(w, speechLang, settings.speechRate)}
+                    aria-label={`Прослушать: ${w.term}`}
+                    title="Свой звук слова"
+                    className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
+                  >
+                    <Volume2 className="h-4 w-4" />
+                  </button>
+                )}
                 <button
-                  onClick={() => playWordAudio(w, speechLang, settings.speechRate)}
-                  aria-label={`Прослушать: ${w.term}`}
-                  title="Свой звук слова"
+                  onClick={() => pickAudio({ kind: 'word', id: w.id })}
+                  disabled={audioUploading}
+                  aria-label={`Прикрепить аудио к: ${w.term}`}
+                  title="Прикрепить аудиофайл (mp3)"
+                  className="shrink-0 rounded-full bg-orange-100 p-2 text-orange-500 hover:bg-orange-200 disabled:opacity-40"
+                >
+                  {audioUploading && audioTargetId === w.id ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Music className="h-4 w-4" />
+                  )}
+                </button>
+                {w.audioUrl && (
+                  <button
+                    onClick={() => void run(() => api.updateWord(w.id, { audioUrl: '' }), 'Аудио убрано — вернётся синтез речи')}
+                    aria-label={`Убрать аудио у: ${w.term}`}
+                    title="Убрать аудио"
+                    className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+                <button
+                  onClick={() => startEditWord(w)}
+                  aria-label={`Редактировать: ${w.term}`}
+                  title="Редактировать слово"
                   className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
                 >
-                  <Volume2 className="h-4 w-4" />
+                  <Pencil className="h-4 w-4" />
                 </button>
-              )}
-              <button
-                onClick={() => pickAudio({ kind: 'word', id: w.id })}
-                disabled={audioUploading}
-                aria-label={`Прикрепить аудио к: ${w.term}`}
-                title="Прикрепить аудиофайл (mp3)"
-                className="shrink-0 rounded-full bg-orange-100 p-2 text-orange-500 hover:bg-orange-200 disabled:opacity-40"
-              >
-                {audioUploading && audioTargetId === w.id ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Music className="h-4 w-4" />
-                )}
-              </button>
-              {w.audioUrl && (
                 <button
-                  onClick={() => void run(() => api.updateWord(w.id, { audioUrl: '' }), 'Аудио убрано — вернётся синтез речи')}
-                  aria-label={`Убрать аудио у: ${w.term}`}
-                  title="Убрать аудио"
+                  onClick={() => void run(() => api.deleteWord(w.id), 'Слово удалено')}
+                  aria-label="Удалить слово"
                   className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
                 >
-                  <X className="h-4 w-4" />
+                  <Trash2 className="h-4 w-4" />
                 </button>
-              )}
-              <button
-                onClick={() => void run(() => api.deleteWord(w.id), 'Слово удалено')}
-                aria-label="Удалить слово"
-                className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-          ))}
+              </div>
+            ),
+          )}
           {!unit.words.length && <p className="p-2 text-sm text-gray-400">Пока пусто</p>}
         </div>
         <Textarea
           value={wordsText}
           onChange={(e) => setWordsText(e.target.value)}
           rows={4}
-          placeholder={'hola — привет — [о́ла] — ¡Hola! ¿Qué tal?\nгracias — спасибо — [гра́сиас]\n\nОдна строка = одно слово. Минимум: слово — перевод.'}
+          placeholder={
+            'to cook — готовить|варить — [kʊk]\nShe is sleeping. — Она спит.\n\nОдна строка = одно слово. Минимум: слово — перевод.\nГлаголы — в начальной форме с «to». Варианты перевода — через «|» (засчитается любой).'
+          }
           className="mt-2 rounded-2xl border-orange-100"
         />
         <Button onClick={addWords} disabled={busy} className="mt-2 h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
