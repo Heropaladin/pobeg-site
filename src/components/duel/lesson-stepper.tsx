@@ -1015,6 +1015,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   const [typed, setTyped] = useState('')
   const [reveal, setReveal] = useState<QuizRevealData | null>(null)
   const [roundCorrect, setRoundCorrect] = useState(0)
+  const [roundWrong, setRoundWrong] = useState(0)
   const [wrongTags, setWrongTags] = useState<string[]>([])
   const [shownRules, setShownRules] = useState<QuizRule[]>([])
   const [totalCorrect, setTotalCorrect] = useState(0)
@@ -1043,6 +1044,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
       correctEver.current.add(q.id)
       clearMistake(q.id)
     } else {
+      setRoundWrong((n) => n + 1)
       addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
       if (q.ruleTag) setWrongTags((tags) => (tags.includes(q.ruleTag!) ? tags : [...tags, q.ruleTag!]))
     }
@@ -1089,6 +1091,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
     setTyped('')
     setReveal(null)
     setRoundCorrect(0)
+    setRoundWrong(0)
     setWrongTags([])
     setShownRules([])
   }
@@ -1110,10 +1113,10 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
         </div>
         <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
         <p className="mt-1 font-bold text-gray-600">
-          Раунд {roundNumber} без ошибок: {roundCorrect} из {queue.length}
+          Финальный раунд ({roundNumber}) без ошибок: {roundCorrect} из {queue.length}
         </p>
         <p className="mt-1 text-sm text-gray-400">
-          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%){roundNumber > 1 ? ` · раундов: ${roundNumber}` : ''}
+          Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%) · раундов всего: {roundNumber}
         </p>
       </div>
     )
@@ -1128,10 +1131,10 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
               📚
             </div>
             <h3 className="mt-1 text-lg font-black text-gray-900">
-              Раунд {roundNumber}: {roundCorrect} из {queue.length} верно
+              Раунд {roundNumber} завершён: {roundCorrect} из {queue.length} верно
             </h3>
             <p className="mt-1 text-sm font-semibold text-gray-500">
-              Повторите правила, которые нужно знать, и пройдите новый раунд из {batchSize} похожих вопросов.
+              Ошибки были в этом раунде — повторите правила ниже. Дальше будет раунд {roundNumber + 1}: {batchSize} похожих, но других вопросов.
             </p>
           </div>
           <div className="mt-4 space-y-3">
@@ -1170,7 +1173,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
             onClick={startNextRound}
             className="mt-4 h-12 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
           >
-            Пройти ещё {batchSize} вопросов →
+            Пройти раунд {roundNumber + 1} →
           </Button>
         </div>
       </div>
@@ -1186,7 +1189,9 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
         <span>
           Раунд {roundNumber} · вопрос {index + 1} из {queue.length}
         </span>
-        <span>✓ {roundCorrect} в раунде</span>
+        <span>
+          {roundWrong > 0 ? `✓ ${roundCorrect} · ✗ ${roundWrong} в раунде` : `✓ ${roundCorrect} в раунде`}
+        </span>
       </div>
       <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
         <QuestionCard
