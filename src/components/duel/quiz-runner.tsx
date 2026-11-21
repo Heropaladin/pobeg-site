@@ -13,6 +13,7 @@ import { applyServerStats, usePlayer } from '@/lib/player'
 import { X } from 'lucide-react'
 
 import { isTextAnswerCorrect } from '@/lib/answer-match'
+import { formatAnswer } from '@/lib/utils'
 
 // Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
 // (регистр, пунктуация, краткие/полные формы, порядок строк).
@@ -145,7 +146,7 @@ function QuizStep({
             className={`border-t p-4 ${reveal.correct ? 'border-teal-100 bg-teal-50/60' : 'border-orange-100 bg-orange-50/60'}`}
           >
             <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-              {reveal.correct ? `✓ Верно! +${reveal.gained}` : `✗ Правильный ответ: ${reveal.revealedAnswer}`}
+              {reveal.correct ? `✓ Верно! +${reveal.gained}` : `✗ Правильный ответ: ${formatAnswer(reveal.revealedAnswer)}`}
             </div>
             {reveal.explanation && <div className="mt-1 text-sm text-gray-600">{reveal.explanation}</div>}
             <div className="mt-3 text-center">
@@ -304,7 +305,7 @@ export function QuizRunner({
                 {results.mistakes.map((m, i) => (
                   <div key={i} className="rounded-2xl border border-orange-100 bg-orange-50/50 p-3 text-sm">
                     <div className="font-semibold text-gray-800">{m.prompt}</div>
-                    <div className="mt-1 font-bold text-teal-700">✓ {m.answer}</div>
+                    <div className="mt-1 font-bold text-teal-700">✓ {formatAnswer(m.answer)}</div>
                   </div>
                 ))}
               </div>

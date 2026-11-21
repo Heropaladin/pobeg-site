@@ -16,6 +16,7 @@ import { sfx } from '@/lib/sound'
 import { emotesForPlayer, FX_STYLES, isImageAvatar, WAGER_OPTIONS } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { promoWinsNeeded, rankChangeMessage, rankIndexOf, rankShortName, type RankedState } from '@/lib/ranked'
+import { formatAnswer } from '@/lib/utils'
 import { RankBadge, RankProgress } from './rank-badge'
 import { useToast } from '@/hooks/use-toast'
 import { useMounted } from '@/lib/use-mounted'
@@ -1379,7 +1380,7 @@ function AnswerPill({
       : 'bg-red-50 text-red-500'
   return (
     <div
-      title={hasAnswer && !correct ? `Правильный ответ: ${correctAnswer}` : text}
+      title={hasAnswer && !correct ? `Правильный ответ: ${formatAnswer(correctAnswer)}` : text}
       className={`flex min-w-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-bold ${color} ${align === 'right' ? 'justify-end' : ''}`}
     >
       {hasAnswer && <span className="shrink-0 font-black">{correct ? '✓' : '✗'}</span>}

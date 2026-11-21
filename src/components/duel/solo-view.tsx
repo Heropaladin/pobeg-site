@@ -10,6 +10,7 @@ import { SpeedrunRunner } from './speedrun-runner'
 import { api, distributionToPayload } from '@/lib/api'
 import { usePlayer } from '@/lib/player'
 import type { CourseWithUnits, GeneratedSet, QuestionTopic, QuizQuestion } from '@/lib/types'
+import { formatAnswer } from '@/lib/utils'
 import { BookX, Loader2, Timer, Zap } from 'lucide-react'
 
 export interface SoloPreset {
@@ -366,7 +367,7 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
                 <div key={m.qid} className="rounded-xl bg-gray-50 px-3 py-2 text-xs">
                   <div className="truncate font-bold text-gray-700">{m.prompt}</div>
                   <div className="mt-0.5 text-teal-600">
-                    верно: <b>{m.correct}</b>
+                    верно: <b>{formatAnswer(m.correct)}</b>
                     {m.your && <span className="ml-2 text-red-400">вы: {m.your}</span>}
                   </div>
                 </div>

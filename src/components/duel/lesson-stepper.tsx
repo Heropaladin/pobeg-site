@@ -10,6 +10,7 @@ import { api } from '@/lib/api'
 import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { evaluateTextAnswer, type AnswerEvaluation } from '@/lib/answer-match'
+import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import type {
   IntroBody,
@@ -860,13 +861,7 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
 // завершает проверку.
 
 // Эталон с вариантами через «|» показываем красиво: «I'm working или I am working»
-function formatAnswer(answer: string): string {
-  return String(answer ?? '')
-    .split('|')
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .join(' или ')
-}
+// (formatAnswer живёт в '@/lib/utils' — общий для соло, дуэлей и урока)
 
 // Данные результата вопроса: верность + мягкие расхождения (артикли, слова-маячки)
 interface QuizRevealData {

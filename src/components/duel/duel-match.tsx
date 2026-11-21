@@ -8,6 +8,7 @@ import type { AnswerAck, DuelQuestion, LobbyState, OpponentProgress } from '@/li
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
 import { isTextAnswerCorrect } from './quiz-runner'
+import { formatAnswer } from '@/lib/utils'
 import { Smile } from 'lucide-react'
 
 interface DuelMatchProps {
@@ -158,7 +159,7 @@ function DuelStep({
           className={`border-t p-3 text-center ${reveal.correct ? 'border-teal-100 bg-teal-50/70' : 'border-orange-100 bg-orange-50/70'}`}
         >
           <div className={`font-black ${reveal.correct ? 'text-teal-700' : 'text-orange-600'}`}>
-            {reveal.correct ? `✓ Верно! +${reveal.gained}` : `✗ Правильный ответ: ${reveal.correctAnswer}`}
+            {reveal.correct ? `✓ Верно! +${reveal.gained}` : `✗ Правильный ответ: ${formatAnswer(reveal.correctAnswer)}`}
           </div>
           {reveal.explanation && <div className="mt-0.5 text-xs text-gray-600">{reveal.explanation}</div>}
           <div className="mt-1 text-[11px] font-bold text-gray-400">следующий вопрос…</div>
