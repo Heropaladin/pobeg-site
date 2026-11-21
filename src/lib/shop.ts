@@ -56,6 +56,7 @@ export const IMAGE_AVATARS: { id: string; path: string; name: string }[] = [
   { id: 'img-footman', path: '/avatars/footman.png', name: 'Большая нога' },
   { id: 'img-rocker', path: '/avatars/rocker.png', name: 'На качалке' },
   { id: 'img-fluffy', path: '/avatars/fluffy.png', name: 'Пушистик' },
+  { id: 'img-night-walker', path: '/avatars/night-walker.png', name: 'Ночной странник' },
 ]
 
 export const IMAGE_AVATAR_PRICE = 500
