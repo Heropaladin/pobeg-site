@@ -34,6 +34,9 @@ export interface PlayerStatsDto {
   demotionShield: number // сколько поражений на 0 LP простит щит
   promo: PromoState | null // активная промо-серия
   promoted?: boolean
+  // ── Для клиентского бэкапа/восстановления профиля ──
+  lastStudyDay?: string // последний учебный день (UTC YYYY-MM-DD)
+  createdAt?: string // когда создана строка на сервере (детект сброса базы)
 }
 
 // Булочка Галлины (DTO)
@@ -85,6 +88,8 @@ function toDto(p: {
   promoBestOf?: number
   promoWins?: number
   promoLosses?: number
+  lastStudyDay?: string
+  createdAt?: Date
 }): PlayerStatsDto {
   const promoBestOf = Number(p.promoBestOf) || 0
   return {
@@ -111,8 +116,14 @@ function toDto(p: {
     mmr: p.mmr ?? 0,
     demotionShield: p.demotionShield ?? 0,
     promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins ?? 0, losses: p.promoLosses ?? 0 } : null,
+    lastStudyDay: p.lastStudyDay ?? '',
+    createdAt: p.createdAt ? p.createdAt.toISOString() : undefined,
   }
 }
+
+// Публичный конвертер строки БД в DTO (используется и в /api/player/state,
+// и в /api/player/restore — чтобы форма ответа была одинаковой)
+export const toPublicPlayerDto = toDto
 
 // Сборка RankedState из строки БД (для расчёта applyDuelResult)
 function rankedStateOf(p: {

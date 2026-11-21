@@ -312,6 +312,9 @@ export interface ServerStats {
   demotionShield: number
   promo: PromoState | null
   promoted?: boolean
+  // ── Для клиентского бэкапа/восстановления профиля ──
+  lastStudyDay?: string // последний учебный день (UTC YYYY-MM-DD)
+  createdAt?: string // когда создана строка на сервере (детект сброса базы)
 }
 
 // Булочка Галлины (DTO с сервера)

@@ -12,6 +12,7 @@ import type {
 } from './types'
 import type { ServerStats, BunDto, PublicProfile } from './player'
 import type { RivalrySummary } from './server/rivalry'
+import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -130,11 +131,43 @@ export const api = {
 
   // --- игроки, лиги, магазин ---------------------------------------------
 
-  playerState: (player: { id: string; name?: string; avatar?: string }) =>
-    json<{ stats: ServerStats }>('/api/player/state', {
+  // Загружаем состояние профиля; попутно защищаем его от сброса базы при деплое:
+  // если серверная строка пересоздана ПОЗЖЕ предыдущего бэкапа (верный признак
+  // деплоя с перезаливкой БД) — восстанавливаем статистику на сервере из бэкапа.
+  // Порядок важен: сначала читаем СТАРЫЙ бэкап и решаем, был ли сброс,
+  // и только потом обновляем бэкап актуальным ответом сервера.
+  playerState: async (player: { id: string; name?: string; avatar?: string }) => {
+    const res = await json<{ stats: ServerStats }>('/api/player/state', {
       method: 'POST',
       body: JSON.stringify({ playerId: player.id, name: player.name, avatar: player.avatar }),
-    }),
+    })
+    const prevBackup = readStatsBackup()
+    const needRestore = shouldRestoreStats(res.stats)
+
+    if (needRestore && prevBackup) {
+      try {
+        const restored = await json<{ stats: ServerStats }>('/api/player/restore', {
+          method: 'POST',
+          body: JSON.stringify({
+            playerId: player.id,
+            name: player.name,
+            avatar: player.avatar,
+            savedAt: prevBackup.savedAt,
+            stats: prevBackup.stats,
+            lastStudyDay: prevBackup.lastStudyDay,
+            buns: readBunsBackup(),
+          }),
+        })
+        captureStatsBackup(restored.stats)
+        return restored
+      } catch {
+        // восстановить не удалось — отдаём серверное состояние как есть
+      }
+    }
+
+    captureStatsBackup(res.stats)
+    return res
+  },
 
   // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд
   recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string }) =>
@@ -147,8 +180,12 @@ export const api = {
   getPlayerProfile: (playerId: string) =>
     json<{ profile: PublicProfile; buns: BunDto[] }>(`/api/player/profile?id=${encodeURIComponent(playerId)}`),
 
-  // Булочки Галлины игрока
-  getBuns: (playerId: string) => json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`),
+  // Булочки Галлины игрока (заодно обновляем бэкап желаний — защита от сброса базы)
+  getBuns: async (playerId: string) => {
+    const res = await json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`)
+    captureBunsBackup(res.buns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
+    return res
+  },
 
   // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил»
   updateBun: (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) =>

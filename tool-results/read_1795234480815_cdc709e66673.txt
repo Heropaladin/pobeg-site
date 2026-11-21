@@ -1,0 +1,771 @@
+     1→'use client'
+     2→
+     3→import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+     4→import { Button } from '@/components/ui/button'
+     5→import { Input } from '@/components/ui/input'
+     6→import { BroccoliMatch } from './broccoli-match'
+     7→import { BroccoliListManager } from './broccoli-lists'
+     8→import { BroccoliClient, type BroccoliLobby } from '@/lib/broccoli-client'
+     9→import { api } from '@/lib/api'
+    10→import { levelFromXp, usePlayer } from '@/lib/player'
+    11→import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
+    12→import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
+    13→
+    14→// ─── БРОкколи диета от Галлины: кооп-мини-игра на 2 игрока ──────────────────
+    15→
+    16→type Stage = 'menu' | 'lobby' | 'match'
+    17→
+    18→interface BroccoliViewProps {
+    19→  onBusyChange: (busy: boolean) => void
+    20→}
+    21→
+    22→const RULES = [
+    23→  { icon: '🥐', text: 'По конвеерам к лягушке едет выпечка с иностранными словами' },
+    24→  { icon: '⌨️', text: 'Введите перевод слова — булочка превращается в БРОкколи' },
+    25→  { icon: '🐸', text: 'Доехала булочка? Лягуха съедает её и получает 1000 ккал' },
+    26→  { icon: '🚨', text: '30 000 ккал — ожирение и проигрыш. Переживите все волны!' },
+    27→]
+    28→
+    29→export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
+    30→  const profile = usePlayer((s) => s.profile)
+    31→  const settings = usePlayer((s) => s.settings)
+    32→
+    33→  const clientRef = useRef<BroccoliClient | null>(null)
+    34→  const codeRef = useRef('')
+    35→  const stageRef = useRef<Stage>('menu')
+    36→  const pendingJoinRef = useRef('')
+    37→
+    38→  const [stage, setStage] = useState<Stage>('menu')
+    39→  const [connected, setConnected] = useState(false)
+    40→  const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
+    41→  const [courseId, setCourseId] = useState('')
+    42→  const [unitIds, setUnitIds] = useState<string[]>([])
+    43→  const [joinCode, setJoinCode] = useState('')
+    44→  const [busy, setBusy] = useState(false)
+    45→  const [error, setError] = useState('')
+    46→  const [lobby, setLobby] = useState<BroccoliLobby | null>(null)
+    47→  const [countdown, setCountdown] = useState<number | null>(null)
+    48→  const [copied, setCopied] = useState(false)
+    49→  const [linkCopied, setLinkCopied] = useState(false)
+    50→  // Источник слов: юниты курса или собственные списки (запоминаем последний выбор)
+    51→  const [sourceMode, setSourceMode] = useState<'units' | 'lists'>(() => {
+    52→    if (typeof window === 'undefined') return 'units'
+    53→    return window.localStorage.getItem('broccoliSource') === 'lists' ? 'lists' : 'units'
+    54→  })
+    55→  const [lists, setLists] = useState<BroccoliListSummary[] | null>(null)
+    56→  const [listId, setListId] = useState(() => {
+    57→    if (typeof window === 'undefined') return ''
+    58→    return window.localStorage.getItem('broccoliListId') ?? ''
+    59→  })
+    60→  const [managerOpen, setManagerOpen] = useState(false)
+    61→  const [managerEditId, setManagerEditId] = useState<string | null>(null)
+    62→
+    63→  stageRef.current = stage
+    64→
+    65→  const getClient = useCallback(() => {
+    66→    if (!clientRef.current) {
+    67→      clientRef.current = new BroccoliClient()
+    68→      clientRef.current.connect(
+    69→        () => setConnected(true),
+    70→        () => setConnected(false),
+    71→      )
+    72→    }
+    73→    return clientRef.current
+    74→  }, [])
+    75→
+    76→  useEffect(() => {
+    77→    onBusyChange(stage === 'lobby' || stage === 'match')
+    78→  }, [stage, onBusyChange])
+    79→
+    80→  // Курсы для выбора юнитов
+    81→  useEffect(() => {
+    82→    let alive = true
+    83→    api
+    84→      .getCourses()
+    85→      .then((res) => {
+    86→        if (!alive) return
+    87→        setCourses(res.courses)
+    88→        const first = res.courses[0]
+    89→        if (first) setCourseId((prev) => prev || first.id)
+    90→      })
+    91→      .catch(() => undefined)
+    92→    return () => {
+    93→      alive = false
+    94→    }
+    95→  }, [])
+    96→
+    97→  // Свои списки слов: грузим при первом переключении на вкладку «Мои списки»
+    98→  useEffect(() => {
+    99→    if (sourceMode !== 'lists' || lists !== null) return
+   100→    let alive = true
+   101→    api
+   102→      .getBroccoliLists()
+   103→      .then((res) => {
+   104→        if (alive) setLists(res.lists)
+   105→      })
+   106→      .catch(() => {
+   107→        if (alive) setLists([])
+   108→      })
+   109→    return () => {
+   110→      alive = false
+   111→    }
+   112→  }, [sourceMode, lists])
+   113→
+   114→  // Каждый раз при открытии менеджера подтягиваем свежий список списков
+   115→  useEffect(() => {
+   116→    if (!managerOpen) return
+   117→    let alive = true
+   118→    api
+   119→      .getBroccoliLists()
+   120→      .then((res) => {
+   121→        if (alive) setLists(res.lists)
+   122→      })
+   123→      .catch(() => undefined)
+   124→    return () => {
+   125→      alive = false
+   126→    }
+   127→  }, [managerOpen])
+   128→
+   129→  // Запоминаем выбранный источник слов между сессиями
+   130→  useEffect(() => {
+   131→    try {
+   132→      window.localStorage.setItem('broccoliSource', sourceMode)
+   133→      if (listId) window.localStorage.setItem('broccoliListId', listId)
+   134→      else window.localStorage.removeItem('broccoliListId')
+   135→    } catch {
+   136→      // localStorage недоступен — не критично
+   137→    }
+   138→  }, [sourceMode, listId])
+   139→
+   140→  // Socket-события лобби
+   141→  useEffect(() => {
+   142→    const client = getClient()
+   143→    const onLobby = (payload: unknown) => {
+   144→      const data = payload as { room?: BroccoliLobby }
+   145→      if (!data?.room) return
+   146→      setLobby(data.room)
+   147→      // Присоединение к уже идущей игре
+   148→      if (data.room.status === 'ACTIVE' && stageRef.current !== 'match') {
+   149→        setStage('match')
+   150→      }
+   151→    }
+   152→    const onCountdown = (payload: unknown) => {
+   153→      const c = payload as { seconds?: number }
+   154→      setCountdown(c?.seconds ?? null)
+   155→    }
+   156→    const onStart = () => {
+   157→      setCountdown(null)
+   158→      setStage('match')
+   159→    }
+   160→    const onConnect = () => {
+   161→      setConnected(true)
+   162→      // Вход по ссылке ?broccoli=КОД
+   163→      const pending = pendingJoinRef.current
+   164→      if (pending && stageRef.current === 'menu') {
+   165→        pendingJoinRef.current = ''
+   166→        void doJoin(pending)
+   167→      }
+   168→    }
+   169→    client.on('broccoli:lobby', onLobby)
+   170→    client.on('broccoli:countdown', onCountdown)
+   171→    client.on('broccoli:start', onStart)
+   172→    client.on('connect', onConnect)
+   173→    return () => {
+   174→      client.off('broccoli:lobby', onLobby)
+   175→      client.off('broccoli:countdown', onCountdown)
+   176→      client.off('broccoli:start', onStart)
+   177→      client.off('connect', onConnect)
+   178→    }
+   179→     
+   180→  }, [getClient])
+   181→
+   182→  // Приглашение по ссылке: /?broccoli=КОД
+   183→  useEffect(() => {
+   184→    if (typeof window === 'undefined') return
+   185→    const code = new URLSearchParams(window.location.search).get('broccoli')
+   186→    if (!code) return
+   187→    const clean = code.trim().toUpperCase().slice(0, 4)
+   188→    pendingJoinRef.current = clean
+   189→    setJoinCode(clean)
+   190→    window.history.replaceState({}, '', window.location.pathname)
+   191→  }, [])
+   192→
+   193→  useEffect(() => {
+   194→    return () => {
+   195→      // Выходим из комнаты и рвём соединение при размонтировании вкладки
+   196→      if (codeRef.current) {
+   197→        clientRef.current?.leave(codeRef.current, profile.id)
+   198→      }
+   199→      clientRef.current?.disconnect()
+   200→      clientRef.current = null
+   201→    }
+   202→     
+   203→  }, [])
+   204→
+   205→  const selectedCourse = useMemo(
+   206→    () => courses?.find((c) => c.id === courseId) ?? null,
+   207→    [courses, courseId],
+   208→  )
+   209→
+   210→  const selectedWords = useMemo(() => {
+   211→    if (!selectedCourse) return 0
+   212→    return selectedCourse.units
+   213→      .filter((u) => unitIds.includes(u.id))
+   214→      .reduce((acc, u) => acc + u.wordsCount, 0)
+   215→  }, [selectedCourse, unitIds])
+   216→
+   217→  const selectedList = useMemo(() => lists?.find((l) => l.id === listId) ?? null, [lists, listId])
+   218→
+   219→  // ── Действия ──────────────────────────────────────────────────────────────
+   220→
+   221→  async function doJoin(rawCode: string) {
+   222→    const code = rawCode.trim().toUpperCase()
+   223→    if (code.length < 3) {
+   224→      setError('Введите код комнаты')
+   225→      return
+   226→    }
+   227→    setError('')
+   228→    setBusy(true)
+   229→    try {
+   230→      const client = getClient()
+   231→      await client.join(code, {
+   232→        id: profile.id,
+   233→        name: profile.name,
+   234→        avatar: profile.avatar,
+   235→        level: levelFromXp(profile.totalXp).level,
+   236→      })
+   237→      codeRef.current = code
+   238→      setStage('lobby')
+   239→    } catch (err) {
+   240→      setError(err instanceof Error ? err.message : 'Не удалось войти в комнату')
+   241→    } finally {
+   242→      setBusy(false)
+   243→    }
+   244→  }
+   245→
+   246→  async function handleCreate() {
+   247→    if (sourceMode === 'lists') {
+   248→      if (!selectedList) {
+   249→        setError('Выберите или создайте список слов')
+   250→        return
+   251→      }
+   252→      if (selectedList.wordsCount < 5) {
+   253→        setError('В списке должно быть минимум 5 слов')
+   254→        return
+   255→      }
+   256→    } else if (unitIds.length === 0) {
+   257→      setError('Выберите хотя бы один юнит со словами')
+   258→      return
+   259→    }
+   260→    setError('')
+   261→    setBusy(true)
+   262→    try {
+   263→      const client = getClient()
+   264→      const source = sourceMode === 'lists' && selectedList ? { listId: selectedList.id } : { unitIds }
+   265→      const { code } = await client.create(source, {
+   266→        id: profile.id,
+   267→        name: profile.name,
+   268→        avatar: profile.avatar,
+   269→        level: levelFromXp(profile.totalXp).level,
+   270→      })
+   271→      codeRef.current = code
+   272→      setStage('lobby')
+   273→    } catch (err) {
+   274→      setError(err instanceof Error ? err.message : 'Не удалось создать комнату')
+   275→    } finally {
+   276→      setBusy(false)
+   277→    }
+   278→  }
+   279→
+   280→  function handleListSaved(saved: BroccoliListSummary) {
+   281→    setLists((prev) => {
+   282→      const rest = (prev ?? []).filter((l) => l.id !== saved.id)
+   283→      return [saved, ...rest]
+   284→    })
+   285→    setListId(saved.id)
+   286→    setManagerEditId(null)
+   287→    setManagerOpen(false)
+   288→  }
+   289→
+   290→  function handleListDeleted(id: string) {
+   291→    setLists((prev) => (prev ? prev.filter((l) => l.id !== id) : prev))
+   292→    setListId((prev) => (prev === id ? '' : prev))
+   293→  }
+   294→
+   295→  async function handleStart() {
+   296→    if (!lobby) return
+   297→    setError('')
+   298→    try {
+   299→      await getClient().start(lobby.code, profile.id)
+   300→    } catch (err) {
+   301→      setError(err instanceof Error ? err.message : 'Не удалось начать игру')
+   302→    }
+   303→  }
+   304→
+   305→  function handleLeave() {
+   306→    if (codeRef.current) {
+   307→      getClient().leave(codeRef.current, profile.id)
+   308→      codeRef.current = ''
+   309→    }
+   310→    setLobby(null)
+   311→    setCountdown(null)
+   312→    setStage('menu')
+   313→  }
+   314→
+   315→  async function handleRestart() {
+   316→    // Новая комната с теми же юнитами
+   317→    handleLeave()
+   318→    await handleCreate()
+   319→  }
+   320→
+   321→  function copyCode() {
+   322→    if (!lobby) return
+   323→    void navigator.clipboard.writeText(lobby.code).then(() => {
+   324→      setCopied(true)
+   325→      setTimeout(() => setCopied(false), 1500)
+   326→    })
+   327→  }
+   328→
+   329→  function copyInviteLink() {
+   330→    if (!lobby || typeof window === 'undefined') return
+   331→    const link = `${window.location.origin}/?broccoli=${lobby.code}`
+   332→    void navigator.clipboard.writeText(link).then(() => {
+   333→      setLinkCopied(true)
+   334→      setTimeout(() => setLinkCopied(false), 1500)
+   335→    })
+   336→  }
+   337→
+   338→  // ── Рендер ────────────────────────────────────────────────────────────────
+   339→
+   340→  if (stage === 'match') {
+   341→    return (
+   342→      <div className="pt-1">
+   343→        <div className="mb-1.5 flex items-start justify-center gap-2 sm:gap-3">
+   344→          <div className="text-center">
+   345→            <h1 className="text-lg font-black text-gray-800 sm:text-xl">
+   346→              <span className="text-emerald-600">🥦</span> БРОкколи диета от Галлины
+   347→            </h1>
+   348→            {lobby && (
+   349→              <p className="text-xs font-semibold text-gray-400">
+   350→                Комната {lobby.code} · {lobby.settings.courseEmoji} {lobby.settings.courseName}
+   351→              </p>
+   352→            )}
+   353→          </div>
+   354→          <Button
+   355→            onClick={handleLeave}
+   356→            variant="outline"
+   357→            size="sm"
+   358→            className="h-8 shrink-0 border-rose-200 px-2.5 text-xs font-bold text-rose-500 hover:bg-rose-50 hover:text-rose-600"
+   359→          >
+   360→            <LogOut className="h-3.5 w-3.5" /> Выйти
+   361→          </Button>
+   362→        </div>
+   363→        <BroccoliMatch
+   364→          client={getClient()}
+   365→          code={codeRef.current}
+   366→          myPlayerId={profile.id}
+   367→          myName={profile.name}
+   368→          myAvatar={profile.avatar}
+   369→          soundOn={settings.sound}
+   370→          onExit={handleLeave}
+   371→          onRestart={() => void handleRestart()}
+   372→        />
+   373→      </div>
+   374→    )
+   375→  }
+   376→
+   377→  if (stage === 'lobby' && lobby) {
+   378→    return (
+   379→      <div className="mx-auto w-full max-w-md px-4 pt-2">
+   380→        <div className="rounded-3xl border border-orange-100 bg-white p-5 shadow-sm">
+   381→          <div className="flex items-center justify-center gap-2">
+   382→            <span className="text-3xl">🥦</span>
+   383→            <h1 className="text-xl font-black text-gray-800">Комната игры</h1>
+   384→          </div>
+   385→
+   386→          {/* Код комнаты */}
+   387→          <div className="mt-4 rounded-2xl bg-orange-50 p-4 text-center">
+   388→            <p className="text-xs font-bold uppercase tracking-wide text-gray-400">
+   389→              Код комнаты — передайте другу
+   390→            </p>
+   391→            <p className="mt-1 text-4xl font-black tracking-[0.3em] text-orange-500">{lobby.code}</p>
+   392→            <div className="mt-3 flex justify-center gap-2">
+   393→              <Button onClick={copyCode} variant="outline" size="sm" className="h-9">
+   394→                {copied ? <Check className="h-4 w-4 text-emerald-500" /> : <Copy className="h-4 w-4" />}
+   395→                {copied ? 'Скопировано' : 'Код'}
+   396→              </Button>
+   397→              <Button onClick={copyInviteLink} variant="outline" size="sm" className="h-9">
+   398→                {linkCopied ? <Check className="h-4 w-4 text-emerald-500" /> : <Link2 className="h-4 w-4" />}
+   399→                {linkCopied ? 'Ссылка скопирована' : 'Ссылка-приглашение'}
+   400→              </Button>
+   401→            </div>
+   402→          </div>
+   403→
+   404→          {/* Игроки */}
+   405→          <div className="mt-4">
+   406→            <p className="flex items-center gap-1.5 text-sm font-bold text-gray-500">
+   407→              <Users className="h-4 w-4" /> Игроки ({lobby.players.length}/2)
+   408→            </p>
+   409→            <div className="mt-2 space-y-2">
+   410→              {lobby.players.map((p) => (
+   411→                <div
+   412→                  key={p.playerId}
+   413→                  className="flex items-center gap-3 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5"
+   414→                >
+   415→                  <span className="text-2xl">{p.avatar}</span>
+   416→                  <span className="flex-1 truncate text-sm font-bold text-gray-700">
+   417→                    {p.name}
+   418→                    {p.playerId === profile.id && (
+   419→                      <span className="ml-1.5 text-xs font-semibold text-teal-600">(вы)</span>
+   420→                    )}
+   421→                  </span>
+   422→                  <span className="text-xs font-semibold text-gray-400">Слот {p.slot}</span>
+   423→                </div>
+   424→              ))}
+   425→              {lobby.players.length < 2 && (
+   426→                <div className="rounded-xl border border-dashed border-orange-200 px-3 py-2.5 text-center text-xs font-semibold text-gray-400">
+   427→                  Ждём второго игрока… код: {lobby.code}
+   428→                </div>
+   429→              )}
+   430→            </div>
+   431→          </div>
+   432→
+   433→          {/* Юниты */}
+   434→          <div className="mt-3 rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-500">
+   435→            {lobby.settings.courseEmoji} {lobby.settings.courseName} · {lobby.settings.unitTitles.join(', ')}
+   436→            <br />
+   437→            Волн: {lobby.settings.totalWaves} · Лимит лягухи: 30 000 ккал
+   438→          </div>
+   439→
+   440→          {error && <p className="mt-3 text-center text-sm font-semibold text-rose-500">{error}</p>}
+   441→
+   442→          <Button
+   443→            onClick={() => void handleStart()}
+   444→            disabled={busy || !connected}
+   445→            className="mt-4 h-12 w-full bg-teal-600 text-base font-bold hover:bg-teal-700"
+   446→          >
+   447→            {!connected ? (
+   448→              <>
+   449→                <Loader2 className="h-4 w-4 animate-spin" /> Подключение…
+   450→              </>
+   451→            ) : (
+   452→              <>
+   453→                <Play className="h-5 w-5" /> Начать игру
+   454→              </>
+   455→            )}
+   456→          </Button>
+   457→          <p className="mt-2 text-center text-[11px] text-gray-400">
+   458→            Можно начать даже одному — друг присоединится по коду прямо во время игры
+   459→          </p>
+   460→
+   461→          <Button onClick={handleLeave} variant="ghost" className="mt-2 h-10 w-full text-gray-400">
+   462→            <LogOut className="h-4 w-4" /> Выйти из комнаты
+   463→          </Button>
+   464→        </div>
+   465→
+   466→        {/* Отсчёт поверх лобби */}
+   467→        {countdown !== null && (
+   468→          <div className="fixed inset-0 z-50 grid place-items-center bg-white/80 backdrop-blur-sm">
+   469→            <span
+   470→              key={countdown}
+   471→              className="text-8xl font-black text-teal-600"
+   472→              style={{ animation: 'count-zoom 0.9s ease-out' }}
+   473→            >
+   474→              {countdown}
+   475→            </span>
+   476→          </div>
+   477→        )}
+   478→      </div>
+   479→    )
+   480→  }
+   481→
+   482→  // ── Меню ──────────────────────────────────────────────────────────────────
+   483→  return (
+   484→    <div className="mx-auto w-full max-w-md px-4 pt-2">
+   485→      {/* Заголовок с лягушкой */}
+   486→      <div className="rounded-3xl border border-orange-100 bg-white p-5 shadow-sm">
+   487→        <div className="flex items-center gap-3">
+   488→          { }
+   489→          <img
+   490→            src="/broccoli/frog.png"
+   491→            alt="Лягуха Галлины"
+   492→            className="h-14 w-14 rounded-full border-2 border-[#D9B98A] bg-white object-cover"
+   493→          />
+   494→          <div>
+   495→            <h1 className="text-xl font-black leading-tight text-gray-800">
+   496→              <span className="text-emerald-600">БРО</span>кколи диета{' '}
+   497→              <span className="text-orange-500">от Галлины</span>
+   498→            </h1>
+   499→            <p className="text-xs font-semibold text-gray-400">Кооперативная мини-игра · 2 игрока</p>
+   500→          </div>
+   501→        </div>
+   502→
+   503→        <ul className="mt-4 space-y-1.5">
+   504→          {RULES.map((rule, i) => (
+   505→            <li key={i} className="flex items-start gap-2 text-xs font-semibold text-gray-600">
+   506→              <span className="text-sm">{rule.icon}</span>
+   507→              <span className="flex-1">{rule.text}</span>
+   508→            </li>
+   509→          ))}
+   510→        </ul>
+   511→      </div>
+   512→
+   513→      {/* Источник слов: юниты курса или свои списки */}
+   514→      <div className="mt-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+   515→        {/* Переключатель источника слов */}
+   516→        <div className="flex gap-1 rounded-2xl bg-gray-100 p-1" role="tablist" aria-label="Источник слов для игры">
+   517→          <button
+   518→            role="tab"
+   519→            aria-selected={sourceMode === 'units'}
+   520→            onClick={() => setSourceMode('units')}
+   521→            className={`min-h-[40px] flex-1 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+   522→              sourceMode === 'units' ? 'bg-white text-teal-700 shadow' : 'text-gray-400 hover:text-gray-600'
+   523→            }`}
+   524→          >
+   525→            📚 Из юнитов
+   526→          </button>
+   527→          <button
+   528→            role="tab"
+   529→            aria-selected={sourceMode === 'lists'}
+   530→            onClick={() => setSourceMode('lists')}
+   531→            className={`min-h-[40px] flex-1 rounded-xl px-3 py-1.5 text-sm font-bold transition ${
+   532→              sourceMode === 'lists' ? 'bg-white text-emerald-700 shadow' : 'text-gray-400 hover:text-gray-600'
+   533→            }`}
+   534→          >
+   535→            🥦 Мои списки
+   536→          </button>
+   537→        </div>
+   538→
+   539→        {sourceMode === 'units' && (
+   540→        <>
+   541→        <p className="mt-4 text-sm font-bold text-gray-700">1. Выберите курс</p>
+   542→        <div className="mt-2 flex flex-wrap gap-2">
+   543→          {(courses ?? []).map((c) => (
+   544→            <button
+   545→              key={c.id}
+   546→              onClick={() => {
+   547→                setCourseId(c.id)
+   548→                setUnitIds([])
+   549→              }}
+   550→              className={`rounded-xl border px-3 py-1.5 text-sm font-bold transition ${
+   551→                courseId === c.id
+   552→                  ? 'border-teal-500 bg-teal-50 text-teal-700'
+   553→                  : 'border-gray-200 bg-white text-gray-500 hover:border-gray-300'
+   554→              }`}
+   555→            >
+   556→              {c.emoji} {c.name}
+   557→            </button>
+   558→          ))}
+   559→          {!courses && (
+   560→            <span className="flex items-center gap-2 text-sm font-semibold text-gray-400">
+   561→              <Loader2 className="h-4 w-4 animate-spin" /> Загружаем курсы…
+   562→            </span>
+   563→          )}
+   564→        </div>
+   565→
+   566→        {selectedCourse && (
+   567→          <>
+   568→            <p className="mt-4 text-sm font-bold text-gray-700">2. Выберите юниты со словами</p>
+   569→            <div className="mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+   570→              {selectedCourse.units.map((u) => {
+   571→                const checked = unitIds.includes(u.id)
+   572→                const disabled = u.wordsCount === 0
+   573→                return (
+   574→                  <button
+   575→                    key={u.id}
+   576→                    disabled={disabled}
+   577→                    onClick={() =>
+   578→                      setUnitIds((prev) =>
+   579→                        checked ? prev.filter((id) => id !== u.id) : [...prev, u.id],
+   580→                      )
+   581→                    }
+   582→                    className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+   583→                      checked
+   584→                        ? 'border-teal-500 bg-teal-50'
+   585→                        : disabled
+   586→                          ? 'cursor-not-allowed border-gray-100 opacity-50'
+   587→                          : 'border-gray-200 hover:border-gray-300'
+   588→                    }`}
+   589→                  >
+   590→                    <span
+   591→                      className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border ${
+   592→                        checked ? 'border-teal-500 bg-teal-500 text-white' : 'border-gray-300 bg-white'
+   593→                      }`}
+   594→                    >
+   595→                      {checked && <Check className="h-3.5 w-3.5" />}
+   596→                    </span>
+   597→                    <span className="flex-1 truncate text-sm font-semibold text-gray-700">
+   598→                      {u.title}
+   599→                    </span>
+   600→                    <span className="shrink-0 rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-black text-orange-600">
+   601→                      {u.wordsCount} слов
+   602→                    </span>
+   603→                  </button>
+   604→                )
+   605→              })}
+   606→            </div>
+   607→
+   608→            <div className="mt-3 flex items-center justify-between text-xs font-bold">
+   609→              <span className={selectedWords >= 5 ? 'text-emerald-600' : 'text-rose-500'}>
+   610→                Слов выбрано: {selectedWords} {selectedWords < 5 && '(нужно минимум 5)'}
+   611→              </span>
+   612→              <span className="text-gray-400">{unitIds.length} юнит(ов)</span>
+   613→            </div>
+   614→          </>
+   615→        )}
+   616→        </>
+   617→        )}
+   618→
+   619→        {sourceMode === 'lists' && (
+   620→          <div className="mt-4">
+   621→            <div className="flex items-center justify-between">
+   622→              <p className="text-sm font-bold text-gray-700">Свой список слов</p>
+   623→              <Button
+   624→                variant="ghost"
+   625→                size="sm"
+   626→                className="h-8 px-2 text-xs font-bold text-teal-600 hover:bg-teal-50"
+   627→                onClick={() => {
+   628→                  setManagerEditId(null)
+   629→                  setManagerOpen(true)
+   630→                }}
+   631→              >
+   632→                <Settings2 className="h-3.5 w-3.5" /> Управление
+   633→              </Button>
+   634→            </div>
+   635→
+   636→            <div className="nice-scroll mt-2 max-h-56 space-y-1.5 overflow-y-auto pr-1">
+   637→              {(lists ?? []).map((l) => {
+   638→                const checked = listId === l.id
+   639→                return (
+   640→                  <button
+   641→                    key={l.id}
+   642→                    onClick={() => setListId(l.id)}
+   643→                    className={`flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+   644→                      checked ? 'border-emerald-500 bg-emerald-50' : 'border-gray-200 hover:border-gray-300'
+   645→                    }`}
+   646→                  >
+   647→                    <span
+   648→                      className={`grid h-5 w-5 shrink-0 place-items-center rounded-md border ${
+   649→                        checked ? 'border-emerald-500 bg-emerald-500 text-white' : 'border-gray-300 bg-white'
+   650→                      }`}
+   651→                    >
+   652→                      {checked && <Check className="h-3.5 w-3.5" />}
+   653→                    </span>
+   654→                    <span className="text-lg">{l.emoji}</span>
+   655→                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-gray-700">{l.name}</span>
+   656→                    <span
+   657→                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+   658→                        l.wordsCount < 5 ? 'bg-rose-100 text-rose-600' : 'bg-emerald-100 text-emerald-700'
+   659→                      }`}
+   660→                    >
+   661→                      {l.wordsCount} слов
+   662→                    </span>
+   663→                  </button>
+   664→                )
+   665→              })}
+   666→              {lists === null && (
+   667→                <span className="flex items-center gap-2 px-1 py-2 text-sm font-semibold text-gray-400">
+   668→                  <Loader2 className="h-4 w-4 animate-spin" /> Загружаем списки…
+   669→                </span>
+   670→              )}
+   671→              {lists !== null && lists.length === 0 && (
+   672→                <div className="rounded-xl border border-dashed border-orange-200 px-3 py-5 text-center">
+   673→                  <p className="text-xs font-semibold text-gray-400">
+   674→                    Нет своих списков. Создайте список слов или фразовых глаголов!
+   675→                  </p>
+   676→                  <Button
+   677→                    onClick={() => {
+   678→                      setManagerEditId('new')
+   679→                      setManagerOpen(true)
+   680→                    }}
+   681→                    size="sm"
+   682→                    className="mt-2 h-9 bg-teal-600 font-bold hover:bg-teal-700"
+   683→                  >
+   684→                    <Plus className="h-4 w-4" /> Создать список
+   685→                  </Button>
+   686→                </div>
+   687→              )}
+   688→            </div>
+   689→
+   690→            {selectedList && (
+   691→              <p
+   692→                className={`mt-2 text-xs font-bold ${
+   693→                  selectedList.wordsCount >= 5 ? 'text-emerald-600' : 'text-rose-500'
+   694→                }`}
+   695→              >
+   696→                Выбрано: {selectedList.emoji} {selectedList.name} · {selectedList.wordsCount} слов
+   697→                {selectedList.wordsCount < 5 && ' — нужно минимум 5'}
+   698→              </p>
+   699→            )}
+   700→            <p className="mt-1.5 text-[11px] leading-snug text-gray-400">
+   701→              Свои слова вместо фраз из юнита: соберите список слов или фразовых глаголов и играйте только по нему
+   702→            </p>
+   703→          </div>
+   704→        )}
+   705→
+   706→        {error && <p className="mt-3 text-center text-sm font-semibold text-rose-500">{error}</p>}
+   707→
+   708→        <Button
+   709→          onClick={() => void handleCreate()}
+   710→          disabled={
+   711→            busy ||
+   712→            (sourceMode === 'units'
+   713→              ? unitIds.length === 0 || selectedWords < 5
+   714→              : !selectedList || selectedList.wordsCount < 5)
+   715→          }
+   716→          className="mt-3 h-12 w-full bg-teal-600 text-base font-bold hover:bg-teal-700"
+   717→        >
+   718→          {busy ? (
+   719→            <Loader2 className="h-5 w-5 animate-spin" />
+   720→          ) : (
+   721→            <>
+   722→              <Carrot className="h-5 w-5" /> Создать комнату
+   723→            </>
+   724→          )}
+   725→        </Button>
+   726→      </div>
+   727→
+   728→      {/* Вход по коду */}
+   729→      <div className="mt-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+   730→        <p className="text-sm font-bold text-gray-700">Присоединиться к другу</p>
+   731→        <form
+   732→          onSubmit={(e) => {
+   733→            e.preventDefault()
+   734→            void doJoin(joinCode)
+   735→          }}
+   736→          className="mt-2 flex gap-2"
+   737→        >
+   738→          <Input
+   739→            value={joinCode}
+   740→            onChange={(e) => setJoinCode(e.target.value.toUpperCase().slice(0, 4))}
+   741→            placeholder="КОД"
+   742→            aria-label="Код комнаты"
+   743→            className="h-12 flex-1 text-center text-xl font-black tracking-[0.25em]"
+   744→          />
+   745→          <Button
+   746→            type="submit"
+   747→            disabled={busy || joinCode.length < 3}
+   748→            className="h-12 bg-orange-500 px-5 font-bold hover:bg-orange-600"
+   749→          >
+   750→            {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Войти'}
+   751→          </Button>
+   752→        </form>
+   753→      </div>
+   754→
+   755→      {/* Управление своими списками слов */}
+   756→      <BroccoliListManager
+   757→        open={managerOpen}
+   758→        onOpenChange={(o) => {
+   759→          setManagerOpen(o)
+   760→          if (!o) setManagerEditId(null)
+   761→        }}
+   762→        lists={lists}
+   763→        editingId={managerEditId}
+   764→        onEdit={setManagerEditId}
+   765→        onSaved={handleListSaved}
+   766→        onDeleted={handleListDeleted}
+   767→      />
+   768→    </div>
+   769→  )
+   770→}
+   771→

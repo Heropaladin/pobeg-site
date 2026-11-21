@@ -14,6 +14,7 @@ import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer } from '@/lib/player'
+import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
@@ -39,6 +40,14 @@ export default function App() {
   useEffect(() => {
     warmUpVoices()
   }, [])
+
+  // Защита от сброса базы при обновлении приложения: при каждом запуске
+  // проверяем «Мои списки» брокколи и восстанавливаем их из localStorage-бэкапа,
+  // если сервер после деплоя потерял данные. Независимо от активной вкладки.
+  useEffect(() => {
+    if (!mounted) return
+    void restoreBroccoliLists().catch(() => undefined)
+  }, [mounted])
 
   const handleTabChange = useCallback(
     (next: Tab) => {

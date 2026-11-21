@@ -7,6 +7,7 @@ import { BroccoliMatch } from './broccoli-match'
 import { BroccoliListManager } from './broccoli-lists'
 import { BroccoliClient, type BroccoliLobby } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
+import { captureBroccoliBackup, restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { levelFromXp, usePlayer } from '@/lib/player'
 import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
 import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
@@ -62,6 +63,23 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
 
   stageRef.current = stage
 
+  // Лечение устаревшего выбранного списка: после восстановления списков id меняются —
+  // находим сохранённый список по названию, иначе сбрасываем выбор
+  const healSelectedList = useCallback((loaded: BroccoliListSummary[]) => {
+    setListId((prev) => {
+      if (!prev) return prev
+      if (loaded.some((l) => l.id === prev)) return prev
+      let name = ''
+      try {
+        name = window.localStorage.getItem('broccoliListName') ?? ''
+      } catch {
+        name = ''
+      }
+      const byName = name ? loaded.find((l) => l.name === name) : null
+      return byName ? byName.id : ''
+    })
+  }, [])
+
   const getClient = useCallback(() => {
     if (!clientRef.current) {
       clientRef.current = new BroccoliClient()
@@ -94,6 +112,24 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     }
   }, [])
 
+  // Защита от сброса базы при обновлении приложения: при старте мини-игры
+  // восстанавливаем «Мои списки» из localStorage-бэкапа, если сервер их потерял
+  useEffect(() => {
+    let alive = true
+    restoreBroccoliLists()
+      .catch(() => undefined)
+      .then(() => api.getBroccoliLists())
+      .then((res) => {
+        if (!alive) return
+        setLists(res.lists)
+        healSelectedList(res.lists)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [])
+
   // Свои списки слов: грузим при первом переключении на вкладку «Мои списки»
   useEffect(() => {
     if (sourceMode !== 'lists' || lists !== null) return
@@ -101,7 +137,10 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     api
       .getBroccoliLists()
       .then((res) => {
-        if (alive) setLists(res.lists)
+        if (alive) {
+          setLists(res.lists)
+          healSelectedList(res.lists)
+        }
       })
       .catch(() => {
         if (alive) setLists([])
@@ -112,6 +151,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   }, [sourceMode, lists])
 
   // Каждый раз при открытии менеджера подтягиваем свежий список списков
+  // и снимаем свежий бэкап со всеми словами (защита от сброса базы)
   useEffect(() => {
     if (!managerOpen) return
     let alive = true
@@ -119,6 +159,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
       .getBroccoliLists()
       .then((res) => {
         if (alive) setLists(res.lists)
+        void captureBroccoliBackup()
       })
       .catch(() => undefined)
     return () => {
@@ -130,12 +171,17 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   useEffect(() => {
     try {
       window.localStorage.setItem('broccoliSource', sourceMode)
-      if (listId) window.localStorage.setItem('broccoliListId', listId)
-      else window.localStorage.removeItem('broccoliListId')
+      if (listId) {
+        window.localStorage.setItem('broccoliListId', listId)
+        const name = lists?.find((l) => l.id === listId)?.name
+        if (name) window.localStorage.setItem('broccoliListName', name)
+      } else {
+        window.localStorage.removeItem('broccoliListId')
+      }
     } catch {
       // localStorage недоступен — не критично
     }
-  }, [sourceMode, listId])
+  }, [sourceMode, listId, lists])
 
   // Socket-события лобби
   useEffect(() => {
@@ -285,11 +331,15 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setListId(saved.id)
     setManagerEditId(null)
     setManagerOpen(false)
+    // Свежий бэкап со словами — защита от сброса базы при обновлении приложения
+    void captureBroccoliBackup()
   }
 
   function handleListDeleted(id: string) {
     setLists((prev) => (prev ? prev.filter((l) => l.id !== id) : prev))
     setListId((prev) => (prev === id ? '' : prev))
+    // Удалённый список уходит и из бэкапа — иначе восстановится при следующем запуске
+    void captureBroccoliBackup()
   }
 
   async function handleStart() {
