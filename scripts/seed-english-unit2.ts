@@ -3,12 +3,15 @@
 // Не трогает юнит 1! Удаляет только прежний «Юнит 2» (вместе с вопросами/словами/правилами/шагами — cascade)
 // и создаёт новый.
 // Структура урока (11 шагов): Обзор + 4 шага теории + ТЕСТ СЛОВ (элементар не знает слова из заданий:
-// сначала карточки со словами, затем тест-очередь из 30 слов; за каждую ошибку в очередь добавляются
-// ещё 5 слов из списка, а пропущенное слово возвращается в конце — очередь закрывается без ошибок)
+// сначала карточки со словами, затем тест: ОБЯЗАТЕЛЬНЫЕ 30 слов; за каждую ошибку пропущенное слово
+// возвращается в конец очереди вместе с 5 словами на повторение; после обязательной части ученик
+// выбирает — идти дальше по юниту или доучить остальные слова списка)
 // + 4 ЗАДАНИЯ
 // (упражнения 3.1–3.4 из учебника, каждое — отдельный адаптивный квиз: раунд из 5 вопросов; есть ошибки
 // → показываем нужное правило → новая пятёрка похожих, но других вопросов; раунд без ошибок завершает
 // задание, после открывается следующее) + Вокабуляр.
+// Задание 4 сформулировано однозначно: «напишите утвердительное или отрицательное предложение» —
+// чтобы ученик не пытался отвечать «yes/no» или вопросом.
 // Проверка ответов мягкая: артикли a/an/the и лишние слова-маячки (now) не считаются ошибкой,
 // если костяк present continuous верный — места расхождений подсвечиваются в интерфейсе.
 // Отдельно в пул юнита кладём аудирование и орфографию — они используются в «Практике юнита»,
@@ -286,21 +289,27 @@ const EX3: Q[] = [
 ]
 
 // ── ЗАДАНИЕ 4 (упр. 3.4). Что происходит сейчас? Правдивые предложения о себе ──
-// В этих вопросах верен и положительный, и отрицательный ответ (зависит от правды),
-// поэтому в эталоне перечислены оба через «|». Лишнее now — не ошибка.
+// В этих вопросах верен и утвердительный, и отрицательный ответ (зависит от правды),
+// поэтому в эталоне перечислены оба через «|». Формулировка задания прямо говорит,
+// ЧТО писать: полное утвердительное или отрицательное предложение в present
+// continuous — не «yes/no» и не вопрос (ученики часто путаются на «(да или нет)»).
+// Лишнее now — не ошибка.
+const TRUTH_TASK = 'Напишите по-английски ПОЛНОЕ предложение в present continuous — утвердительное или отрицательное, смотря как на самом деле.'
+const TRUTH_TASK_WEATHER = 'Напишите по-английски ПОЛНОЕ предложение о погоде в present continuous — утвердительное или отрицательное, смотря что за окном.'
+const TRUTH_HINT = 'Нужно полное предложение, не «yes/no» и не вопрос.'
 const EX4: Q[] = [
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / wash / my hair) — вы сейчас моете голову? Напишите правдивое предложение по-английски.', correctAnswer: "I'm not washing my hair|I am not washing my hair|I'm washing my hair|I am washing my hair", explanation: "Правда обычно «нет»: I'm not washing my hair." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(it / snow) — сейчас идёт снег? Напишите по-английски, что происходит (да или нет).', correctAnswer: "It's snowing|It is snowing|It isn't snowing|It is not snowing", explanation: "О погоде говорим через it: It's snowing / It isn't snowing." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / sit / on a chair) — вы сейчас сидите на стуле? Напишите по-английски.', correctAnswer: "I'm sitting on a chair|I am sitting on a chair|I'm sitting on the chair|I am sitting on the chair|I'm not sitting on a chair|I am not sitting on a chair", explanation: "sit → sitting: I'm sitting on a chair." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / eat) — вы сейчас едите? Напишите по-английски.', correctAnswer: "I'm eating|I am eating|I'm not eating|I am not eating", explanation: "I → am: I'm eating / I'm not eating." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(It / rain) — сейчас идёт дождь? Напишите по-английски.', correctAnswer: "It's raining|It is raining|It isn't raining|It is not raining", explanation: "О погоде говорим через it: It's raining / It isn't raining." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / learn / English) — вы учите английский прямо сейчас? Напишите по-английски.', correctAnswer: "I'm learning English|I am learning English|I'm not learning English|I am not learning English", explanation: "I → am + learning: I'm learning English." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / listen / to music) — вы сейчас слушаете музыку? Напишите по-английски.', correctAnswer: "I'm listening to music|I am listening to music|I'm not listening to music|I am not listening to music", explanation: "listen to music: I'm listening to music / I'm not listening to music." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(the sun / shine) — светит ли сейчас солнце? Напишите по-английски.', correctAnswer: "The sun is shining|The sun's shining|The sun isn't shining|The sun is not shining", explanation: "the sun — it → is: The sun is shining / The sun isn't shining." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / wear / shoes) — вы сейчас в обуви? Напишите по-английски.', correctAnswer: "I'm wearing shoes|I am wearing shoes|I'm not wearing shoes|I am not wearing shoes", explanation: "wear — носить (обувь/одежду): I'm wearing shoes." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(I / read / a newspaper) — вы сейчас читаете газету? Напишите по-английски.', correctAnswer: "I'm reading a newspaper|I am reading a newspaper|I'm not reading a newspaper|I am not reading a newspaper", explanation: "I → am + reading: I'm reading a newspaper / I'm not reading a newspaper." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(we / study / English) — вы сейчас учитесь? Напишите по-английски про себя и друзей.', correctAnswer: "We're studying English|We are studying English|We aren't studying English|We are not studying English", explanation: "we → are + studying: We're studying English." },
-  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: '(the wind / blow) — дует ли сейчас ветер? Напишите по-английски.', correctAnswer: "The wind is blowing|The wind's blowing|The wind isn't blowing|The wind is not blowing", explanation: "the wind — it → is: The wind is blowing / The wind isn't blowing." },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / wash / my hair) — правда о вас: вы сейчас моете голову? ${TRUTH_TASK}`, correctAnswer: "I'm not washing my hair|I am not washing my hair|I'm washing my hair|I am washing my hair", explanation: `${TRUTH_HINT} Обычно правда «нет»: I'm not washing my hair. Если моете — I'm washing my hair.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(it / snow) — правда о погоде: идёт ли сейчас снег? ${TRUTH_TASK_WEATHER}`, correctAnswer: "It's snowing|It is snowing|It isn't snowing|It is not snowing", explanation: `${TRUTH_HINT} О погоде говорим через it: It's snowing (идёт) или It isn't snowing (не идёт).` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / sit / on a chair) — правда о вас: вы сейчас сидите на стуле? ${TRUTH_TASK}`, correctAnswer: "I'm sitting on a chair|I am sitting on a chair|I'm sitting on the chair|I am sitting on the chair|I'm not sitting on a chair|I am not sitting on a chair", explanation: `${TRUTH_HINT} sit → sitting: I'm sitting on a chair или I'm not sitting on a chair.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / eat) — правда о вас: вы сейчас едите? ${TRUTH_TASK}`, correctAnswer: "I'm eating|I am eating|I'm not eating|I am not eating", explanation: `${TRUTH_HINT} I'm eating (ем) или I'm not eating (не ем) — как правда.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(It / rain) — правда о погоде: идёт ли сейчас дождь? ${TRUTH_TASK_WEATHER}`, correctAnswer: "It's raining|It is raining|It isn't raining|It is not raining", explanation: `${TRUTH_HINT} О погоде говорим через it: It's raining (идёт) или It isn't raining (не идёт).` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / learn / English) — правда о вас: вы учите английский прямо сейчас? ${TRUTH_TASK}`, correctAnswer: "I'm learning English|I am learning English|I'm not learning English|I am not learning English", explanation: `${TRUTH_HINT} I → am: I'm learning English или I'm not learning English.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / listen / to music) — правда о вас: вы сейчас слушаете музыку? ${TRUTH_TASK}`, correctAnswer: "I'm listening to music|I am listening to music|I'm not listening to music|I am not listening to music", explanation: `${TRUTH_HINT} listen to music: I'm listening to music или I'm not listening to music.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(the sun / shine) — правда о погоде: светит ли сейчас солнце? ${TRUTH_TASK_WEATHER}`, correctAnswer: "The sun is shining|The sun's shining|The sun isn't shining|The sun is not shining", explanation: `${TRUTH_HINT} the sun — «оно» → is: The sun is shining или The sun isn't shining.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / wear / shoes) — правда о вас: вы сейчас в обуви? ${TRUTH_TASK}`, correctAnswer: "I'm wearing shoes|I am wearing shoes|I'm not wearing shoes|I am not wearing shoes", explanation: `${TRUTH_HINT} wear — носить (обувь/одежду): I'm wearing shoes или I'm not wearing shoes.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(I / read / a newspaper) — правда о вас: вы сейчас читаете газету? ${TRUTH_TASK}`, correctAnswer: "I'm reading a newspaper|I am reading a newspaper|I'm not reading a newspaper|I am not reading a newspaper", explanation: `${TRUTH_HINT} I → am + reading: I'm reading a newspaper или I'm not reading a newspaper.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(we / study / English) — правда о вас: вы с друзьями сейчас учитесь? ${TRUTH_TASK}`, correctAnswer: "We're studying English|We are studying English|We aren't studying English|We are not studying English", explanation: `${TRUTH_HINT} we → are: We're studying English или We aren't studying English.` },
+  { type: 'TEXT_INPUT', topic: 'TRANSLATION', ruleTag: 'now', prompt: `(the wind / blow) — правда о погоде: дует ли сейчас ветер? ${TRUTH_TASK_WEATHER}`, correctAnswer: "The wind is blowing|The wind's blowing|The wind isn't blowing|The wind is not blowing", explanation: `${TRUTH_HINT} the wind — «оно» → is: The wind is blowing или The wind isn't blowing.` },
   { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Ты не слушаешь музыку. Ответь одним предложением: I ___ to music.', options: ['am not listening', "isn't listening", "aren't listening", 'not listening'], correctAnswer: 'am not listening', explanation: "I → am not + -ing: I'm not listening to music." },
   { type: 'MULTIPLE_CHOICE', topic: 'GRAMMAR', ruleTag: 'neg', prompt: 'Ты не читаешь газету. Ответь: I ___ a newspaper.', options: ['am not reading', "isn't reading", "aren't reading", "don't read"], correctAnswer: 'am not reading', explanation: "I → am not + -ing: I'm not reading a newspaper." },
 ]
@@ -570,7 +579,7 @@ async function main() {
       title: `Тест: слова юнита (${VOCAB_ALL.length})`,
       subtitle: 'Сначала выучим слова — они нужны в заданиях',
       body: {
-        intro: 'В заданиях юнита встречаются эти слова. Изучите список, затем пройдите тест: он начнётся с 30 слов, и за каждую ошибку в очередь добавятся ещё 5 слов из списка, а пропущенное слово вернётся в конце. Тест закрывается только безошибочными ответами — тогда откроются задания. У многих слов несколько равнозначных переводов («floor» — пол или этаж) — засчитывается любой.',
+        intro: 'В заданиях юнита встречаются эти слова — без них не справиться. Изучите список, затем пройдите тест: сначала 30 обязательных слов — за каждую ошибку пропущенное слово вернётся в конце очереди вместе с 5 словами на повторение. Когда обязательная часть будет пройдена без ошибок, выберите: идти дальше по юниту — или доучить остальные слова списка. У многих слов несколько равнозначных переводов («floor» — пол или этаж) — засчитывается любой.',
         words: VOCAB_ALL,
       },
     },
@@ -604,7 +613,7 @@ async function main() {
       'Упражнение 3.4 · правдивые предложения о себе',
       EX4,
       ['now', 'neg', 'tr'],
-      `Упражнение 3.4 из учебника: напишите правдивые предложения о себе — что происходит прямо сейчас. И положительный, и отрицательный ответ засчитывается, если это правда о вас. ${FLEX_NOTE}`,
+      `Упражнение 3.4 из учебника: напишите правдивые предложения о себе и о том, что вокруг. В скобках — подсказки: (I / eat) — это «я» и «есть». Соберите из них полное предложение в present continuous и выберите форму, которая правда: едите сейчас — утвердительную I'm eating, не едите — отрицательную I'm not eating. Разобранный пример: (he / sleep) → если он спит, напишите He's sleeping; если нет — He isn't sleeping. Утвердительная и отрицательная форма засчитываются одинаково. Не пишите yes/no и не задавайте вопрос — нужно именно предложение. ${FLEX_NOTE}`,
     ),
     {
       order: 10,

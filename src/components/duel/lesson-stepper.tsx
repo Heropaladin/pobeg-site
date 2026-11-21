@@ -303,12 +303,13 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
 // ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ────────────────────────
 // Элементар не может знать слова, которые мы просим вставить в упражнениях.
 // Сначала — карточки со словами (с озвучкой), затем тест-очередь в трёх
-// форматах (выбор перевода, ввод по-английски, ввод по-русски). Старт —
-// 30 слов из списка; за каждое неверное слово в очередь добавляются ещё 5
-// слов из списка (когда список исчерпан — повторение уже отвеченных), а
-// пропущенное слово вернётся в конце очереди. Очередь закрывается только
-// безошибочными ответами — так открываются задания. Варианты перевода
-// равнозначны: «cold» — холод или холодно, засчитывается любой.
+// форматах (выбор перевода, ввод по-английски, ввод по-русски). Обязательная
+// часть — ровно 30 слов: за каждую ошибку пропущенное слово возвращается в
+// конец очереди вместе с 5 словами на повторение (уже отвеченными верно —
+// чтобы закрепить). Обязательная часть закрывается только безошибочными
+// ответами, после чего ученик выбирает: идти дальше по юниту — или доучить
+// остальные слова списка. Варианты перевода равнозначны: «cold» — холод или
+// холодно, засчитывается любой.
 
 type VocabQKind = 'EN_RU_CHOICE' | 'RU_EN_INPUT' | 'EN_RU_INPUT'
 
@@ -322,8 +323,8 @@ interface VocabQ {
   answer: string
 }
 
-const VOCAB_BASE_SIZE = 30 // стартовая очередь теста (минимум 30 слов)
-const VOCAB_PENALTY = 5 // сколько новых слов из списка добавляется за каждую ошибку
+const VOCAB_BASE_SIZE = 30 // обязательная часть теста (минимум 30 слов)
+const VOCAB_PENALTY = 5 // сколько слов на повторение добавляется за каждую ошибку
 
 function pickTranslation(word: VocabWord): string {
   const list = word.translations.length > 0 ? word.translations : ['']
@@ -382,19 +383,9 @@ function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, tr
   }
 }
 
-// Стартовая очередь теста: перемешиваем весь список и берём первые VOCAB_BASE_SIZE
-// слов; остаток списка — резерв, из которого штраф добавляет новые слова.
-function buildVocabQueue(
-  all: VocabWord[],
-  prevKindByTerm: Map<string, VocabQKind>,
-): { queue: VocabQ[]; remaining: VocabWord[]; translationsPool: string[] } {
-  const translationsPool = Array.from(new Set(all.flatMap((w) => w.translations)))
-  const shuffled = shuffleArr(all)
-  const base = shuffled.slice(0, Math.min(VOCAB_BASE_SIZE, shuffled.length))
-  const remaining = shuffled.slice(base.length)
-  const queue = base.map((w) => makeVocabQuestion(w, prevKindByTerm.get(w.term), translationsPool))
-  return { queue, remaining, translationsPool }
-}
+// Очередь теста собирается внутри VocabTestView: обязательная часть —
+// перемешанные первые VOCAB_BASE_SIZE слов списка, «остальные слова» —
+// резерв, который ученик может доучить по своему выбору (см. choice-экран).
 
 interface VocabTestProps {
   body: VocabTestBody
@@ -406,7 +397,10 @@ interface VocabTestProps {
 function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProps) {
   const settings = usePlayer((s) => s.settings)
   const words = body.words ?? []
-  const [stage, setStage] = useState<'study' | 'test' | 'done'>('study')
+  // stage: study → test (обязательные 30) → choice (выбор: доучить остальные или идти дальше) → done
+  const [stage, setStage] = useState<'study' | 'test' | 'choice' | 'done'>('study')
+  // phase: mandatory — обязательная тридцатка, extended — «остальные слова» по выбору ученика
+  const [phase, setPhase] = useState<'mandatory' | 'extended'>('mandatory')
   const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
   const [queue, setQueue] = useState<VocabQ[]>([])
   const [index, setIndex] = useState(0)
@@ -416,21 +410,31 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
   const [totalCorrect, setTotalCorrect] = useState(0)
   const [totalAnswered, setTotalAnswered] = useState(0)
   const [seenCount, setSeenCount] = useState(0) // уникальных слов встречено в тесте
+  const [mandatorySize, setMandatorySize] = useState(Math.min(VOCAB_BASE_SIZE, words.length))
   const correctTerms = useRef<Set<string>>(new Set())
-  const remainingWords = useRef<VocabWord[]>([])
+  // «Остальные слова» списка (после обязательной тридцатки) — state, потому что
+  // их количество показывается на choice/done-экранах
+  const [remainingWords, setRemainingWords] = useState<VocabWord[]>([])
   const translationsPool = useRef<string[]>([])
   const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
 
   const soundOn = settings.sound
   const q = queue[index]
 
+  // Очередь из списка слов: перемешиваем и делаем вопросы (формат отличается от прошлого)
+  const makeQueue = (list: VocabWord[]) =>
+    shuffleArr(list).map((w) => makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current))
+
   const startTest = () => {
     correctTerms.current = new Set()
     prevKindByTerm.current = new Map()
-    const { queue: first, remaining, translationsPool: pool } = buildVocabQueue(words, prevKindByTerm.current)
-    translationsPool.current = pool
-    remainingWords.current = remaining
-    setQueue(first)
+    translationsPool.current = Array.from(new Set(words.flatMap((w) => w.translations)))
+    const shuffled = shuffleArr(words)
+    const base = shuffled.slice(0, Math.min(VOCAB_BASE_SIZE, shuffled.length))
+    setRemainingWords(shuffled.slice(base.length))
+    setMandatorySize(base.length)
+    setPhase('mandatory')
+    setQueue(makeQueue(base))
     setIndex(0)
     setQPhase('answering')
     setSelected(null)
@@ -443,10 +447,23 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
     if (soundOn) sfx.start()
   }
 
-  // Штраф за ошибку: в конец очереди добавляются VOCAB_PENALTY новых слов из
-  // списка (когда список исчерпан — повторение уже отвеченных верно), а
-  // пропущенное слово вернётся ещё раз в конце очереди. Очередь закрывается
-  // только безошибочным ответом на каждое слово.
+  // Выбор на choice-экране: доучить остальные слова списка (после обязательной тридцатки)
+  const startExtended = () => {
+    setPhase('extended')
+    setQueue(makeQueue(remainingWords))
+    setIndex(0)
+    setQPhase('answering')
+    setSelected(null)
+    setTyped('')
+    setReveal(null)
+    setStage('test')
+    if (soundOn) sfx.start()
+  }
+
+  // Штраф за ошибку: пропущенное слово возвращается в конец очереди, а вместе
+  // с ним добавляются VOCAB_PENALTY слов на повторение — из уже отвеченных
+  // верно (закрепление). Новые слова из «остатка» списка не подключаются:
+  // обязательная часть всегда ровно 30 слов, остальное — по выбору ученика.
   const applyPenalty = (missedTerm: string) => {
     const pending = new Set(queue.map((x) => x.term))
     const added: VocabQ[] = []
@@ -454,15 +471,9 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
       if (pending.has(w.term) || added.some((x) => x.term === w.term)) return
       added.push(makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current))
     }
-    while (added.length < VOCAB_PENALTY && remainingWords.current.length > 0) {
-      const nextWord = remainingWords.current.shift()
-      if (nextWord) take(nextWord)
-    }
-    if (added.length < VOCAB_PENALTY) {
-      for (const w of shuffleArr(words.filter((x) => correctTerms.current.has(x.term)))) {
-        if (added.length >= VOCAB_PENALTY) break
-        take(w)
-      }
+    for (const w of shuffleArr(words.filter((x) => correctTerms.current.has(x.term)))) {
+      if (added.length >= VOCAB_PENALTY) break
+      take(w)
     }
     const missedWord = words.find((w) => w.term === missedTerm)
     if (missedWord) {
@@ -505,8 +516,15 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
       return
     }
     // Очередь исчерпана: все пропущенные слова возвращались и закрыты без ошибок
-    setStage('done')
-    onFinish(totalCorrect, totalAnswered)
+    if (phase === 'mandatory') {
+      // Обязательная тридцатка закрыта: шаг засчитан — дальше выбор ученика
+      setStage('choice')
+      onFinish(totalCorrect, totalAnswered)
+    } else {
+      // Доучены остальные слова — весь список освоен
+      setStage('done')
+      onFinish(totalCorrect, totalAnswered)
+    }
     if (soundOn) sfx.finish()
   }
 
@@ -559,31 +577,80 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
           onClick={startTest}
           className="h-12 w-full rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
         >
-          Пройти тест слов →
+          Пройти тест: {Math.min(VOCAB_BASE_SIZE, words.length)} {pluralRu(Math.min(VOCAB_BASE_SIZE, words.length), 'обязательное слово', 'обязательных слова', 'обязательных слов')} →
         </Button>
       </div>
     )
   }
 
-  // ── Этап 3: очередь закрыта без ошибок ──
-  if (stage === 'done') {
+  // ── Этап выбора: обязательная часть пройдена — доучить остальные или идти дальше ──
+  if (stage === 'choice') {
     const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+    const rest = remainingWords.length
     return (
       <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
         <div className="text-5xl" aria-hidden>
-          {pct >= 80 ? '🔤' : '💪'}
+          🎓
         </div>
-        <h3 className="mt-2 text-xl font-black text-gray-900">Все слова отвечены!</h3>
+        <h3 className="mt-2 text-xl font-black text-gray-900">Обязательные слова пройдены!</h3>
         <p className="mt-1 font-bold text-gray-600">
-          Слов пройдено: {seenCount} из {words.length}
+          Выучено слов: {mandatorySize} · верных ответов: {totalCorrect} из {totalAnswered} ({pct}%)
         </p>
-        <p className="mt-1 text-sm text-gray-400">Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%)</p>
-        <p className="mt-2 text-sm font-semibold text-teal-700">Теперь эти слова встретятся в заданиях юнита.</p>
+        {rest > 0 ? (
+          <p className="mt-2 text-sm font-semibold text-gray-500">
+            В списке ещё {rest} {pluralRu(rest, 'слово', 'слова', 'слов')} — они тоже встречаются в заданиях и в игре «броуГалли». Доучите их сейчас или вернитесь к этому шагу позже.
+          </p>
+        ) : (
+          <p className="mt-2 text-sm font-semibold text-gray-500">Это были все слова списка — отлично!</p>
+        )}
+        <div className="mt-4 flex flex-col gap-2">
+          {rest > 0 && (
+            <Button
+              onClick={startExtended}
+              className="h-12 w-full rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
+            >
+              Выучить остальные {rest} {pluralRu(rest, 'слово', 'слова', 'слов')} →
+            </Button>
+          )}
+          <Button
+            onClick={() => setStage('done')}
+            variant="outline"
+            className="h-12 w-full rounded-2xl font-black text-teal-700 hover:bg-teal-50"
+          >
+            Идти дальше по юниту
+          </Button>
+        </div>
       </div>
     )
   }
 
-  // ── Этап 2: тест-очередь (растёт на VOCAB_PENALTY слов за каждую ошибку) ──
+  // ── Этап завершения: весь список освоен или ученик выбрал идти дальше ──
+  if (stage === 'done') {
+    const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
+    const rest = remainingWords.length
+    const learnedAll = phase === 'extended' || rest === 0
+    return (
+      <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
+        <div className="text-5xl" aria-hidden>
+          {learnedAll ? '🎓' : '💪'}
+        </div>
+        <h3 className="mt-2 text-xl font-black text-gray-900">{learnedAll ? 'Все слова выучены!' : 'Обязательные слова пройдены!'}</h3>
+        <p className="mt-1 font-bold text-gray-600">
+          Слов пройдено: {seenCount} из {words.length}
+        </p>
+        <p className="mt-1 text-sm text-gray-400">Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%)</p>
+        {learnedAll ? (
+          <p className="mt-2 text-sm font-semibold text-teal-700">Теперь эти слова встретятся в заданиях юнита.</p>
+        ) : (
+          <p className="mt-2 text-sm font-semibold text-teal-700">
+            Идите дальше по юниту. Остальные {rest} {pluralRu(rest, 'слово', 'слова', 'слов')} можно доучить позже — вернитесь к шагу «Слова».
+          </p>
+        )}
+      </div>
+    )
+  }
+
+  // ── Этап теста: очередь закрывается только безошибочными ответами ──
   if (!q) {
     return (
       <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
@@ -608,12 +675,12 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
     <div className="space-y-3">
       <div className="flex items-center justify-between rounded-2xl bg-teal-50/80 px-4 py-2 text-xs font-black text-teal-700">
         <span>
-          Слово {index + 1} из {queue.length} · в списке {words.length}
+          {phase === 'mandatory' ? 'Обязательные слова' : 'Остальные слова'} · слово {index + 1} из {queue.length}
         </span>
         <span>✓ {totalCorrect}</span>
       </div>
       <p className="px-1 text-[11px] font-semibold text-gray-400">
-        За ошибку в очередь добавятся ещё {VOCAB_PENALTY} слов из списка, а пропущенное слово вернётся в конце.
+        За ошибку пропущенное слово вернётся в конце очереди вместе с {VOCAB_PENALTY} словами на повторение.
       </p>
       <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
         <QuestionCard
@@ -637,7 +704,7 @@ function VocabTestView({ body, speechLang, speechRate, onFinish }: VocabTestProp
         {qPhase === 'revealed' && reveal && (
           <QuizReveal
             reveal={reveal}
-            nextLabel={index + 1 >= queue.length ? 'Завершить тест' : 'Далее →'}
+            nextLabel={index + 1 >= queue.length ? (phase === 'mandatory' ? 'Завершить обязательную часть' : 'Завершить тест') : 'Далее →'}
             onNext={next}
           />
         )}
@@ -877,6 +944,15 @@ function shuffleArr<T>(arr: T[]): T[] {
     ;[a[i], a[j]] = [a[j], a[i]]
   }
   return a
+}
+
+// Русское склонение существительного после числа: 1 слово / 2 слова / 5 слов
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return one
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
+  return many
 }
 
 /**
