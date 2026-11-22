@@ -11,7 +11,7 @@ import type {
   BroccoliListSummary,
   BroccoliListDetail,
 } from './types'
-import type { ServerStats, BunDto, PublicProfile } from './player'
+import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
 import type { RivalrySummary } from './server/rivalry'
 import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
@@ -210,12 +210,17 @@ export const api = {
   // и «Мои списки» надо восстановить из localStorage-бэкапа.
   getDbEpoch: () => json<{ epoch: string }>('/api/db-epoch'),
 
-  // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд
-  recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string }) =>
+  // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд.
+  // bip: false — засчитать только юнит без бипки (дозасчитывание задним числом).
+  recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string; bip?: boolean }) =>
     json<{ stats: ServerStats; countedToday: boolean; streak: number; bun: BunDto | null }>(
       '/api/player/study-streak',
       { method: 'POST', body: JSON.stringify(data) },
     ),
+
+  // Прогресс по курсам: сколько юнитов пройдено в каждом (графы в профиле)
+  getPlayerUnitsProgress: (playerId: string) =>
+    json<UnitsProgress>(`/api/player/units-progress?playerId=${encodeURIComponent(playerId)}`),
 
   // Публичный профиль игрока (для просмотра через ладдер)
   getPlayerProfile: (playerId: string) =>

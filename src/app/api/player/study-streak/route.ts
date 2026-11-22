@@ -3,6 +3,7 @@ import { recordStudyDay } from '@/lib/server/players'
 
 // POST /api/player/study-streak — отметить учебный день (юнит пройден).
 // Один день = одна бипка; стрик в 30 бипок подряд выдаёт булочку Галлины.
+// bip: false — засчитать только юнит без бипки (дозасчитывание задним числом).
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as {
@@ -10,12 +11,14 @@ export async function POST(req: NextRequest) {
       name?: string
       avatar?: string
       unitId?: string
+      bip?: boolean
     }
     const result = await recordStudyDay({
       playerId: String(body.playerId ?? ''),
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       unitId: body.unitId ? String(body.unitId) : undefined,
+      bip: body.bip === false ? false : true,
     })
     return NextResponse.json(result)
   } catch (e) {

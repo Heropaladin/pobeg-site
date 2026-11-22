@@ -1333,6 +1333,33 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
       .catch(() => undefined)
   }, [unit.id, toast])
 
+  // ── Дозасчитывание юнита «задним числом» ──
+  // Юниты, пройденные до появления счётчика (или на другом устройстве), при
+  // открытии полностью завершённого урока отправляем на сервер без бипки
+  // (bip: false) — раз в жизни на этом устройстве, сервер сам не задвоит.
+  useEffect(() => {
+    const flagKey = `idioma-unit-counted-${unit.id}`
+    const isFullyDone = steps.length > 0 && initial.completed.length >= steps.length
+    if (!isFullyDone) return
+    try {
+      if (localStorage.getItem(flagKey)) return
+      const p = usePlayer.getState().profile
+      api
+        .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id, bip: false })
+        .then((res) => {
+          applyServerStats(res.stats)
+          try {
+            localStorage.setItem(flagKey, '1')
+          } catch {
+            // ignore
+          }
+        })
+        .catch(() => undefined)
+    } catch {
+      // localStorage недоступен — дозасчитывание пропускаем
+    }
+  }, [])
+
   const goNext = useCallback(() => {
     markCompleted(current)
     // Завершение последнего шага = юнит пройден → учебный день в копилку бипок

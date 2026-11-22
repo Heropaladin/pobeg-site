@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { effectiveBunsEarned } from '@/lib/server/players'
+import { effectiveBunsEarned, effectiveStudyStreak } from '@/lib/server/players'
 
 // GET /api/leaderboard?mode=ranked|rating|xp|bips|bipsBest|units|words — таблица лидеров
 const MODES = ['ranked', 'rating', 'xp', 'bips', 'bipsBest', 'units', 'words'] as const
@@ -69,7 +69,8 @@ export async function GET(req: NextRequest) {
         mmr: p.mmr,
         demotionShield: p.demotionShield,
         promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins, losses: p.promoLosses } : null,
-        studyStreak: p.studyStreak,
+        // эффективный стрик: пропущенный день обнуляет серию даже без захода игрока
+        studyStreak: effectiveStudyStreak(p),
         bestStudyStreak: p.bestStudyStreak,
         bips: p.bips,
         unitsCompleted: p.unitsCompleted,

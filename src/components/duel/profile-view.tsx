@@ -18,7 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
-import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer } from '@/lib/player'
+import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
@@ -27,7 +27,7 @@ import { AvatarView } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
+import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -61,6 +61,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   }
   // Соперничество в дуэлях: дневные счёты с соперниками, желанные бипки, булочки-желания
   const [rivalry, setRivalry] = useState<RivalrySummary | null>(null)
+  // Прогресс по курсам: сколько юнитов пройдено в каждом (графы учебного прогресса)
+  const [unitsProgress, setUnitsProgress] = useState<UnitsProgress | null>(null)
   const profileId = profile.id
 
   useEffect(() => {
@@ -73,6 +75,22 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       })
       .catch(() => {
         if (alive) setRivalry({ rivals: [], rivalryBuns: [] })
+      })
+    return () => {
+      alive = false
+    }
+  }, [mounted, profileId])
+
+  useEffect(() => {
+    if (!mounted) return
+    let alive = true
+    api
+      .getPlayerUnitsProgress(profileId)
+      .then((res) => {
+        if (alive) setUnitsProgress(res)
+      })
+      .catch(() => {
+        if (alive) setUnitsProgress({ total: 0, courses: [] })
       })
     return () => {
       alive = false
@@ -258,6 +276,46 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
       </div>
+
+      {/* Юниты по курсам: всего изучено + разбивка по каждому курсу (новый курс появится сразу) */}
+      <section className="mt-5" aria-label="Юниты по курсам">
+        <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+          <BookOpen className="h-5 w-5 text-teal-500" /> Юниты по курсам
+        </h2>
+        <p className="mb-2 text-xs font-semibold text-gray-500">
+          Сколько юнитов пройдено в каждом курсе. Создадите новый курс — графа появится здесь же.
+        </p>
+        {unitsProgress === null ? (
+          <div className="rounded-2xl border border-teal-100 bg-white p-4 text-center text-sm font-bold text-gray-400">
+            Загрузка…
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between rounded-2xl bg-teal-50 px-4 py-3 text-sm font-black text-teal-800">
+              <span>📗 Юнитов всего изучено</span>
+              <span className="text-base">{unitsProgress.total}</span>
+            </div>
+            {unitsProgress.courses.map((c) => (
+              <div key={c.courseId} className="rounded-2xl border border-orange-100 bg-white px-4 py-3">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="min-w-0 truncate font-bold text-gray-800">
+                    <span aria-hidden>{c.emoji}</span> {c.name}
+                  </span>
+                  <span className="shrink-0 font-black text-teal-600">
+                    {c.done} из {c.total} {pluralRu(c.total, ['юнита', 'юнитов', 'юнитов'])}
+                  </span>
+                </div>
+                <Progress value={c.total > 0 ? (c.done / c.total) * 100 : 0} className="mt-2 h-2 bg-orange-100 [&>div]:bg-teal-500" aria-label={`Прогресс курса ${c.name}`} />
+              </div>
+            ))}
+            {unitsProgress.courses.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+                Пока нет ни одного курса.
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* Склад булочек Галлины: 4 именные булочки, заполняются цветом от стрика бипок */}
       <section className="mt-5" aria-label="Склад булочек Галлины">

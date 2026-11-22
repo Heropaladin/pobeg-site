@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { ensurePlayer, ensureBuns, toPublicPlayerDto } from '@/lib/server/players'
+import { ensurePlayer, ensureBuns, toPublicPlayerDto, recountUnitsProgress } from '@/lib/server/players'
 
 // POST /api/player/restore — восстановление профиля после сброса серверной базы.
 // Клиент хранит снапшот статистики в localStorage и присылает его, если серверная
@@ -42,6 +42,11 @@ export async function POST(req: NextRequest) {
     const promoBestOf = clampInt((s.promo as Record<string, unknown> | undefined)?.bestOf, 0, 5)
     const promoOk = promoBestOf === 3 || promoBestOf === 5
 
+    // Учебный прогресс: восстанавливаем список пройденных юнитов из бэкапа и
+    // пересчитываем счётчики (unitsCompleted, wordsLearned) из него — чтобы
+    // «Юнитов пройдено» и «Слов выучено» не обнулились при деплое
+    const progress = await recountUnitsProgress(s.unitsDone)
+
     const updated = await db.playerStats.update({
       where: { id: row.id },
       data: {
@@ -59,6 +64,9 @@ export async function POST(req: NextRequest) {
         bestStudyStreak: clampInt(s.bestStudyStreak, 0, 100_000),
         bips: clampInt(s.bips, 0, 100_000),
         bunsEarned: clampInt(s.bunsEarned, 0, 100),
+        unitsDone: progress.unitsDone,
+        unitsCompleted: progress.unitsCompleted,
+        wordsLearned: progress.wordsLearned,
         rankLeague: clampInt(s.rankLeague, 0, 3),
         rankDiv: clampInt(s.rankDiv, 0, 3),
         lp: clampInt(s.lp, 0, 500),

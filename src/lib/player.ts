@@ -321,6 +321,19 @@ export interface ServerStats {
   // ── Для клиентского бэкапа/восстановления профиля ──
   lastStudyDay?: string // последний учебный день (UTC YYYY-MM-DD)
   createdAt?: string // когда создана строка на сервере (детект сброса базы)
+  unitsDone?: string[] // id пройденных юнитов — восстанавливаются при сбросе базы
+}
+
+// Прогресс по курсам: сколько юнитов пройдено в каждом (графы профиля)
+export interface UnitsProgress {
+  total: number
+  courses: {
+    courseId: string
+    name: string
+    emoji: string
+    done: number
+    total: number
+  }[]
 }
 
 // Булочка Галлины (DTO с сервера)
