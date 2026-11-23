@@ -14,7 +14,7 @@ async function main() {
   const response = await zai.images.generations.edit({
     prompt:
       'Transform this photo into an Apple Memoji style 3D cartoon emoji avatar character. Keep the same recognizable features: young man with wide happy smile showing teeth, black baseball cap worn forward, black rectangular glasses, light stubble beard, dark red t-shirt, dark navy blue jacket worn open, black backpack strap over shoulder. Glossy 3D memoji character like Apple emoji style, big head slightly oversized, friendly cheerful expression, pure white background, upper body portrait, centered composition, soft studio lighting, high quality',
-    images: [{ url: dataUrl }],
+    image: dataUrl,
     size: '1024x1024',
   })
 

@@ -46,22 +46,38 @@ export async function GET(req: NextRequest) {
     take,
   })
 
-  if (mode === 'bips') {
-    players.sort((a, b) => {
-      const ea = effectiveStudyStreak(a)
-      const eb = effectiveStudyStreak(b)
-      if (ea !== eb) return eb - ea
-      return b.bestStudyStreak - a.bestStudyStreak
+  // Гигиена БД: если у кого-то из выборки стрик «просрочен» (человек не заходил,
+  // последний учебный день старше вчерашнего) — обнуляем серию прямо в базе.
+  // Так бипки скидываются, даже если игрок больше никогда не откроет приложение:
+  // ни один путь (ладдер, профиль, восстановление) не увидит устаревшее значение.
+  // bips/bestStudyStreak/bunsEarned не трогаем — они не сбрасываются по правилам.
+  const staleIds = players
+    .filter((p) => (Number(p.studyStreak) || 0) > 0 && effectiveStudyStreak(p) === 0)
+    .map((p) => p.id)
+  if (staleIds.length > 0) {
+    await db.playerStats.updateMany({
+      where: { id: { in: staleIds } },
+      data: { studyStreak: 0, lastStudyDay: '' },
     })
-    players.length = Math.min(players.length, 50)
+  }
+
+  // Вкладка «Бипки» (текущая серия): оставляем только живые стрики — у кого серия
+  // слетела из-за пропущенного дня, место в списке не занимают (их рекорд виден
+  // во вкладке «Рекорд бипок»). Так человек, который не заходит, не висит в топе.
+  let board = players
+  if (mode === 'bips') {
+    board = players
+      .filter((p) => effectiveStudyStreak(p) > 0)
+      .sort((a, b) => effectiveStudyStreak(b) - effectiveStudyStreak(a) || b.bestStudyStreak - a.bestStudyStreak)
+      .slice(0, 50)
   }
 
   // Булочки Галлины у лидеров: заработанные булочки (не сбрасываются при обрыве стрика)
-  const bunsById = new Map(players.map((p) => [p.id, effectiveBunsEarned(p)]))
+  const bunsById = new Map(board.map((p) => [p.id, effectiveBunsEarned(p)]))
 
   return NextResponse.json({
     mode,
-    players: players.map((p, i) => {
+    players: board.map((p, i) => {
       const promoBestOf = Number(p.promoBestOf) || 0
       return {
         rank: i + 1,

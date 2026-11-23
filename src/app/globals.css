@@ -163,6 +163,59 @@
   animation: emote-pop 1.9s ease-out forwards;
 }
 
+/* ─── Рамка «Кошки»: котики ходят по кругу вокруг аватара ─────────────────────
+   .cat-orbit — само кольцо медленно вращается;
+   .cat-upright — каждый котик вращается обратно (остаётся вертикальным);
+   .cat-bob — лёгкие прыжки в такт шагам. Углы передаются через --cat-a. */
+
+.cat-orbit {
+  animation: cat-orbit-spin 14s linear infinite;
+}
+
+@keyframes cat-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cat-upright {
+  animation: cat-upright-spin 14s linear infinite;
+}
+
+@keyframes cat-upright-spin {
+  from {
+    transform: rotate(var(--cat-a, 0deg));
+  }
+  to {
+    transform: rotate(calc(var(--cat-a, 0deg) - 360deg));
+  }
+}
+
+.cat-bob {
+  animation: cat-bob-hop 0.55s ease-in-out infinite alternate;
+}
+
+@keyframes cat-bob-hop {
+  from {
+    transform: translateY(-12%);
+  }
+  to {
+    transform: translateY(12%);
+  }
+}
+
+/* Уважаем настройку «меньше движения»: котики замирают по кругу */
+@media (prefers-reduced-motion: reduce) {
+  .cat-orbit,
+  .cat-upright,
+  .cat-bob {
+    animation: none;
+  }
+}
+
 @keyframes fx-fall {
   0% {
     transform: translateY(-10vh) rotate(0deg);

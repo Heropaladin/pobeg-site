@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 
 const QUESTION_TYPES = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
@@ -141,7 +142,11 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'Нет полей для обновления' }, { status: 400 })
     }
 
-    const question = await db.question.update({ where: { id }, data })
+    // options: null внутри data — для Prisma превращаем в DbNull (SQL NULL для Json?-поля)
+    const question = await db.question.update({
+      where: { id },
+      data: { ...data, options: data.options === null ? Prisma.DbNull : data.options },
+    })
     return NextResponse.json({ question })
   } catch {
     return NextResponse.json({ error: 'Не удалось обновить вопрос' }, { status: 500 })

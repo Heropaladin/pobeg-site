@@ -23,7 +23,7 @@ import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
-import { AvatarView } from './player-avatar'
+import { AvatarView, CatRing } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { useToast } from '@/hooks/use-toast'
@@ -198,12 +198,24 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
       {/* Аватар, лига, уровень */}
       <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
-        <div
-          className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
-          aria-hidden
-        >
-          <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
-        </div>
+        {/* Рамка «Кошки»: котики ходят по кругу вокруг аватара */}
+        {profile.frame === 'frame-cats' ? (
+          <div className="relative mx-auto grid h-24 w-24 place-items-center text-6xl" aria-hidden>
+            <span className="absolute inset-0 grid place-items-center overflow-hidden rounded-full bg-orange-50 ring-4 ring-orange-200">
+              <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+            </span>
+            <span className="absolute -inset-[20%] z-10">
+              <CatRing />
+            </span>
+          </div>
+        ) : (
+          <div
+            className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
+            aria-hidden
+          >
+            <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
           <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
             <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.totalXp} XP
@@ -437,12 +449,24 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
                 }`}
               >
                 <span
-                  className={`relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl text-3xl ${
-                    item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'
+                  className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl text-3xl ${
+                    item.type === 'frame' && item.data === 'frame-cats'
+                      ? 'overflow-visible bg-orange-50'
+                      : `overflow-hidden ${item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'}`
                   }`}
                   aria-hidden
                 >
-                  <AvatarView avatar={item.preview} fill={isImageAvatar(item.preview)} />
+                  {item.type === 'frame' && item.data === 'frame-cats' ? (
+                    // Живая мини-превьюшка: котики уже бегают по кругу прямо в карточке магазина
+                    <>
+                      <span className="absolute inset-1 rounded-full bg-white ring-2 ring-orange-200" />
+                      <span className="absolute -inset-[6%] z-10">
+                        <CatRing />
+                      </span>
+                    </>
+                  ) : (
+                    <AvatarView avatar={item.preview} fill={isImageAvatar(item.preview)} />
+                  )}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{item.name}</div>

@@ -16,6 +16,8 @@ export interface ShopItem {
 
 export const FRAME_STYLES: Record<string, { className: string; label: string }> = {
   'frame-none': { className: '', label: 'Без рамки' },
+  // Рамка «Кошки» рисуется компонентом CatRing (котики ходят по кругу) — css-класс не нужен
+  'frame-cats': { className: '', label: 'Кошки' },
   'frame-gold': {
     className: 'ring-[3px] ring-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.55)]',
     label: 'Золотая',
@@ -58,6 +60,8 @@ export const IMAGE_AVATARS: { id: string; path: string; name: string; price?: nu
   { id: 'img-fluffy', path: '/avatars/fluffy.png', name: 'Пушистик' },
   { id: 'img-night-walker', path: '/avatars/night-walker.png', name: 'Ночной странник' },
   { id: 'img-gaara', path: '/avatars/gaara.png', name: 'Гаара', price: 1000 },
+  { id: 'img-moomin', path: '/avatars/moomin.png', name: 'Муми-тролль' },
+  { id: 'img-little-my', path: '/avatars/little-my.png', name: 'Маленькая Мю' },
 ]
 
 export const IMAGE_AVATAR_PRICE = 500
@@ -135,6 +139,15 @@ export const SHOP_ITEMS: ShopItem[] = [
     desc: 'Пульсирующий неон для самых стильных',
     data: 'frame-neon',
     preview: '💎',
+  },
+  {
+    id: 'frame-cats',
+    type: 'frame',
+    name: 'Рамка из кошек',
+    price: 750,
+    desc: 'Котики ходят по кругу вокруг аватара',
+    data: 'frame-cats',
+    preview: '🐱',
   },
   {
     id: 'fx-confetti',
