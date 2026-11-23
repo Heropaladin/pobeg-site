@@ -13,6 +13,8 @@ export async function GET(req: NextRequest) {
     xp: [{ totalXp: 'desc' as const }, { wins: 'desc' as const }],
     rating: [{ rating: 'desc' as const }, { wins: 'desc' as const }],
     // Бипки: текущая серия учёбы (сбрасывается при пропуске дня)…
+    // сортируем по ЭФФЕКТИВНОМУ стрику в памяти ниже: игрок, который не заходил
+    // и пропустил дни, не должен висеть в топе по устаревшему значению из БД
     bips: [{ studyStreak: 'desc' as const }, { bestStudyStreak: 'desc' as const }],
     // …и рекорд: стрик мог сорваться, но лучшая серия осталась
     bipsBest: [{ bestStudyStreak: 'desc' as const }, { studyStreak: 'desc' as const }],
@@ -21,6 +23,10 @@ export async function GET(req: NextRequest) {
     // Ранговый ладдер: лига → дивизион → LP → скрытый mmr
     ranked: [{ rankLeague: 'desc' as const }, { rankDiv: 'desc' as const }, { lp: 'desc' as const }, { mmr: 'desc' as const }, { wins: 'desc' as const }],
   }
+
+  // Для «Бипок» берём расширенный пул (топ-150 по сырой серии из БД) и
+  // пересортировываем по эффективному стрику — пропущенные дни обнуляют место.
+  const take = mode === 'bips' ? 150 : 50
 
   const players = await db.playerStats.findMany({
     // Показываем только тех, кто уже проявил активность (иначе на доске шум из «пустых» профилей)
@@ -37,8 +43,18 @@ export async function GET(req: NextRequest) {
       ],
     },
     orderBy: orderBy[mode] ?? orderBy.ranked,
-    take: 50,
+    take,
   })
+
+  if (mode === 'bips') {
+    players.sort((a, b) => {
+      const ea = effectiveStudyStreak(a)
+      const eb = effectiveStudyStreak(b)
+      if (ea !== eb) return eb - ea
+      return b.bestStudyStreak - a.bestStudyStreak
+    })
+    players.length = Math.min(players.length, 50)
+  }
 
   // Булочки Галлины у лидеров: заработанные булочки (не сбрасываются при обрыве стрика)
   const bunsById = new Map(players.map((p) => [p.id, effectiveBunsEarned(p)]))

@@ -13,6 +13,7 @@ import {
   type BroccoliWaveClear,
 } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
+import { localDayKey, localTzOffset } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { AvatarView } from './player-avatar'
 import { isImageAvatar } from '@/lib/shop'
@@ -262,7 +263,13 @@ export function BroccoliMatch({
       if (f.outcome === 'victory' && !streakRequestedRef.current) {
         streakRequestedRef.current = true
         api
-          .recordStudyDay({ playerId: myPlayerId, name: myName, avatar: myAvatar })
+          .recordStudyDay({
+            playerId: myPlayerId,
+            name: myName,
+            avatar: myAvatar,
+            localDay: localDayKey(),
+            tzOffset: localTzOffset(),
+          })
           .then((res) => {
             if (res.countedToday) {
               toast({

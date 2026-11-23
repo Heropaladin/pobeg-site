@@ -1,0 +1,722 @@
+     1→     1→'use client'
+     2→     2→
+     3→     3→import { useCallback, useEffect, useState } from 'react'
+     4→     4→import { Button } from '@/components/ui/button'
+     5→     5→import { Input } from '@/components/ui/input'
+     6→     6→import { Label } from '@/components/ui/label'
+     7→     7→import { Progress } from '@/components/ui/progress'
+     8→     8→import {
+     9→     9→  AlertDialog,
+    10→    10→  AlertDialogAction,
+    11→    11→  AlertDialogCancel,
+    12→    12→  AlertDialogContent,
+    13→    13→  AlertDialogDescription,
+    14→    14→  AlertDialogFooter,
+    15→    15→  AlertDialogHeader,
+    16→    16→  AlertDialogTitle,
+    17→    17→  AlertDialogTrigger,
+    18→    18→} from '@/components/ui/alert-dialog'
+    19→    19→import { api } from '@/lib/api'
+    20→    20→import { logoutAccount, useAuthState } from '@/lib/account'
+    21→    21→import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
+    22→    22→import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
+    23→    23→import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
+    24→    24→import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
+    25→    25→import { useMounted } from '@/lib/use-mounted'
+    26→    26→import { AvatarView } from './player-avatar'
+    27→    27→import { RankBadge, RankProgress } from './rank-badge'
+    28→    28→import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
+    29→    29→import { useToast } from '@/hooks/use-toast'
+    30→    30→import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
+    31→    31→
+    32→    32→const SHOP_TABS: { id: ShopItemType; label: string }[] = [
+    33→    33→  { id: 'avatar', label: 'Аватары' },
+    34→    34→  { id: 'frame', label: 'Рамки' },
+    35→    35→  { id: 'fx', label: 'Анимации' },
+    36→    36→  { id: 'pack', label: 'Эмодзи' },
+    37→    37→]
+    38→    38→
+    39→    39→export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'login') => void }) {
+    40→    40→  const mounted = useMounted()
+    41→    41→  const profile = usePlayer((s) => s.profile)
+    42→    42→  const history = usePlayer((s) => s.history)
+    43→    43→  const updateProfile = usePlayer((s) => s.updateProfile)
+    44→    44→  const resetProgress = usePlayer((s) => s.resetProgress)
+    45→    45→  const clearHistory = usePlayer((s) => s.clearHistory)
+    46→    46→  // Аккаунт: реактивное состояние (обновляется после входа/выхода из любого экрана)
+    47→    47→  const auth = useAuthState((s) => s.auth)
+    48→    48→  const [name, setName] = useState(profile.name)
+    49→    49→  const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
+    50→    50→  const [buying, setBuying] = useState<string | null>(null)
+    51→    51→  const [expanded, setExpanded] = useState<string | null>(null)
+    52→    52→  const { toast } = useToast()
+    53→    53→  const { buns, setBuns } = useMyBuns(mounted)
+    54→    54→
+    55→    55→  const handleLogout = () => {
+    56→    56→    logoutAccount()
+    57→    57→    toast({
+    58→    58→      title: 'Вы вышли из аккаунта',
+    59→    59→      description: 'Прогресс остался на сервере — войдите снова по имени и паролю.',
+    60→    60→    })
+    61→    61→  }
+    62→    62→  // Соперничество в дуэлях: дневные счёты с соперниками, желанные бипки, булочки-желания
+    63→    63→  const [rivalry, setRivalry] = useState<RivalrySummary | null>(null)
+    64→    64→  // Прогресс по курсам: сколько юнитов пройдено в каждом (графы учебного прогресса)
+    65→    65→  const [unitsProgress, setUnitsProgress] = useState<UnitsProgress | null>(null)
+    66→    66→  const profileId = profile.id
+    67→    67→
+    68→    68→  useEffect(() => {
+    69→    69→    if (!mounted) return
+    70→    70→    let alive = true
+    71→    71→    api
+    72→    72→      .getRivalry(profileId)
+    73→    73→      .then((res) => {
+    74→    74→        if (alive) setRivalry(res)
+    75→    75→      })
+    76→    76→      .catch(() => {
+    77→    77→        if (alive) setRivalry({ rivals: [], rivalryBuns: [] })
+    78→    78→      })
+    79→    79→    return () => {
+    80→    80→      alive = false
+    81→    81→    }
+    82→    82→  }, [mounted, profileId])
+    83→    83→
+    84→    84→  useEffect(() => {
+    85→    85→    if (!mounted) return
+    86→    86→    let alive = true
+    87→    87→    api
+    88→    88→      .getPlayerUnitsProgress(profileId)
+    89→    89→      .then((res) => {
+    90→    90→        if (alive) setUnitsProgress(res)
+    91→    91→      })
+    92→    92→      .catch(() => {
+    93→    93→        if (alive) setUnitsProgress({ total: 0, courses: [] })
+    94→    94→      })
+    95→    95→    return () => {
+    96→    96→      alive = false
+    97→    97→    }
+    98→    98→  }, [mounted, profileId])
+    99→    99→
+   100→   100→  useEffect(() => {
+   101→   101→    if (!mounted) return
+   102→   102→    api
+   103→   103→      .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
+   104→   104→      .then((res) => applyServerStats(res.stats))
+   105→   105→      .catch(() => undefined)
+   106→   106→     
+   107→   107→  }, [mounted])
+   108→   108→
+   109→   109→  const buy = useCallback(
+   110→   110→    async (itemId: string, cost: number) => {
+   111→   111→      setBuying(itemId)
+   112→   112→      try {
+   113→   113→        const res = await api.spendXp({
+   114→   114→          playerId: usePlayer.getState().profile.id,
+   115→   115→          name: usePlayer.getState().profile.name,
+   116→   116→          avatar: usePlayer.getState().profile.avatar,
+   117→   117→          itemId,
+   118→   118→          cost,
+   119→   119→        })
+   120→   120→        applyServerStats(res.stats)
+   121→   121→        // Авто-экипировка купленного
+   122→   122→        const item = SHOP_ITEMS.find((i) => i.id === itemId)
+   123→   123→        if (item?.type === 'frame') updateProfile({ frame: itemId })
+   124→   124→        if (item?.type === 'fx') updateProfile({ victoryFx: itemId })
+   125→   125→        if (item?.type === 'avatar') updateProfile({ avatar: item.data })
+   126→   126→        toast({ title: 'Покупка совершена!', description: `${item?.name} — теперь доступно` })
+   127→   127→      } catch (e) {
+   128→   128→        toast({
+   129→   129→          title: e instanceof Error ? e.message : 'Не удалось купить',
+   130→   130→          variant: 'destructive',
+   131→   131→        })
+   132→   132→      } finally {
+   133→   133→        setBuying(null)
+   134→   134→      }
+   135→   135→    },
+   136→   136→    [updateProfile, toast],
+   137→   137→  )
+   138→   138→
+   139→   139→  const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
+   140→   140→  const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
+   141→   141→  const shopItems = SHOP_ITEMS.filter((i) => i.type === shopTab)
+   142→   142→  const ownedSet = new Set(profile.ownedItems)
+   143→   143→  const rivals = rivalsSummary(history)
+   144→   144→
+   145→   145→  const premiumAvatars = shopItems.filter((i) => i.type === 'avatar')
+   146→   146→  const allAvatars = [...AVATARS, ...premiumAvatars.filter((i) => ownedSet.has(i.id)).map((i) => i.data)]
+   147→   147→
+   148→   148→  return (
+   149→   149→    <div className="mx-auto max-w-2xl px-4 pb-6">
+   150→   150→      <div className="mb-4 text-center">
+   151→   151→        <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
+   152→   152→      </div>
+   153→   153→
+   154→   154→      {/* Аккаунт: регистрация/вход/выход всегда под рукой */}
+   155→   155→      <div className="mb-3 rounded-3xl border border-teal-200 bg-white p-4 shadow-sm">
+   156→   156→        {auth ? (
+   157→   157→          <div className="flex flex-wrap items-center gap-3">
+   158→   158→            <BadgeCheck className="h-8 w-8 shrink-0 text-teal-600" />
+   159→   159→            <div className="min-w-0 flex-1">
+   160→   160→              <div className="truncate font-black text-gray-900">Аккаунт: {auth.username}</div>
+   161→   161→              <div className="text-xs font-semibold text-gray-400">
+   162→   162→                Прогресс хранится на сервере и доступен с любого устройства
+   163→   163→              </div>
+   164→   164→            </div>
+   165→   165→            <Button
+   166→   166→              variant="outline"
+   167→   167→              size="sm"
+   168→   168→              onClick={handleLogout}
+   169→   169→              className="h-10 rounded-full font-bold text-gray-500"
+   170→   170→            >
+   171→   171→              <LogOut className="mr-1 h-4 w-4" /> Выйти
+   172→   172→            </Button>
+   173→   173→          </div>
+   174→   174→        ) : (
+   175→   175→          <div>
+   176→   176→            <div className="flex items-center gap-2">
+   177→   177→              <CloudCog className="h-5 w-5 text-orange-500" />
+   178→   178→              <div className="font-black text-gray-900">Гостевой профиль</div>
+   179→   179→            </div>
+   180→   180→            <div className="mt-1 text-xs font-semibold text-gray-400">
+   181→   181→              Прогресс живёт только на этом устройстве. Создайте аккаунт, чтобы XP, бипки и булочки хранились на
+   182→   182→              сервере и были доступны с любого телефона или компьютера.
+   183→   183→            </div>
+   184→   184→            <div className="mt-3 grid grid-cols-2 gap-2">
+   185→   185→              <Button
+   186→   186→                onClick={() => onOpenAuth?.('create')}
+   187→   187→                className="h-10 rounded-2xl bg-teal-600 font-black text-white hover:bg-teal-700"
+   188→   188→              >
+   189→   189→                <UserPlus className="mr-1 h-4 w-4" /> Регистрация
+   190→   190→              </Button>
+   191→   191→              <Button onClick={() => onOpenAuth?.('login')} variant="outline" className="h-10 rounded-2xl font-bold">
+   192→   192→                <LogIn className="mr-1 h-4 w-4" /> Войти
+   193→   193→              </Button>
+   194→   194→            </div>
+   195→   195→          </div>
+   196→   196→        )}
+   197→   197→      </div>
+   198→   198→
+   199→   199→      {/* Аватар, лига, уровень */}
+   200→   200→      <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
+   201→   201→        <div
+   202→   202→          className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
+   203→   203→          aria-hidden
+   204→   204→        >
+   205→   205→          <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+   206→   206→        </div>
+   207→   207→        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
+   208→   208→          <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
+   209→   209→            <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.totalXp} XP
+   210→   210→          </span>
+   211→   211→          <RankBadge league={profile.rankLeague} division={profile.rankDiv} promo={profile.promo} size="lg" />
+   212→   212→          {profile.streak > 0 && (
+   213→   213→            <span className="rounded-full bg-orange-100 px-3 py-1 text-orange-600">🔥 серия: {profile.streak}</span>
+   214→   214→          )}
+   215→   215→          <span className="rounded-full bg-orange-50 px-3 py-1 text-orange-600">
+   216→   216→            💰 кошелёк: {profile.xp} XP
+   217→   217→          </span>
+   218→   218→        </div>
+   219→   219→        <div className="mx-auto mt-3 max-w-xs">
+   220→   220→          <RankProgress
+   221→   221→            league={profile.rankLeague}
+   222→   222→            division={profile.rankDiv}
+   223→   223→            lp={profile.lp}
+   224→   224→            promo={profile.promo}
+   225→   225→            demotionShield={profile.demotionShield}
+   226→   226→            compact
+   227→   227→          />
+   228→   228→        </div>
+   229→   229→        <div className="mx-auto mt-2 max-w-xs">
+   230→   230→          <Progress value={progress * 100} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" />
+   231→   231→          <div className="mt-1 text-[11px] font-bold text-gray-400">до уровня {level + 1}: {need - inLevel} XP</div>
+   232→   232→        </div>
+   233→   233→
+   234→   234→        <div className="mt-4 grid grid-cols-8 gap-1">
+   235→   235→          {allAvatars.map((a) => (
+   236→   236→            <button
+   237→   237→              key={a}
+   238→   238→              onClick={() => updateProfile({ avatar: a })}
+   239→   239→              aria-label="Выбрать аватар"
+   240→   240→              aria-pressed={profile.avatar === a}
+   241→   241→              className={`relative grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
+   242→   242→                profile.avatar === a ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
+   243→   243→              }`}
+   244→   244→            >
+   245→   245→              <AvatarView avatar={a} fill={isImageAvatar(a)} />
+   246→   246→            </button>
+   247→   247→          ))}
+   248→   248→        </div>
+   249→   249→
+   250→   250→        <div className="mx-auto mt-4 flex max-w-sm items-end gap-2">
+   251→   251→          <div className="flex-1 space-y-1.5 text-left">
+   252→   252→            <Label className="font-bold text-gray-700">Имя игрока</Label>
+   253→   253→            <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} className="h-11 rounded-2xl" />
+   254→   254→          </div>
+   255→   255→          <Button
+   256→   256→            onClick={() => {
+   257→   257→              updateProfile({ name: name.trim() || 'Игрок' })
+   258→   258→              toast({ title: 'Профиль сохранён' })
+   259→   259→            }}
+   260→   260→            className="h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+   261→   261→          >
+   262→   262→            <Save className="mr-1 h-4 w-4" /> Сохранить
+   263→   263→          </Button>
+   264→   264→        </div>
+   265→   265→      </div>
+   266→   266→
+   267→   267→      {/* Статистика */}
+   268→   268→      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+   269→   269→        <StatCard label="Дуэлей" value={profile.duelsPlayed} emoji="⚔️" />
+   270→   270→        <StatCard label="Побед" value={profile.duelsWon} emoji="🏆" />
+   271→   271→        <StatCard label="Спринт-рекорд" value={profile.bestSpeedrun} emoji="⏱" />
+   272→   272→        <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
+   273→   273→        <StatCard label="Бипок всего" value={profile.bips} emoji="⚡" />
+   274→   274→        <StatCard label="Стрик учёбы" value={profile.studyStreak} emoji="📅" />
+   275→   275→        <StatCard label="Рекорд бипок" value={profile.bestStudyStreak} emoji="🏆" />
+   276→   276→        <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
+   277→   277→        <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
+   278→   278→      </div>
+   279→   279→
+   280→   280→      {/* Юниты по курсам: всего изучено + разбивка по каждому курсу (новый курс появится сразу) */}
+   281→   281→      <section className="mt-5" aria-label="Юниты по курсам">
+   282→   282→        <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+   283→   283→          <BookOpen className="h-5 w-5 text-teal-500" /> Юниты по курсам
+   284→   284→        </h2>
+   285→   285→        <p className="mb-2 text-xs font-semibold text-gray-500">
+   286→   286→          Сколько юнитов пройдено в каждом курсе. Создадите новый курс — графа появится здесь же.
+   287→   287→        </p>
+   288→   288→        {unitsProgress === null ? (
+   289→   289→          <div className="rounded-2xl border border-teal-100 bg-white p-4 text-center text-sm font-bold text-gray-400">
+   290→   290→            Загрузка…
+   291→   291→          </div>
+   292→   292→        ) : (
+   293→   293→          <div className="space-y-2">
+   294→   294→            <div className="flex items-center justify-between rounded-2xl bg-teal-50 px-4 py-3 text-sm font-black text-teal-800">
+   295→   295→              <span>📗 Юнитов всего изучено</span>
+   296→   296→              <span className="text-base">{unitsProgress.total}</span>
+   297→   297→            </div>
+   298→   298→            {unitsProgress.courses.map((c) => (
+   299→   299→              <div key={c.courseId} className="rounded-2xl border border-orange-100 bg-white px-4 py-3">
+   300→   300→                <div className="flex items-center justify-between gap-3 text-sm">
+   301→   301→                  <span className="min-w-0 truncate font-bold text-gray-800">
+   302→   302→                    <span aria-hidden>{c.emoji}</span> {c.name}
+   303→   303→                  </span>
+   304→   304→                  <span className="shrink-0 font-black text-teal-600">
+   305→   305→                    {c.done} из {c.total} {pluralRu(c.total, ['юнита', 'юнитов', 'юнитов'])}
+   306→   306→                  </span>
+   307→   307→                </div>
+   308→   308→                <Progress value={c.total > 0 ? (c.done / c.total) * 100 : 0} className="mt-2 h-2 bg-orange-100 [&>div]:bg-teal-500" aria-label={`Прогресс курса ${c.name}`} />
+   309→   309→              </div>
+   310→   310→            ))}
+   311→   311→            {unitsProgress.courses.length === 0 && (
+   312→   312→              <div className="rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+   313→   313→                Пока нет ни одного курса.
+   314→   314→              </div>
+   315→   315→            )}
+   316→   316→          </div>
+   317→   317→        )}
+   318→   318→      </section>
+   319→   319→
+   320→   320→      {/* Склад булочек Галлины: 4 именные булочки, заполняются цветом от стрика бипок */}
+   321→   321→      <section className="mt-5" aria-label="Склад булочек Галлины">
+   322→   322→        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+   323→   323→          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+   324→   324→            <span aria-hidden>🥐</span> Склад булочек Галлины{' '}
+   325→   325→            <span className="text-sm font-bold text-gray-400">({buns?.filter((b) => b.unlocked).length ?? 0}/{BUN_SLOTS})</span>
+   326→   326→          </h2>
+   327→   327→          {profile.studyStreak > 0 && (
+   328→   328→            <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
+   329→   329→              ⚡ стрик: {profile.studyStreak} · до булочки: {BUN_STREAK_AT - (profile.studyStreak % BUN_STREAK_AT)}
+   330→   330→            </span>
+   331→   331→          )}
+   332→   332→        </div>
+   333→   333→        <p className="mb-2 text-xs font-semibold text-gray-500">
+   334→   334→          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡. Каждые {BUN_STREAK_AT} бипок подряд на склад
+   335→   335→          попадает новая булочка: Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури. Пока булочка серая — она ещё не
+   336→   336→          открыта, а по мере стрика картинка заполняется цветом. Награду (подарок) можно выбрать сразу для любой булочки — и
+   337→   337→          менять выбор, когда захотите.
+   338→   338→        </p>
+   339→   339→        {buns === null ? (
+   340→   340→          <div className="rounded-2xl border border-orange-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
+   341→   341→        ) : (
+   342→   342→          <BunsSection
+   343→   343→            buns={buns}
+   344→   344→            editable
+   345→   345→            studyStreak={profile.studyStreak}
+   346→   346→            onChanged={(bun) => setBuns((prev) => (prev ?? []).map((b) => (b.id === bun.id ? bun : b)))}
+   347→   347→          />
+   348→   348→        )}
+   349→   349→      </section>
+   350→   350→
+   351→   351→      {/* Соперничество в дуэлях: дневные победы, желанные бипки, булочка за 7-дневный цикл */}
+   352→   352→      <section className="mt-5" aria-label="Соперничество в дуэлях">
+   353→   353→        <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+   354→   354→          <Swords className="h-5 w-5 text-purple-500" /> Соперничество в дуэлях
+   355→   355→        </h2>
+   356→   356→        <p className="mb-2 text-xs font-semibold text-gray-500">
+   357→   357→          Кто за день одержит больше побед в дуэлях с конкретным соперником — получает желанную бипку ⚡. Через 7 дней
+   358→   358→          с первой дуэли у кого больше желанных бипок — забирает булочку Галлины и загадывает желание. Нажмите на
+   359→   359→          булочку, чтобы вписать желание.
+   360→   360→        </p>
+   361→   361→        {rivalry === null ? (
+   362→   362→          <div className="rounded-2xl border border-purple-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
+   363→   363→        ) : (
+   364→   364→          <>
+   365→   365→            {rivalry.rivals.length === 0 ? (
+   366→   366→              <div className="rounded-2xl border border-dashed border-purple-200 bg-purple-50/40 p-4 text-center text-xs font-semibold text-gray-500">
+   367→   367→                Пока нет соперников. Проведите дуэль — и здесь появится дневной счёт побед и гонка за булочку Галлины.
+   368→   368→              </div>
+   369→   369→            ) : (
+   370→   370→              <div className="space-y-2">
+   371→   371→                {rivalry.rivals.map((r) => (
+   372→   372→                  <RivalCard key={r.playerId} r={r} />
+   373→   373→                ))}
+   374→   374→              </div>
+   375→   375→            )}
+   376→   376→
+   377→   377→            {rivalry.rivalryBuns.length > 0 && (
+   378→   378→              <div className="mt-3">
+   379→   379→                <h3 className="mb-2 text-sm font-black text-gray-900">
+   380→   380→                  🥐 Булочки за соперничество ({rivalry.rivalryBuns.length})
+   381→   381→                </h3>
+   382→   382→                <RivalryBunsSection
+   383→   383→                  buns={rivalry.rivalryBuns}
+   384→   384→                  editable
+   385→   385→                  onChanged={(bun) =>
+   386→   386→                    setRivalry((prev) =>
+   387→   387→                      prev
+   388→   388→                        ? {
+   389→   389→                            ...prev,
+   390→   390→                            rivalryBuns: prev.rivalryBuns.map((b) => (b.id === bun.id ? bun : b)),
+   391→   391→                          }
+   392→   392→                        : prev,
+   393→   393→                    )
+   394→   394→                  }
+   395→   395→                />
+   396→   396→              </div>
+   397→   397→            )}
+   398→   398→          </>
+   399→   399→        )}
+   400→   400→      </section>
+   401→   401→
+   402→   402→      {/* Магазин */}
+   403→   403→      <section className="mt-5" aria-label="Магазин">
+   404→   404→        <div className="mb-2 flex items-center justify-between">
+   405→   405→          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+   406→   406→            <ShoppingBag className="h-5 w-5 text-orange-500" /> Магазин
+   407→   407→          </h2>
+   408→   408→          <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
+   409→   409→            💰 {profile.xp} XP
+   410→   410→          </span>
+   411→   411→        </div>
+   412→   412→        <div className="mb-3 flex gap-1.5">
+   413→   413→          {SHOP_TABS.map((t) => (
+   414→   414→            <button
+   415→   415→              key={t.id}
+   416→   416→              onClick={() => setShopTab(t.id)}
+   417→   417→              className={`h-9 flex-1 rounded-xl text-xs font-black transition ${
+   418→   418→                shopTab === t.id ? 'bg-orange-500 text-white' : 'bg-white text-gray-500 hover:bg-orange-50'
+   419→   419→              }`}
+   420→   420→            >
+   421→   421→              {t.label}
+   422→   422→            </button>
+   423→   423→          ))}
+   424→   424→        </div>
+   425→   425→        <div className="grid gap-2 sm:grid-cols-2">
+   426→   426→          {shopItems.map((item) => {
+   427→   427→            const owned = ownedSet.has(item.id)
+   428→   428→            const equipped =
+   429→   429→              (item.type === 'frame' && profile.frame === item.id) ||
+   430→   430→              (item.type === 'fx' && profile.victoryFx === item.id) ||
+   431→   431→              (item.type === 'avatar' && profile.avatar === item.data)
+   432→   432→            return (
+   433→   433→              <div
+   434→   434→                key={item.id}
+   435→   435→                className={`flex items-center gap-3 rounded-2xl border-2 p-3 ${
+   436→   436→                  owned ? 'border-teal-200 bg-teal-50/50' : 'border-orange-100 bg-white'
+   437→   437→                }`}
+   438→   438→              >
+   439→   439→                <span
+   440→   440→                  className={`relative grid h-12 w-12 shrink-0 place-items-center overflow-hidden rounded-xl text-3xl ${
+   441→   441→                    item.type === 'frame' && owned ? FRAME_STYLES[item.data]?.className ?? '' : 'bg-orange-50'
+   442→   442→                  }`}
+   443→   443→                  aria-hidden
+   444→   444→                >
+   445→   445→                  <AvatarView avatar={item.preview} fill={isImageAvatar(item.preview)} />
+   446→   446→                </span>
+   447→   447→                <div className="min-w-0 flex-1">
+   448→   448→                  <div className="truncate text-sm font-black text-gray-900">{item.name}</div>
+   449→   449→                  <div className="truncate text-[11px] text-gray-500">{item.desc}</div>
+   450→   450→                </div>
+   451→   451→                {owned ? (
+   452→   452→                  item.type === 'frame' || item.type === 'fx' ? (
+   453→   453→                    <Button
+   454→   454→                      size="sm"
+   455→   455→                      variant={equipped ? 'secondary' : 'outline'}
+   456→   456→                      onClick={() =>
+   457→   457→                        item.type === 'frame'
+   458→   458→                          ? updateProfile({ frame: equipped ? '' : item.id })
+   459→   459→                          : updateProfile({ victoryFx: equipped ? '' : item.id })
+   460→   460→                      }
+   461→   461→                      className="shrink-0 rounded-full font-black"
+   462→   462→                    >
+   463→   463→                      {equipped ? 'Снять' : 'Надеть'}
+   464→   464→                    </Button>
+   465→   465→                  ) : item.type === 'avatar' ? (
+   466→   466→                    <Button
+   467→   467→                      size="sm"
+   468→   468→                      variant={equipped ? 'secondary' : 'outline'}
+   469→   469→                      onClick={() => updateProfile({ avatar: item.data })}
+   470→   470→                      className="shrink-0 rounded-full font-black"
+   471→   471→                    >
+   472→   472→                      {equipped ? '✓ надет' : 'Надеть'}
+   473→   473→                    </Button>
+   474→   474→                  ) : (
+   475→   475→                    <span className="shrink-0 text-xs font-black text-teal-500">✓ есть</span>
+   476→   476→                  )
+   477→   477→                ) : (
+   478→   478→                  <Button
+   479→   479→                    size="sm"
+   480→   480→                    disabled={buying === item.id || profile.xp < item.price}
+   481→   481→                    onClick={() => void buy(item.id, item.price)}
+   482→   482→                    className="shrink-0 rounded-full bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
+   483→   483→                  >
+   484→   484→                    {item.price} XP
+   485→   485→                  </Button>
+   486→   486→                )}
+   487→   487→              </div>
+   488→   488→            )
+   489→   489→          })}
+   490→   490→        </div>
+   491→   491→        <p className="mt-2 text-[11px] font-semibold text-gray-400">
+   492→   492→          XP копится за верные ответы (+10 соло, +5 спринт) и дуэли (+100 победа). Рамки и анимации видит соперник в
+   493→   493→          дуэли. Эмодзи-набор добавляет реакции во время матча.
+   494→   494→        </p>
+   495→   495→      </section>
+   496→   496→
+   497→   497→      {/* Соперники: личные победы/поражения с каждым */}
+   498→   498→      {rivals.length > 0 && (
+   499→   499→        <section className="mt-6" aria-label="Соперники">
+   500→   500→          <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+   501→   501→            <Swords className="h-5 w-5 text-orange-500" /> Соперники
+   502→   502→          </h2>
+   503→   503→          <div className="grid gap-2 sm:grid-cols-2">
+   504→   504→            {rivals.slice(0, 12).map((r) => (
+   505→   505→              <div key={r.key} className="flex items-center gap-3 rounded-2xl border border-orange-100 bg-white p-3">
+   506→   506→                <span className="relative grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-orange-50 text-2xl" aria-hidden>
+   507→   507→                  <AvatarView avatar={r.opponentAvatar} fill={isImageAvatar(r.opponentAvatar)} />
+   508→   508→                </span>
+   509→   509→                <div className="min-w-0 flex-1">
+   510→   510→                  <div className="truncate text-sm font-black text-gray-900">{r.opponentName}</div>
+   511→   511→                  <div className="text-[11px] font-bold text-gray-400">
+   512→   512→                    {r.wins + r.losses + r.ties}{' '}
+   513→   513→                    {pluralRu(r.wins + r.losses + r.ties, ['дуэль', 'дуэли', 'дуэлей'])}
+   514→   514→                  </div>
+   515→   515→                </div>
+   516→   516→                <div className="shrink-0 text-right text-sm font-black">
+   517→   517→                  <span className="text-teal-500">{r.wins}</span>
+   518→   518→                  <span className="mx-0.5 text-gray-300">:</span>
+   519→   519→                  <span className="text-orange-500">{r.losses}</span>
+   520→   520→                  {r.ties > 0 && <span className="ml-1 text-[11px] font-bold text-gray-400">= {r.ties}</span>}
+   521→   521→                </div>
+   522→   522→              </div>
+   523→   523→            ))}
+   524→   524→          </div>
+   525→   525→          <p className="mt-2 text-[11px] font-semibold text-gray-400">
+   526→   526→            Победы : поражения с каждым игроком (= ничьи). Счёт виден и сразу после дуэли в экране итогов.
+   527→   527→          </p>
+   528→   528→        </section>
+   529→   529→      )}
+   530→   530→
+   531→   531→      {/* История матчей */}
+   532→   532→      <section className="mt-6" aria-label="История матчей">
+   533→   533→        <div className="mb-2 flex items-center justify-between">
+   534→   534→          <h2 className="flex items-center gap-1.5 text-lg font-black text-gray-900">
+   535→   535→            <History className="h-5 w-5 text-teal-500" /> История дуэлей
+   536→   536→          </h2>
+   537→   537→          {history.length > 0 && (
+   538→   538→            <Button variant="ghost" size="sm" onClick={clearHistory} className="rounded-full text-xs font-bold text-gray-400">
+   539→   539→              Очистить
+   540→   540→            </Button>
+   541→   541→          )}
+   542→   542→        </div>
+   543→   543→        {history.length === 0 ? (
+   544→   544→          <div className="rounded-3xl border border-dashed border-orange-200 bg-white/60 p-6 text-center text-sm font-semibold text-gray-400">
+   545→   545→            Пока нет сыгранных дуэлей. Создайте вызов во вкладке «Дуэли»!
+   546→   546→          </div>
+   547→   547→        ) : (
+   548→   548→          <div className="space-y-2">
+   549→   549→            {history.map((h) => {
+   550→   550→              const isOpen = expanded === h.id
+   551→   551→              return (
+   552→   552→                <div key={h.id} className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
+   553→   553→                  <button
+   554→   554→                    type="button"
+   555→   555→                    onClick={() => setExpanded(isOpen ? null : h.id)}
+   556→   556→                    aria-expanded={isOpen}
+   557→   557→                    className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-orange-50/50"
+   558→   558→                  >
+   559→   559→                    <span className="text-2xl" aria-hidden>
+   560→   560→                      {h.tie ? '🤝' : h.won ? '🏆' : '😓'}
+   561→   561→                    </span>
+   562→   562→                    <div className="min-w-0 flex-1">
+   563→   563→                      <div className="truncate text-sm font-black text-gray-900">
+   564→   564→                        {h.won ? 'Победа' : h.tie ? 'Ничья' : 'Поражение'} против{' '}
+   565→   565→                        <AvatarView
+   566→   566→                          avatar={h.opponentAvatar}
+   567→   567→                          className={
+   568→   568→                            isImageAvatar(h.opponentAvatar)
+   569→   569→                              ? 'inline-block h-6 w-6 shrink-0 rounded-full align-middle'
+   570→   570→                              : undefined
+   571→   571→                          }
+   572→   572→                        />{' '}
+   573→   573→                        {h.opponentName}
+   574→   574→                        {h.forfeit && <span className="ml-1 text-[11px] font-bold text-gray-400">(соперник вышел)</span>}
+   575→   575→                      </div>
+   576→   576→                      <div className="mt-0.5 flex items-center gap-2 text-[11px] font-bold text-gray-400">
+   577→   577→                        <span className="inline-flex items-center gap-0.5">
+   578→   578→                          <Clock className="h-3 w-3" /> {Math.floor(h.durationSec / 60)}:{String(h.durationSec % 60).padStart(2, '0')}
+   579→   579→                        </span>
+   580→   580→                        <span>{h.totalQuestions} вопр.</span>
+   581→   581→                        {h.wager > 0 && <span className="text-orange-500">ставка {h.wager} XP</span>}
+   582→   582→                        <span>{new Date(h.at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+   583→   583→                      </div>
+   584→   584→                    </div>
+   585→   585→                    <div className="shrink-0 text-right">
+   586→   586→                      <div className="text-lg font-black">
+   587→   587→                        <span className={h.won ? 'text-teal-500' : 'text-orange-500'}>{h.myScore}</span>
+   588→   588→                        <span className="mx-1 text-xs text-gray-300">:</span>
+   589→   589→                        <span className="text-teal-500">{h.oppScore}</span>
+   590→   590→                      </div>
+   591→   591→                    </div>
+   592→   592→                    {isOpen ? (
+   593→   593→                      <ChevronUp className="h-4 w-4 shrink-0 text-gray-400" />
+   594→   594→                    ) : (
+   595→   595→                      <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" />
+   596→   596→                    )}
+   597→   597→                  </button>
+   598→   598→                  {isOpen && (
+   599→   599→                    <div className="border-t border-orange-50 bg-gray-50/60 px-4 py-3">
+   600→   600→                      <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+   601→   601→                        {h.summary.map((row) => (
+   602→   602→                          <div key={row.index} className="rounded-xl bg-white px-3 py-2 text-xs">
+   603→   603→                            <div className="flex items-center gap-2">
+   604→   604→                              <span aria-hidden>{TOPIC_ICONS[row.topic as QuestionTopic] ?? '❓'}</span>
+   605→   605→                              <span className="min-w-0 flex-1 truncate font-semibold text-gray-700">{row.prompt}</span>
+   606→   606→                              <span className="shrink-0 text-[10px] font-bold text-gray-400">
+   607→   607→                                {TOPIC_LABELS[row.topic as QuestionTopic] ?? row.topic}
+   608→   608→                              </span>
+   609→   609→                            </div>
+   610→   610→                            <div className="mt-1 grid grid-cols-2 gap-1.5">
+   611→   611→                              <div
+   612→   612→                                className={`truncate rounded-lg px-2 py-1 font-bold ${row.my.correct ? 'bg-teal-50 text-teal-700' : 'bg-red-50 text-red-500'}`}
+   613→   613→                                title={row.my.answer || 'нет ответа'}
+   614→   614→                              >
+   615→   615→                                {row.my.correct ? '✓' : '✗'} {row.my.answer || '—'}
+   616→   616→                              </div>
+   617→   617→                              <div
+   618→   618→                                className={`truncate rounded-lg px-2 py-1 text-right font-bold ${row.opp.correct ? 'bg-teal-50 text-teal-700' : 'bg-red-50 text-red-500'}`}
+   619→   619→                                title={row.opp.answer || 'нет ответа'}
+   620→   620→                              >
+   621→   621→                                {row.opp.correct ? '✓' : '✗'} {row.opp.answer || '—'}
+   622→   622→                              </div>
+   623→   623→                            </div>
+   624→   624→                            {!row.my.correct && (
+   625→   625→                              <div className="mt-1 text-[11px] text-gray-500">
+   626→   626→                                правильный ответ: <b className="text-teal-600">{row.correctAnswer}</b>
+   627→   627→                              </div>
+   628→   628→                            )}
+   629→   629→                          </div>
+   630→   630→                        ))}
+   631→   631→                      </div>
+   632→   632→                    </div>
+   633→   633→                  )}
+   634→   634→                </div>
+   635→   635→              )
+   636→   636→            })}
+   637→   637→          </div>
+   638→   638→        )}
+   639→   639→      </section>
+   640→   640→
+   641→   641→      <div className="mt-5 rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">
+   642→   642→        XP-кошелёк и рейтинг хранятся на сервере — ставьте XP на дуэли и покупайте предметы. История дуэлей и список
+   643→   643→        ошибок хранятся локально в этом браузере.
+   644→   644→      </div>
+   645→   645→
+   646→   646→      <div className="mt-4 text-center">
+   647→   647→        <AlertDialog>
+   648→   648→          <AlertDialogTrigger asChild>
+   649→   649→            <Button variant="ghost" className="rounded-full text-xs font-bold text-gray-300 hover:text-red-500">
+   650→   650→              Сбросить статистику
+   651→   651→            </Button>
+   652→   652→          </AlertDialogTrigger>
+   653→   653→          <AlertDialogContent>
+   654→   654→            <AlertDialogHeader>
+   655→   655→              <AlertDialogTitle>Сбросить прогресс?</AlertDialogTitle>
+   656→   656→              <AlertDialogDescription>
+   657→   657→                Локальная статистика, история дуэлей и список ошибок обнулятся. Имя, аватар и покупки останутся.
+   658→   658→              </AlertDialogDescription>
+   659→   659→            </AlertDialogHeader>
+   660→   660→            <AlertDialogFooter>
+   661→   661→              <AlertDialogCancel>Отмена</AlertDialogCancel>
+   662→   662→              <AlertDialogAction onClick={resetProgress} className="bg-red-500 hover:bg-red-600">
+   663→   663→                Сбросить
+   664→   664→              </AlertDialogAction>
+   665→   665→            </AlertDialogFooter>
+   666→   666→          </AlertDialogContent>
+   667→   667→        </AlertDialog>
+   668→   668→      </div>
+   669→   669→    </div>
+   670→   670→  )
+   671→   671→}
+   672→   672→
+   673→   673→function StatCard({ label, value, emoji }: { label: string; value: number | string; emoji: string }) {
+   674→   674→  return (
+   675→   675→    <div className="rounded-3xl border border-orange-100 bg-white p-4 text-center shadow-sm">
+   676→   676→      <div className="text-2xl" aria-hidden>
+   677→   677→        {emoji}
+   678→   678→      </div>
+   679→   679→      <div className="mt-1 text-2xl font-black text-gray-900">{value}</div>
+   680→   680→      <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{label}</div>
+   681→   681→    </div>
+   682→   682→  )
+   683→   683→}
+   684→   684→
+   685→   685→// Карточка соперника: дневной счёт, гонка желанных бипок за 7-дневный цикл, булочки
+   686→   686→function RivalCard({ r }: { r: RivalryRivalDto }) {
+   687→   687→  const iLead = r.myCycleBeeps > r.rivalCycleBeeps
+   688→   688→  const rivalLeads = r.rivalCycleBeeps > r.myCycleBeeps
+   689→   689→  return (
+   690→   690→    <div className="flex items-center gap-3 rounded-2xl border border-purple-100 bg-white p-3">
+   691→   691→      <span
+   692→   692→        className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-2xl ring-2 ring-orange-200"
+   693→   693→        aria-hidden
+   694→   694→      >
+   695→   695→        <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />
+   696→   696→      </span>
+   697→   697→      <div className="min-w-0 flex-1">
+   698→   698→        <div className="truncate text-sm font-black text-gray-900">{r.name}</div>
+   699→   699→        <div className="text-[11px] font-bold text-gray-500">
+   700→   700→          Сегодня:{' '}
+   701→   701→          <span className="text-teal-600">{r.todayWins} поб.</span>
+   702→   702→          {' · '}
+   703→   703→          <span className="text-rose-500">{r.todayLosses} пор.</span>
+   704→   704→        </div>
+   705→   705→        <div className="text-[11px] font-bold text-gray-500">
+   706→   706→          ⚡ за цикл: {r.myCycleBeeps}–{r.rivalCycleBeeps} · до булочки {r.cycleDaysLeft} дн. · 🥐 {r.myBuns}–{r.rivalBuns}
+   707→   707→        </div>
+   708→   708→      </div>
+   709→   709→      {iLead && (
+   710→   710→        <span className="shrink-0 rounded-full bg-teal-100 px-2.5 py-1 text-[10px] font-black text-teal-700">
+   711→   711→          вы впереди
+   712→   712→        </span>
+   713→   713→      )}
+   714→   714→      {rivalLeads && (
+   715→   715→        <span className="shrink-0 rounded-full bg-rose-100 px-2.5 py-1 text-[10px] font-black text-rose-600">
+   716→   716→          соперник впереди
+   717→   717→        </span>
+   718→   718→      )}
+   719→   719→    </div>
+   720→   720→  )
+   721→   721→}
+   722→   722→

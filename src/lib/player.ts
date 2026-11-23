@@ -3,6 +3,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { PromoState } from '@/lib/ranked'
+import { captureStatsBackup, readStatsBackup } from './stats-backup'
 
 export type { PromoState } from '@/lib/ranked'
 
@@ -383,6 +384,22 @@ export interface PublicProfile {
 export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
 export const BUN_SLOTS = 4 // сколько булочек на складе
 
+// ─── Локальный календарь ученика ────────────────────────────────────────────
+// Стрик считается по календарю устройства ученика, а не по UTC сервера: иначе
+// занятие утром до 07:00 (при UTC+7) попадает на вчерашний UTC-день — бипка
+// не начисляется, а серия «перепрыгивает» и сбрасывается.
+export function localDayKey(d = new Date()): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+// Смещение часового пояса в минутах (new Date().getTimezoneOffset(); UTC+7 = -420)
+export function localTzOffset(): number {
+  return new Date().getTimezoneOffset()
+}
+
 // Склад булочек Галлины: 4 именные булочки, значки в public/buns/
 export interface BunKind {
   name: string
@@ -400,6 +417,10 @@ export function bunKind(index: number): BunKind {
   return BUN_CATALOG[index - 1] ?? BUN_CATALOG[BUN_CATALOG.length - 1]
 }
 
+// Синхронизация локального профиля с серверным состоянием (XP-кошелёк, ранг, серии).
+// Заодно обновляем localStorage-бэкап серверной статистики: он снимается при КАЖДОМ
+// свежем ответе сервера (бипка, покупка, дуэль), поэтому пройденный прямо перед
+// деплоем юнит не потеряется при восстановлении после сброса базы.
 export function applyServerStats(stats: ServerStats) {
   const s = usePlayer.getState()
   s.updateProfile({
@@ -423,6 +444,14 @@ export function applyServerStats(stats: ServerStats) {
     demotionShield: stats.demotionShield ?? 0,
     promo: stats.promo ?? null,
   })
+  // Обновляем бэкап при каждом свежем ответе сервера — но НЕ если серверная строка
+  // моложе бэкапа (верный признак деплоя с перезаливкой БД): в этом случае старый
+  // бэкап ждёт восстановления, и затирать его пустым/частичным состоянием нельзя.
+  const backup = readStatsBackup()
+  const createdMs = stats.createdAt ? Date.parse(stats.createdAt) : NaN
+  const savedMs = backup ? Date.parse(backup.savedAt) : NaN
+  const serverReset = backup !== null && Number.isFinite(createdMs) && Number.isFinite(savedMs) && createdMs > savedMs + 2000
+  if (!serverReset) captureStatsBackup(stats)
 }
 
 export function levelFromXp(totalXp: number) {

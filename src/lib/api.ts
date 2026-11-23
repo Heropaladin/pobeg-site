@@ -212,7 +212,16 @@ export const api = {
 
   // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд.
   // bip: false — засчитать только юнит без бипки (дозасчитывание задним числом).
-  recordStudyDay: (data: { playerId: string; name?: string; avatar?: string; unitId?: string; bip?: boolean }) =>
+  // localDay/tzOffset — календарь ученика: стрик считается по его дням, не по UTC.
+  recordStudyDay: (data: {
+    playerId: string
+    name?: string
+    avatar?: string
+    unitId?: string
+    bip?: boolean
+    localDay?: string
+    tzOffset?: number
+  }) =>
     json<{ stats: ServerStats; countedToday: boolean; streak: number; bun: BunDto | null }>(
       '/api/player/study-streak',
       { method: 'POST', body: JSON.stringify(data) },

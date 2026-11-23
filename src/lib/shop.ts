@@ -49,14 +49,15 @@ export function isImageAvatar(avatar: string): boolean {
   return avatar.startsWith('/')
 }
 
-// Коллекционные аватары-картинки (memoji): единая цена 500 XP
-export const IMAGE_AVATARS: { id: string; path: string; name: string }[] = [
+// Коллекционные аватары-картинки (memoji): цена по умолчанию 500 XP, отдельные редкие — своя цена
+export const IMAGE_AVATARS: { id: string; path: string; name: string; price?: number }[] = [
   { id: 'img-duck-girl', path: '/avatars/duck-girl.png', name: 'Девочка с утёнком' },
   { id: 'img-devil', path: '/avatars/devil.png', name: 'Демонёнок' },
   { id: 'img-footman', path: '/avatars/footman.png', name: 'Большая нога' },
   { id: 'img-rocker', path: '/avatars/rocker.png', name: 'На качалке' },
   { id: 'img-fluffy', path: '/avatars/fluffy.png', name: 'Пушистик' },
   { id: 'img-night-walker', path: '/avatars/night-walker.png', name: 'Ночной странник' },
+  { id: 'img-gaara', path: '/avatars/gaara.png', name: 'Гаара', price: 1000 },
 ]
 
 export const IMAGE_AVATAR_PRICE = 500
@@ -99,11 +100,11 @@ export const SHOP_ITEMS: ShopItem[] = [
       data: emoji,
       preview: emoji,
     })),
-  ...IMAGE_AVATARS.map(({ id, path, name }) => ({
+  ...IMAGE_AVATARS.map(({ id, path, name, price }) => ({
     id,
     type: 'avatar' as const,
     name,
-    price: IMAGE_AVATAR_PRICE,
+    price: price ?? IMAGE_AVATAR_PRICE,
     desc: 'Коллекционный аватар-картинка для профиля и дуэлей — можно менять в любой момент',
     data: path,
     preview: path,

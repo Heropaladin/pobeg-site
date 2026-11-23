@@ -7,7 +7,7 @@ import { QuestionCard } from './question-card'
 import { speak } from '@/lib/speech'
 import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { api } from '@/lib/api'
-import { applyServerStats, BUN_STREAK_AT, bunKind, usePlayer, type BunDto } from '@/lib/player'
+import { applyServerStats, BUN_STREAK_AT, bunKind, localDayKey, localTzOffset, usePlayer, type BunDto } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { evaluateTextAnswer, type AnswerEvaluation } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
@@ -1312,7 +1312,14 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   const finishLesson = useCallback(() => {
     const p = usePlayer.getState().profile
     api
-      .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id })
+      .recordStudyDay({
+        playerId: p.id,
+        name: p.name,
+        avatar: p.avatar,
+        unitId: unit.id,
+        localDay: localDayKey(),
+        tzOffset: localTzOffset(),
+      })
       .then((res) => {
         applyServerStats(res.stats)
         const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
@@ -1345,7 +1352,15 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
       if (localStorage.getItem(flagKey)) return
       const p = usePlayer.getState().profile
       api
-        .recordStudyDay({ playerId: p.id, name: p.name, avatar: p.avatar, unitId: unit.id, bip: false })
+        .recordStudyDay({
+          playerId: p.id,
+          name: p.name,
+          avatar: p.avatar,
+          unitId: unit.id,
+          bip: false,
+          localDay: localDayKey(),
+          tzOffset: localTzOffset(),
+        })
         .then((res) => {
           applyServerStats(res.stats)
           try {

@@ -63,15 +63,26 @@ export function effectiveBunsEarned(p: { bunsEarned?: number | null; studyStreak
 }
 
 // ─── Эффективный стрик учёбы ─────────────────────────────────────────────────
-// Стрик жив, пока последний учебный день — сегодня или вчера. Пропустил день
-// (последняя отметка старше вчерашней) — серия слетела: на показе и в ладдере
-// возвращаем 0, не дожидаясь следующей отметки (которая может не случиться никогда).
-// Всего бипок (bips), рекорд (bestStudyStreak) и булочки это не касается.
-export function effectiveStudyStreak(p: { studyStreak?: number | null; lastStudyDay?: string | null }): number {
+// Стрик жив, пока последний учебный день — сегодня или вчера ПО КАЛЕНДАРЮ УЧЕНИКА
+// (tzOffsetMinutes присылает клиент: new Date().getTimezoneOffset(), UTC+7 = -420).
+// Пропустил день (последняя отметка старше вчерашней) — серия слетела: на показе и
+// в ладдере возвращаем 0, не дожидаясь следующей отметки (которая может не случиться
+// никогда) — «человек не заходит, но бипки сброшены». Всего бипок (bips), рекорд
+// (bestStudyStreak) и булочки это не касается.
+// Смещение в минутах может меняться (перелёт, летнее/зимнее время) — храним последнее.
+export function effectiveStudyStreak(p: {
+  studyStreak?: number | null
+  lastStudyDay?: string | null
+  tzOffsetMinutes?: number | null
+}): number {
   const streak = Number(p.studyStreak) || 0
   const last = String(p.lastStudyDay ?? '')
   if (!streak || !last) return 0
-  return last === dayKey() || last === dayKeyOffset(-1) ? streak : 0
+  const tz = Number.isFinite(Number(p.tzOffsetMinutes))
+    ? Math.max(-840, Math.min(840, Math.floor(Number(p.tzOffsetMinutes) || 0)))
+    : 0
+  const playerNow = new Date(Date.now() - tz * 60_000) // локальная дата ученика
+  return last === dayKey(playerNow) || last === shiftDayKey(dayKey(playerNow), -1) ? streak : 0
 }
 
 // ─── Пересчёт учебного прогресса из списка пройденных юнитов ─────────────────
@@ -254,7 +265,7 @@ export async function ensureBuns(playerId: string) {
   return existing
 }
 
-// Ключ календарного дня (UTC, YYYY-MM-DD) — границы дня считаются одинаково на сервере
+// Ключ календарного дня по дате (YYYY-MM-DD). По умолчанию — UTC сервера.
 export function dayKey(d = new Date()): string {
   return d.toISOString().slice(0, 10)
 }
@@ -263,6 +274,26 @@ function dayKeyOffset(offsetDays: number): string {
   const d = new Date()
   d.setUTCDate(d.getUTCDate() + offsetDays)
   return dayKey(d)
+}
+
+// Сдвинуть календарный ключ дня на N дней (без часовых поясов: YYYY-MM-DD + арифметика дат в UTC)
+function shiftDayKey(key: string, offsetDays: number): string {
+  const d = new Date(`${key}T00:00:00Z`)
+  if (Number.isNaN(d.getTime())) return key
+  d.setUTCDate(d.getUTCDate() + offsetDays)
+  return dayKey(d)
+}
+
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/
+
+// Локальный календарный день ученика от клиента (YYYY-MM-DD) с защитой от мусора:
+// принимаем только корректную дату в пределах ±1 дня от UTC сервера.
+function clientDayKey(raw: unknown): string | null {
+  const s = String(raw ?? '').trim()
+  if (!DAY_KEY_RE.test(s)) return null
+  const utcToday = dayKeyOffset(0)
+  if (s === utcToday || s === dayKeyOffset(-1) || s === dayKeyOffset(1)) return s
+  return null
 }
 
 type EnsureInput = { id: string; name?: string; avatar?: string }
@@ -276,9 +307,11 @@ export async function ensurePlayer(input: EnsureInput) {
     if (input.name && input.name !== existing.name) patch.name = input.name.slice(0, 24)
     if (input.avatar && input.avatar !== existing.avatar) patch.avatar = input.avatar.slice(0, 64)
     // Стрик учёбы слетает после пропуска дня: при любом обращении к профилю
-    // обнуляем просроченную серию в БД (рекорд и всего бипок не трогаем)
+    // обнуляем просроченную серию в БД (рекорд и всего бипок не трогаем),
+    // чтобы «человек не заходил, а бипки сброшены» было верно и в БД.
     if ((Number(existing.studyStreak) || 0) > 0 && effectiveStudyStreak(existing) === 0) {
       patch.studyStreak = 0
+      patch.lastStudyDay = ''
     }
     const updated = await db.playerStats.update({ where: { id }, data: patch })
     return { stats: updated, promoted: false }
@@ -444,8 +477,13 @@ export interface StudyDayResult {
 
 /**
  * Отметить учебный день (юнит пройден). Один день = одна бипка.
- * Стрик растёт, если вчера тоже был учебный день; пропуск сбрасывает.
+ * Стрик растёт, если вчера (по календарю ученика) тоже был учебный день; пропуск сбрасывает.
  * Каждые 30 бипок подряд выдаёт булочку Галлины.
+ *
+ * localDay — локальная календарная дата устройства ученика (YYYY-MM-DD), tzOffset —
+ * new Date().getTimezoneOffset(). Дни считаются по календарю ученика, а не по UTC:
+ * иначе занятие утром до 07:00 (UTC+7) «перепрыгивает» UTC-день и ломает серию.
+ * Старые клиенты без localDay работают по UTC как раньше.
  *
  * bip: false — засчитать только юнит, БЕЗ бипки (дозасчитывание юнитов,
  * пройденных до появления счётчика или на другом устройстве).
@@ -460,21 +498,26 @@ export async function recordStudyDay(params: {
   avatar?: string
   unitId?: string
   bip?: boolean
+  localDay?: string
+  tzOffset?: number
 }): Promise<StudyDayResult> {
   const { stats: ensured, promoted } = await ensurePlayer({
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
   })
-  const today = dayKey()
+  const tzRaw = Math.floor(Number(params.tzOffset))
+  const tzOffset = Number.isFinite(tzRaw) ? Math.max(-840, Math.min(840, tzRaw)) : Number(ensured.tzOffsetMinutes) || 0
+  const today = clientDayKey(params.localDay) ?? dayKey() // календарный день ученика (или UTC-фолбэк)
+  const yesterday = shiftDayKey(today, -1)
   const countedToday = ensured.lastStudyDay === today
   const countBip = params.bip !== false // по умолчанию бипка выдаётся
 
   // ── Бипка за день ──
   let streak = Number(ensured.studyStreak) || 0
-  const data: Record<string, unknown> = { lastSeen: new Date() }
+  const data: Record<string, unknown> = { lastSeen: new Date(), tzOffsetMinutes: tzOffset }
   if (!countedToday && countBip) {
-    const continued = ensured.lastStudyDay === dayKeyOffset(-1)
+    const continued = ensured.lastStudyDay === yesterday
     streak = continued ? streak + 1 : 1
     data.studyStreak = streak
     data.bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)

@@ -152,7 +152,8 @@ model PlayerStats {
   bestStudyStreak Int      @default(0) // рекорд учебного стрика
   bips            Int      @default(0) // всего заработано бипок
   bunsEarned      Int      @default(0) // сколько булочек Галлины заработано (растёт каждые 30 бипок, не сбрасывается)
-  lastStudyDay    String   @default("") // последний учебный день (UTC, YYYY-MM-DD)
+  lastStudyDay    String   @default("") // последний учебный день (календарь ученика, YYYY-MM-DD)
+  tzOffsetMinutes Int      @default(0) // смещение часового пояса ученика (new Date().getTimezoneOffset(); UTC+7 = -420)
   // ── Учебный прогресс: пройденные юниты и выученные слова (лидерборд) ──
   unitsCompleted  Int      @default(0) // сколько уникальных юнитов пройдено полностью
   wordsLearned    Int      @default(0) // сколько слов выучено (сумма слов пройденных юнитов)
