@@ -206,6 +206,14 @@ export const api = {
       { method: 'POST', body: JSON.stringify(data) },
     ),
 
+  // Смена пароля: требует подтверждения старого. После успеха клиент обязан
+  // обновить сохранённую пару логин+пароль (localStorage) для тихого входа.
+  changePassword: (data: { username: string; oldPassword: string; newPassword: string }) =>
+    json<{ ok: boolean; username: string }>('/api/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
   // Текущая «эпоха» базы: сменилась — база пересоздавалась (деплой),
   // и «Мои списки» надо восстановить из localStorage-бэкапа.
   getDbEpoch: () => json<{ epoch: string }>('/api/db-epoch'),

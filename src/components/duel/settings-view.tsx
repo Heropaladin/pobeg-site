@@ -10,9 +10,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { usePlayer } from '@/lib/player'
-import { authenticate, logoutAccount, useAuthState } from '@/lib/account'
+import { authenticate, logoutAccount, saveAuth, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, CloudCog, Download, Loader2, LogOut, LogIn, ShieldCheck, Upload, UserPlus, Volume2 } from 'lucide-react'
+import { BadgeCheck, CloudCog, Download, KeyRound, Loader2, LogOut, LogIn, ShieldCheck, Upload, UserPlus, Volume2 } from 'lucide-react'
 
 export function SettingsView() {
   const profile = usePlayer((s) => s.profile)
@@ -28,6 +28,12 @@ export function SettingsView() {
   const [password, setPassword] = useState('')
   const [accountBusy, setAccountBusy] = useState(false)
   const [accountError, setAccountError] = useState('')
+  // ── Смена пароля: нужно подтвердить старый ──
+  const [oldPassword, setOldPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [changeBusy, setChangeBusy] = useState(false)
+  const [changeError, setChangeError] = useState('')
 
   const exportData = async () => {
     try {
@@ -106,6 +112,34 @@ export function SettingsView() {
     })
   }
 
+  // Смена пароля аккаунта: подтверждаем старый, ставим новый. После успеха
+  // обновляем сохранённую пару логин+пароль — иначе тихий автологин сломается.
+  const submitPasswordChange = async () => {
+    if (!auth) return
+    if (newPassword !== confirmPassword) {
+      setChangeError('Новые пароли не совпадают')
+      return
+    }
+    setChangeBusy(true)
+    setChangeError('')
+    try {
+      await api.changePassword({ username: auth.username, oldPassword, newPassword })
+      saveAuth({ username: auth.username, password: newPassword })
+      useAuthState.getState().setAuth({ username: auth.username, password: newPassword })
+      setOldPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      toast({
+        title: 'Пароль изменён',
+        description: `Теперь в аккаунт «${auth.username}» входят по новому паролю — на всех устройствах.`,
+      })
+    } catch (e) {
+      setChangeError(e instanceof Error ? e.message : 'Не удалось сменить пароль')
+    } finally {
+      setChangeBusy(false)
+    }
+  }
+
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
@@ -138,6 +172,55 @@ export function SettingsView() {
               >
                 <LogOut className="mr-1 h-4 w-4" /> Выйти на этом устройстве
               </Button>
+
+              {/* Смена пароля: подтверждаем старый пароль */}
+              <div className="mt-3 rounded-2xl border border-orange-100 bg-orange-50/50 p-3">
+                <div className="flex items-center gap-1.5 text-sm font-black text-gray-900">
+                  <KeyRound className="h-4 w-4 text-orange-500" /> Сменить пароль
+                </div>
+                <div className="mt-2.5 space-y-2.5">
+                  <Input
+                    type="password"
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    placeholder="Старый пароль"
+                    maxLength={64}
+                    autoComplete="current-password"
+                    className="h-11 rounded-2xl bg-white"
+                  />
+                  <Input
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Новый пароль (минимум 4 символа)"
+                    maxLength={64}
+                    autoComplete="new-password"
+                    className="h-11 rounded-2xl bg-white"
+                  />
+                  <Input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Повторите новый пароль"
+                    maxLength={64}
+                    autoComplete="new-password"
+                    className="h-11 rounded-2xl bg-white"
+                  />
+                  {changeError && <div className="text-xs font-bold text-red-500">{changeError}</div>}
+                  <Button
+                    onClick={() => void submitPasswordChange()}
+                    disabled={changeBusy || oldPassword.length < 4 || newPassword.length < 4}
+                    className="h-11 w-full rounded-2xl bg-orange-500 font-black text-white hover:bg-orange-600"
+                  >
+                    {changeBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <KeyRound className="mr-1 h-4 w-4" />}
+                    Сменить пароль
+                  </Button>
+                  <div className="flex items-start gap-1.5 text-xs font-semibold text-gray-400">
+                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    Без старого пароля сменить нельзя. После смены войдите с новым паролем и на других устройствах.
+                  </div>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="mt-3">

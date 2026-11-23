@@ -43,6 +43,13 @@ export function validateCredentials(username: string, password: string): string 
   if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(name)) {
     return 'Имя может содержать буквы, цифры, пробел, точку, дефис и подчёркивание'
   }
+  const passError = validatePassword(password)
+  if (passError) return passError
+  return null
+}
+
+// Пароль проверяем отдельно: смена пароля не должна требовать повторной валидации логина.
+export function validatePassword(password: string): string | null {
   const pass = String(password ?? '')
   if (pass.length < PASSWORD_MIN || pass.length > PASSWORD_MAX) {
     return `Пароль: от ${PASSWORD_MIN} до ${PASSWORD_MAX} символов`
