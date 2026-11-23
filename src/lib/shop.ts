@@ -51,17 +51,20 @@ export function isImageAvatar(avatar: string): boolean {
   return avatar.startsWith('/')
 }
 
-// Коллекционные аватары-картинки (memoji): цена по умолчанию 500 XP, отдельные редкие — своя цена
+// Коллекционные аватары-картинки: порядок в магазине задаётся этим списком —
+// Гаара (1000) идёт первой, затем Муми-тролль, Снусмумрик и Малышка Мю (по 500).
+// Цена по умолчанию 500 XP, отдельные редкие — своя цена.
 export const IMAGE_AVATARS: { id: string; path: string; name: string; price?: number }[] = [
+  { id: 'img-gaara', path: '/avatars/gaara.png', name: 'Гаара', price: 1000 },
+  { id: 'img-moomin', path: '/avatars/moomin2.png', name: 'Муми-тролль' },
+  { id: 'img-snufkin', path: '/avatars/snufkin.png', name: 'Снусмумрик' },
+  { id: 'img-little-my', path: '/avatars/little-my2.png', name: 'Малышка Мю' },
   { id: 'img-duck-girl', path: '/avatars/duck-girl.png', name: 'Девочка с утёнком' },
   { id: 'img-devil', path: '/avatars/devil.png', name: 'Демонёнок' },
   { id: 'img-footman', path: '/avatars/footman.png', name: 'Большая нога' },
   { id: 'img-rocker', path: '/avatars/rocker.png', name: 'На качалке' },
   { id: 'img-fluffy', path: '/avatars/fluffy.png', name: 'Пушистик' },
   { id: 'img-night-walker', path: '/avatars/night-walker.png', name: 'Ночной странник' },
-  { id: 'img-gaara', path: '/avatars/gaara.png', name: 'Гаара', price: 1000 },
-  { id: 'img-moomin', path: '/avatars/moomin.png', name: 'Муми-тролль' },
-  { id: 'img-little-my', path: '/avatars/little-my.png', name: 'Маленькая Мю' },
 ]
 
 export const IMAGE_AVATAR_PRICE = 500
@@ -92,10 +95,11 @@ export const AVATAR_ITEMS: { emoji: string; price: number }[] = [
 ]
 
 export const SHOP_ITEMS: ShopItem[] = [
-  // Каталог всегда отсортирован по возрастанию цены — как бы ни менялся исходный список
-  ...AVATAR_ITEMS.slice()
-    .sort((a, b) => a.price - b.price)
-    .map(({ emoji, price }) => ({
+  // Аватарки: одна общая сортировка по убыванию цены (стабильная — порядок внутри
+  // одинаковой цены сохраняется): Гаара (1000) → Муми-тролль, Снусмумрик, Малышка Мю
+  // и остальные картинки за 500 → эмодзи-аватары от дорогих к дешёвым.
+  ...( [
+    ...AVATAR_ITEMS.map(({ emoji, price }) => ({
       id: `avatar-${emoji}`,
       type: 'avatar' as const,
       name: `Аватар ${emoji}`,
@@ -104,15 +108,16 @@ export const SHOP_ITEMS: ShopItem[] = [
       data: emoji,
       preview: emoji,
     })),
-  ...IMAGE_AVATARS.map(({ id, path, name, price }) => ({
-    id,
-    type: 'avatar' as const,
-    name,
-    price: price ?? IMAGE_AVATAR_PRICE,
-    desc: 'Коллекционный аватар-картинка для профиля и дуэлей — можно менять в любой момент',
-    data: path,
-    preview: path,
-  })),
+    ...IMAGE_AVATARS.map(({ id, path, name, price }) => ({
+      id,
+      type: 'avatar' as const,
+      name,
+      price: price ?? IMAGE_AVATAR_PRICE,
+      desc: 'Коллекционный аватар-картинка для профиля и дуэлей — можно менять в любой момент',
+      data: path,
+      preview: path,
+    })),
+  ].sort((a, b) => b.price - a.price)),
   {
     id: 'frame-gold',
     type: 'frame',
@@ -144,7 +149,7 @@ export const SHOP_ITEMS: ShopItem[] = [
     id: 'frame-cats',
     type: 'frame',
     name: 'Рамка из кошек',
-    price: 750,
+    price: 2000,
     desc: 'Котики ходят по кругу вокруг аватара',
     data: 'frame-cats',
     preview: '🐱',
