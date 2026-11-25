@@ -16,7 +16,20 @@ import type { RivalrySummary } from './server/rivalry'
 import { usePlayer } from './player'
 import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
+// ─── Хук «контент изменился»: после правок курса/юнитов/слов снимаем снапшот ───
+// Регистрируется из content-backup.ts (обратный импорт из api.ts создал бы цикл).
+let contentChangedHook: (() => void) | null = null
+export function setContentChangedHook(fn: () => void): void {
+  contentChangedHook = fn
+}
+
+// URL-префиксы мутирующих контент-эндпоинтов (после успешного вызова — снапшот)
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|words|grammar|questions|import|content\/restore)/
+// Только-чтение POST-эндпоинты, которые не меняют контент
+const CONTENT_READONLY_POST = new Set(['/api/questions/by-ids'])
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = init?.method ?? 'GET'
   const res = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
@@ -27,6 +40,20 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
     cache: 'no-store',
     ...init,
   })
+  if (
+    res.ok &&
+    method !== 'GET' &&
+    CONTENT_MUTATION_RE.test(url) &&
+    !CONTENT_READONLY_POST.has(url) &&
+    !url.startsWith('/api/content/restore')
+  ) {
+    // Правка контента прошла — обновляем защитный снапшот (дебаунс внутри хука)
+    try {
+      contentChangedHook?.()
+    } catch {
+      // снапшот не критичен
+    }
+  }
   let data: unknown = null
   try {
     data = await res.json()
@@ -169,6 +196,16 @@ export const api = {
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+
+  // Восстановление контента курсов по постоянным id после сброса базы (деплой)
+  restoreContent: (data: { courses: unknown[] }) =>
+    json<{ ok: boolean; stats: {
+      courses: { created: number; updated: number }
+      units: { created: number; updated: number }
+      words: { created: number; updated: number; deleted: number }
+      grammar: { created: number; updated: number; deleted: number }
+      questions: { created: number; updated: number; deleted: number }
+    } }>('/api/content/restore', { method: 'POST', body: JSON.stringify(data) }),
 
   // --- игроки, лиги, магазин ---------------------------------------------
 

@@ -14,7 +14,7 @@ import { formatAnswer } from '@/lib/utils'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
-import { Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
+import { Loader2, Music, Pencil, Plus, RotateCcw, Save, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -235,6 +235,14 @@ function QuestionFormFields({
   )
 }
 
+// Результат применения черновика: label — что применилось (для сводки), error — почему не вышло
+interface ApplyResult {
+  label: string | null
+  error?: string
+}
+
+const APPLIED_NOTHING: ApplyResult = { label: null }
+
 function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   const { toast } = useToast()
   const settings = usePlayer((s) => s.settings)
@@ -295,23 +303,124 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
     setWordForm({ term: w.term, translation: w.translation, transcription: w.transcription, example: w.example })
   }
 
-  const saveWord = async () => {
-    if (!editWordId) return
+  // ── Применители черновиков: без тостов и перезагрузки — их вызывает и кнопка
+  // у каждой формы, и общая панель «Сохранить изменения» ──
+
+  const applyWordEdit = async (): Promise<ApplyResult> => {
+    if (!editWordId) return APPLIED_NOTHING
     if (!wordForm.term.trim() || !wordForm.translation.trim()) {
-      toast({ title: 'Нужны слово и перевод' })
-      return
+      return { label: null, error: 'Нужны слово и перевод' }
     }
-    const ok = await run(
-      () =>
-        api.updateWord(editWordId, {
-          term: wordForm.term,
-          translation: wordForm.translation,
-          transcription: wordForm.transcription,
-          example: wordForm.example,
-        }),
-      'Слово обновлено — изменения сразу в уроке и тесте слов',
+    await api.updateWord(editWordId, {
+      term: wordForm.term,
+      translation: wordForm.translation,
+      transcription: wordForm.transcription,
+      example: wordForm.example,
+    })
+    return { label: `правка слова «${wordForm.term.trim().slice(0, 20)}»` }
+  }
+
+  const applyNewWords = async (): Promise<ApplyResult> => {
+    const words = parseWords()
+    if (!wordsText.trim()) return APPLIED_NOTHING
+    if (!words.length) {
+      return { label: null, error: 'Формат: слово — перевод — [транскрипция] — пример' }
+    }
+    await api.addWords(unit.id, words)
+    return { label: `новых слов: ${words.length}` }
+  }
+
+  const applyGrammarForm = async (): Promise<ApplyResult> => {
+    if (!gForm.title.trim() && !gForm.explanation.trim() && !gForm.examples.trim()) return APPLIED_NOTHING
+    if (!gForm.title.trim() || !gForm.explanation.trim()) {
+      return { label: null, error: 'Для правила нужны заголовок и объяснение' }
+    }
+    const examples = gForm.examples
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const [text, translation] = l.split(/\s+[—–]\s*/)
+        return { text: (text ?? '').trim(), translation: (translation ?? '').trim() }
+      })
+      .filter((e) => e.text)
+    await api.addGrammar(unit.id, { title: gForm.title, explanation: gForm.explanation, examples })
+    return { label: 'правило грамматики' }
+  }
+
+  const applyNewQuestion = async (): Promise<ApplyResult> => {
+    const hasDraft = Boolean(
+      qForm.prompt.trim() ||
+        qForm.options.trim() ||
+        qForm.correctAnswer.trim() ||
+        qForm.explanation.trim() ||
+        qForm.audioText.trim() ||
+        qForm.audioUrl.trim() ||
+        qForm.imageUrl.trim(),
     )
-    if (ok) setEditWordId(null)
+    if (!hasDraft) return APPLIED_NOTHING
+    if (!qForm.prompt.trim() || !qForm.correctAnswer.trim()) {
+      return { label: null, error: 'Для вопроса нужны текст и правильный ответ' }
+    }
+    const isChoice = qForm.type === 'MULTIPLE_CHOICE' || qForm.type === 'LISTENING'
+    const options = parseOptions(qForm.options)
+    if (isChoice && options.length < 2) {
+      return { label: null, error: 'Добавьте минимум 2 варианта (каждый с новой строки)' }
+    }
+    if (isChoice && !options.includes(qForm.correctAnswer.trim())) {
+      return { label: null, error: 'Правильный ответ должен совпадать с одним из вариантов' }
+    }
+    if (qForm.type === 'LISTENING' && !qForm.audioText.trim() && !qForm.audioUrl.trim()) {
+      return { label: null, error: 'Укажите аудиофайл (URL) или текст, который произнесёт робот' }
+    }
+    await api.addQuestion(unit.id, {
+      type: qForm.type,
+      topic: qForm.topic,
+      prompt: qForm.prompt,
+      options: isChoice ? options : undefined,
+      correctAnswer: qForm.correctAnswer,
+      explanation: qForm.explanation,
+      audioText: qForm.audioText,
+      audioUrl: qForm.audioUrl,
+      imageUrl: qForm.imageUrl,
+    })
+    return { label: 'новый вопрос' }
+  }
+
+  const applyQuestionEdit = async (): Promise<ApplyResult> => {
+    if (!editQId) return APPLIED_NOTHING
+    const orig = unit.questions.find((q) => q.id === editQId)
+    if (!orig) return APPLIED_NOTHING
+    if (!qEditForm.prompt.trim() || !qEditForm.correctAnswer.trim()) {
+      return { label: null, error: 'Для вопроса нужны текст и правильный ответ' }
+    }
+    const isChoice = qEditForm.type === 'MULTIPLE_CHOICE' || qEditForm.type === 'LISTENING'
+    const options = parseOptions(qEditForm.options)
+    if (isChoice && options.length < 2) {
+      return { label: null, error: 'Добавьте минимум 2 варианта (каждый с новой строки)' }
+    }
+    if (isChoice && !options.includes(qEditForm.correctAnswer.trim())) {
+      return { label: null, error: 'Правильный ответ должен совпадать с одним из вариантов' }
+    }
+    if (qEditForm.type === 'LISTENING' && !qEditForm.audioText.trim() && !orig.audioUrl) {
+      return { label: null, error: 'Укажите фразу для прослушивания или прикрепите аудиофайл (кнопка с нотой)' }
+    }
+    await api.updateQuestion(editQId, {
+      type: qEditForm.type,
+      topic: qEditForm.topic,
+      prompt: qEditForm.prompt,
+      options: isChoice ? options : null,
+      correctAnswer: qEditForm.correctAnswer,
+      explanation: qEditForm.explanation,
+      audioText: qEditForm.audioText,
+      imageUrl: qEditForm.imageUrl,
+    })
+    return { label: 'правка вопроса' }
+  }
+
+  const saveWord = async () => {
+    const r = await runApply(applyWordEdit, 'Слово обновлено — изменения сразу в уроке и тесте слов')
+    if (r) setEditWordId(null)
   }
   // Грамматика
   const [gForm, setGForm] = useState({ title: '', explanation: '', examples: '' })
@@ -328,6 +437,29 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
       toast({ title: okMsg })
       reload()
       return true
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Обёртка для одиночной формы: тост + перезагрузка при успехе, тост при ошибке валидации
+  const runApply = async (apply: () => Promise<ApplyResult>, okMsg: string): Promise<boolean> => {
+    setBusy(true)
+    try {
+      const r = await apply()
+      if (r.error) {
+        toast({ title: r.error, variant: 'destructive' })
+        return false
+      }
+      if (r.label) {
+        toast({ title: okMsg })
+        reload()
+        return true
+      }
+      return false
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
       return false
@@ -356,70 +488,17 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   }
 
   const addWords = async () => {
-    const words = parseWords()
-    if (!words.length) {
-      toast({ title: 'Формат: слово — перевод — [транскрипция] — пример', description: 'По одному слову в строке' })
-      return
-    }
-    const ok = await run(() => api.addWords(unit.id, words), `Добавлено слов: ${words.length}`)
+    const ok = await runApply(applyNewWords, `Слова добавлены`)
     if (ok) setWordsText('')
   }
 
   const addGrammar = async () => {
-    if (!gForm.title.trim() || !gForm.explanation.trim()) {
-      toast({ title: 'Нужны заголовок и объяснение' })
-      return
-    }
-    const examples = gForm.examples
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => {
-        const [text, translation] = l.split(/\s+[—–]\s*/)
-        return { text: (text ?? '').trim(), translation: (translation ?? '').trim() }
-      })
-      .filter((e) => e.text)
-    const ok = await run(
-      () => api.addGrammar(unit.id, { title: gForm.title, explanation: gForm.explanation, examples }),
-      'Правило добавлено',
-    )
+    const ok = await runApply(applyGrammarForm, 'Правило добавлено')
     if (ok) setGForm({ title: '', explanation: '', examples: '' })
   }
 
   const addQuestion = async () => {
-    if (!qForm.prompt.trim() || !qForm.correctAnswer.trim()) {
-      toast({ title: 'Нужны текст вопроса и правильный ответ' })
-      return
-    }
-    const isChoice = qForm.type === 'MULTIPLE_CHOICE' || qForm.type === 'LISTENING'
-    const options = parseOptions(qForm.options)
-    if (isChoice && options.length < 2) {
-      toast({ title: 'Добавьте минимум 2 варианта (каждый с новой строки)' })
-      return
-    }
-    if (isChoice && !options.includes(qForm.correctAnswer.trim())) {
-      toast({ title: 'Правильный ответ должен совпадать с одним из вариантов' })
-      return
-    }
-    if (qForm.type === 'LISTENING' && !qForm.audioText.trim() && !qForm.audioUrl.trim()) {
-      toast({ title: 'Укажите аудиофайл (URL) или текст, который произнесёт робот' })
-      return
-    }
-    const ok = await run(
-      () =>
-        api.addQuestion(unit.id, {
-          type: qForm.type,
-          topic: qForm.topic,
-          prompt: qForm.prompt,
-          options: isChoice ? options : undefined,
-          correctAnswer: qForm.correctAnswer,
-          explanation: qForm.explanation,
-          audioText: qForm.audioText,
-          audioUrl: qForm.audioUrl,
-          imageUrl: qForm.imageUrl,
-        }),
-      'Вопрос добавлен',
-    )
+    const ok = await runApply(applyNewQuestion, 'Вопрос добавлен')
     if (ok) setQForm({ ...qForm, prompt: '', options: '', correctAnswer: '', explanation: '', audioText: '', audioUrl: '', imageUrl: '' })
   }
 
@@ -439,46 +518,138 @@ function Editor({ unit, reload }: { unit: UnitDetail; reload: () => void }) {
   }
 
   const saveQuestion = async () => {
-    if (!editQId) return
-    const orig = unit.questions.find((q) => q.id === editQId)
-    if (!orig) return
-    if (!qEditForm.prompt.trim() || !qEditForm.correctAnswer.trim()) {
-      toast({ title: 'Нужны текст вопроса и правильный ответ' })
-      return
-    }
-    const isChoice = qEditForm.type === 'MULTIPLE_CHOICE' || qEditForm.type === 'LISTENING'
-    const options = parseOptions(qEditForm.options)
-    if (isChoice && options.length < 2) {
-      toast({ title: 'Добавьте минимум 2 варианта (каждый с новой строки)' })
-      return
-    }
-    if (isChoice && !options.includes(qEditForm.correctAnswer.trim())) {
-      toast({ title: 'Правильный ответ должен совпадать с одним из вариантов' })
-      return
-    }
-    if (qEditForm.type === 'LISTENING' && !qEditForm.audioText.trim() && !orig.audioUrl) {
-      toast({ title: 'Укажите фразу для прослушивания или прикрепите аудиофайл (кнопка с нотой)' })
-      return
-    }
-    const ok = await run(
-      () =>
-        api.updateQuestion(editQId, {
-          type: qEditForm.type,
-          topic: qEditForm.topic,
-          prompt: qEditForm.prompt,
-          options: isChoice ? options : null,
-          correctAnswer: qEditForm.correctAnswer,
-          explanation: qEditForm.explanation,
-          audioText: qEditForm.audioText,
-          imageUrl: qEditForm.imageUrl,
-        }),
-      'Вопрос обновлён — изменения сразу в уроке, практике и дуэлях',
-    )
+    const ok = await runApply(applyQuestionEdit, 'Вопрос обновлён — изменения сразу в уроке, практике и дуэлях')
     if (ok) setEditQId(null)
+  }
+
+  // ── Панель «Сохранить изменения» / «Отменить несохранённые» ──
+  // Черновики: открытые формы правки + текстовые поля добавления. Ничего не
+  // теряется при уходе со вкладки — всё видно в панели и применяется одной кнопкой.
+  const pendingNewWords = parseWords().length
+  const wordEditOpen = !!editWordId
+  const questionEditOpen = !!editQId
+  const grammarPending = Boolean(gForm.title.trim() || gForm.explanation.trim() || gForm.examples.trim())
+  const questionPending = Boolean(
+    qForm.prompt.trim() ||
+      qForm.options.trim() ||
+      qForm.correctAnswer.trim() ||
+      qForm.explanation.trim() ||
+      qForm.audioText.trim() ||
+      qForm.audioUrl.trim() ||
+      qForm.imageUrl.trim(),
+  )
+  const wordsDraftRaw = wordsText.trim().length > 0
+  const dirty = wordsDraftRaw || wordEditOpen || questionEditOpen || grammarPending || questionPending
+
+  const pendingChips: string[] = []
+  if (wordEditOpen) pendingChips.push('правка слова')
+  if (pendingNewWords > 0) pendingChips.push(`новых слов: ${pendingNewWords}`)
+  else if (wordsDraftRaw) pendingChips.push('черновик слов')
+  if (grammarPending) pendingChips.push('новое правило')
+  if (questionPending) pendingChips.push('новый вопрос')
+  if (questionEditOpen) pendingChips.push('правка вопроса')
+
+  // Применить ВСЕ черновики одной кнопкой: слова → правка слова → грамматика → вопрос → правка вопроса.
+  // Часть может не пройти валидацию — остальное сохранится, ошибка покажется отдельным тостом.
+  const saveAll = async () => {
+    if (busy) return
+    setBusy(true)
+    const applied: string[] = []
+    const failed: string[] = []
+    try {
+      const steps: { apply: () => Promise<ApplyResult>; onDone: () => void }[] = [
+        { apply: applyWordEdit, onDone: () => setEditWordId(null) },
+        { apply: applyNewWords, onDone: () => setWordsText('') },
+        { apply: applyGrammarForm, onDone: () => setGForm({ title: '', explanation: '', examples: '' }) },
+        {
+          apply: applyNewQuestion,
+          onDone: () => setQForm({ ...EMPTY_Q_FORM }),
+        },
+        { apply: applyQuestionEdit, onDone: () => setEditQId(null) },
+      ]
+      for (const step of steps) {
+        try {
+          const r = await step.apply()
+          if (r.label) {
+            applied.push(r.label)
+            step.onDone()
+          }
+          if (r.error) failed.push(r.error)
+        } catch (e) {
+          failed.push(e instanceof Error ? e.message : 'Ошибка сохранения')
+        }
+      }
+      if (applied.length) reload()
+      if (applied.length && failed.length) {
+        toast({ title: `Сохранено: ${applied.join(', ')}`, description: `Не сохранено: ${failed.join('; ')}`, variant: 'destructive' })
+      } else if (applied.length) {
+        toast({ title: 'Сохранено ✓', description: applied.join(', ') })
+      } else if (failed.length) {
+        toast({ title: failed[0], variant: 'destructive' })
+      } else {
+        toast({ title: 'Нет изменений для сохранения' })
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Отменить все несохранённые черновики: закрыть формы, очистить поля добавления
+  const discardAll = () => {
+    setEditWordId(null)
+    setWordsText('')
+    setGForm({ title: '', explanation: '', examples: '' })
+    setQForm({ ...EMPTY_Q_FORM })
+    setEditQId(null)
+    toast({ title: 'Несохранённые изменения отменены' })
   }
 
   return (
     <div className="space-y-6">
+      {/* ── Панель сохранения черновиков редактора ── */}
+      <div
+        className={`sticky top-0 z-20 rounded-3xl border-2 p-3 shadow-sm backdrop-blur transition-colors ${
+          dirty ? 'border-orange-300 bg-orange-50/95' : 'border-teal-200 bg-teal-50/90'
+        }`}
+        role="status"
+        aria-live="polite"
+      >
+        {dirty ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-black text-orange-600">● Есть несохранённые изменения:</span>
+            {pendingChips.map((c) => (
+              <span key={c} className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-gray-600 ring-1 ring-orange-200">
+                {c}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <span className="text-xs font-black text-teal-600">✓ Все изменения сохранены</span>
+        )}
+        <p className="mt-1 text-[11px] font-semibold leading-snug text-gray-500">
+          «Сохранить изменения» применяет всё сразу на сервере. Копия контента хранится на устройстве: после обновления
+          приложения правки восстановятся автоматически.
+        </p>
+        <div className="mt-2 flex gap-2">
+          <Button
+            onClick={discardAll}
+            variant="outline"
+            disabled={!dirty || busy}
+            className="h-10 flex-1 rounded-2xl font-black"
+          >
+            <RotateCcw className="mr-1 h-4 w-4" /> Отменить несохранённые
+          </Button>
+          <Button
+            onClick={() => void saveAll()}
+            disabled={!dirty || busy}
+            className="h-10 flex-1 rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
+          >
+            {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Save className="mr-1 h-4 w-4" />} Сохранить
+            изменения
+          </Button>
+        </div>
+      </div>
+
       {/* ── Слова ── */}
       <section className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
         <h3 className="mb-1 font-black text-gray-800">📖 Слова ({unit.words.length})</h3>

@@ -16,6 +16,7 @@ import { maybePlayDailyIntro } from '@/lib/intro-sound'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer } from '@/lib/player'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
+import { restoreContent } from '@/lib/content-backup'
 import {
   dismissAuthGate,
   isAuthGateDismissed,
@@ -95,13 +96,42 @@ export default function App() {
     }
   }, [mounted, toast])
 
-  // Защита от сброса базы при обновлении приложения: при каждом запуске
-  // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,
-  // если сервер после деплоя потерял данные. Независимо от активной вкладки.
+  // Защита контента курсов от сброса базы при деплое: при запуске проверяем
+  // «эпоху» базы и, если файл БД пересоздавался, поднимаем правки юнитов
+  // (слова/грамматика/вопросы) из localStorage-снапшота по постоянным id.
+  // Ждём завершения до показа вкладок — чтобы «Обучение» сразу открылось
+  // с восстановленным контентом. Таймаут-страховка: зависший сервер не блокирует старт.
   useEffect(() => {
     if (!mounted) return
+    let alive = true
+    void (async () => {
+      const report = await Promise.race([
+        restoreContent(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 9000)),
+      ])
+      if (!alive) return
+      if (report?.changed) {
+        const s = report.stats
+        const words = s.words.created + s.words.updated
+        const questions = s.questions.created + s.questions.updated
+        const parts = [
+          words ? `слов: ${words}` : '',
+          s.grammar.created + s.grammar.updated ? `правил: ${s.grammar.created + s.grammar.updated}` : '',
+          questions ? `вопросов: ${questions}` : '',
+          s.units.created ? `юнитов: ${s.units.created}` : '',
+        ].filter(Boolean)
+        toast({
+          title: '📚 Правки контента восстановлены',
+          description: `После обновления приложения вернулись ваши изменения${parts.length ? ` (${parts.join(', ')})` : ''}.`,
+        })
+      }
+    })()
     void restoreBroccoliLists().catch(() => undefined)
-  }, [mounted])
+  }, [mounted, toast])
+
+  // Защита от сброса базы при обновлении приложения: при каждом запуске
+  // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,
+  // если сервер после деплоя потерял данные (эффект выше; там же — контент курсов).
 
   const handleTabChange = useCallback(
     (next: Tab) => {
