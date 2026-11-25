@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
@@ -22,7 +22,7 @@ import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
-import { Check, Crown, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
+import { Check, Crown, Eye, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
 
 // ─── Склад булочек Галлины ─────────────────────────────────────────────────────
 // 4 именные булочки (Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури).
@@ -35,6 +35,54 @@ function fillPercent(bun: BunDto, studyStreak: number, currentIdx: number | null
   if (bun.index !== currentIdx) return 0
   // Прогресс текущей булочки: бипки внутри цикла из 30 дней
   return Math.min(100, ((studyStreak % BUN_STREAK_AT) / BUN_STREAK_AT) * 100)
+}
+
+// Диалог только для просмотра (чужой профиль): текст желания целиком, без редактирования.
+// Обрезанная строка — не единственный вариант: клик по булочке/надписи открывает полный текст.
+function WishViewDialog({
+  open,
+  onOpenChange,
+  img,
+  title,
+  text,
+  received,
+}: {
+  open: boolean
+  onOpenChange: (v: boolean) => void
+  img: string
+  title: string
+  text: string
+  received: boolean
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm rounded-3xl">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <img src={img} alt="" className="h-8 w-8 shrink-0 object-contain" aria-hidden />
+            {title} · желание
+          </DialogTitle>
+          <DialogDescription>Полный текст желания игрока за эту булочку.</DialogDescription>
+        </DialogHeader>
+        <div
+          className={`whitespace-pre-wrap break-words rounded-2xl border-2 p-3 text-sm font-bold leading-relaxed ${
+            received ? 'border-teal-100 bg-teal-50 text-teal-700' : 'border-orange-100 bg-orange-50 text-orange-600'
+          }`}
+        >
+          {received ? 'Получил: ' : 'Хочу: '}
+          {text}
+        </div>
+        <DialogFooter>
+          <Button
+            onClick={() => onOpenChange(false)}
+            className="rounded-full bg-teal-500 font-black hover:bg-teal-600"
+          >
+            <Zap className="mr-1 h-4 w-4" /> Закрыть
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 function BunSlotCard({
@@ -59,12 +107,23 @@ function BunSlotCard({
   const [text, setText] = useState(bun?.giftText ?? '')
   const [state, setState] = useState<'WISH' | 'RECEIVED'>(bun?.giftState ?? 'WISH')
   const [saving, setSaving] = useState(false)
+  // Просмотр чужого желания (read-only) — в чужом профиле текст виден целиком
+  const [wishOpen, setWishOpen] = useState(false)
+  const wishViewable = !editable && !!bun?.giftText
   const { toast } = useToast()
 
   const openDialog = () => {
     setText(bun?.giftText ?? '')
     setState(bun?.giftState ?? 'WISH')
     setOpen(true)
+  }
+
+  const openWishView = () => setWishOpen(true)
+  const wishViewKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setWishOpen(true)
+    }
   }
 
   const save = async () => {
@@ -114,8 +173,20 @@ function BunSlotCard({
             : 'border-gray-200 bg-gray-50/70'
       }`}
     >
-      {/* Картинка булочки: серая заготовка + цветной слой, заполняющийся как шкала прогресса */}
-      <div className="relative mx-auto h-24 w-24 select-none sm:h-28 sm:w-28" aria-hidden>
+      {/* Картинка булочки: серая заготовка + цветной слой, заполняющийся как шкала прогресса.
+          В чужом профиле клик по булочке открывает полное желание */}
+      <div
+        {...(wishViewable
+          ? {
+              role: 'button',
+              tabIndex: 0,
+              'aria-label': `Посмотреть желание за ${kind.name} полностью`,
+              onClick: openWishView,
+              onKeyDown: wishViewKeyDown,
+            }
+          : { 'aria-hidden': true })}
+        className={`relative mx-auto h-24 w-24 select-none sm:h-28 sm:w-28 ${wishViewable ? 'cursor-pointer' : ''}`}
+      >
         <img
           src={kind.img}
           alt=""
@@ -181,10 +252,20 @@ function BunSlotCard({
           )}
         </div>
       ) : bun?.giftText ? (
-        <div className="mt-2 truncate text-[11px] font-bold text-gray-500" title={bun.giftText}>
-          <span className={received ? 'text-teal-600' : 'text-orange-500'}>{received ? 'Получил: ' : 'Хочу: '}</span>
-          {bun.giftText}
-        </div>
+        <button
+          type="button"
+          onClick={openWishView}
+          className="mt-2 w-full rounded-2xl bg-orange-50/70 px-2 py-1.5 text-left transition hover:bg-orange-100/70"
+          aria-label="Посмотреть желание полностью"
+        >
+          <span className="line-clamp-3 whitespace-pre-wrap break-words text-[11px] font-bold text-gray-600">
+            <span className={received ? 'text-teal-600' : 'text-orange-500'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+            {bun.giftText}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1 text-[10px] font-black text-teal-600">
+            <Eye className="h-3 w-3" /> посмотреть полностью
+          </span>
+        </button>
       ) : null}
 
       <Dialog open={open} onOpenChange={setOpen}>
@@ -234,6 +315,18 @@ function BunSlotCard({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Чужой профиль: полное желание в диалоге только для чтения */}
+      {wishViewable && bun && (
+        <WishViewDialog
+          open={wishOpen}
+          onOpenChange={setWishOpen}
+          img={kind.img}
+          title={kind.name}
+          text={bun.giftText}
+          received={received}
+        />
+      )}
     </div>
   )
 }
@@ -293,6 +386,8 @@ function RivalryBunCard({
   const [text, setText] = useState(bun.giftText)
   const [state, setState] = useState<'WISH' | 'RECEIVED'>(bun.giftState)
   const [saving, setSaving] = useState(false)
+  // Просмотр чужого желания (read-only)
+  const [wishOpen, setWishOpen] = useState(false)
   const { toast } = useToast()
 
   const openDialog = () => {
@@ -300,6 +395,8 @@ function RivalryBunCard({
     setState(bun.giftState)
     setOpen(true)
   }
+
+  const openWishView = () => setWishOpen(true)
 
   const save = async () => {
     setSaving(true)
@@ -327,13 +424,13 @@ function RivalryBunCard({
 
   return (
     <div className="rounded-3xl border-2 border-purple-200 bg-gradient-to-b from-purple-50 to-white p-3 text-center shadow-[0_6px_20px_-8px_rgba(124,58,237,0.35)]">
-      {/* Клик по булочке — написать/изменить желание */}
+      {/* Клик по булочке — написать/изменить желание (в чужом профиле — посмотреть целиком) */}
       <button
         type="button"
-        onClick={openDialog}
-        disabled={!editable}
+        onClick={!editable && bun.giftText ? openWishView : openDialog}
+        disabled={!editable && !bun.giftText}
         className="group relative mx-auto block h-24 w-24 select-none sm:h-28 sm:w-28"
-        aria-label="Написать желание на булочку"
+        aria-label={editable ? 'Написать желание на булочку' : bun.giftText ? 'Посмотреть желание полностью' : undefined}
       >
         <img
           src="/buns/bun-1.png"
@@ -376,10 +473,20 @@ function RivalryBunCard({
             )}
           </button>
         ) : bun.giftText ? (
-          <div className="mt-2 truncate text-[11px] font-bold text-gray-500" title={bun.giftText}>
-            <span className={received ? 'text-teal-600' : 'text-purple-600'}>{received ? 'Получил: ' : 'Хочу: '}</span>
-            {bun.giftText}
-          </div>
+          <button
+            type="button"
+            onClick={openWishView}
+            className="mt-2 w-full rounded-2xl bg-purple-50/70 px-2 py-1.5 text-left transition hover:bg-purple-100/70"
+            aria-label="Посмотреть желание полностью"
+          >
+            <span className="line-clamp-3 whitespace-pre-wrap break-words text-[11px] font-bold text-gray-600">
+              <span className={received ? 'text-teal-600' : 'text-purple-600'}>{received ? 'Получил: ' : 'Хочу: '}</span>
+              {bun.giftText}
+            </span>
+            <span className="mt-0.5 flex items-center gap-1 text-[10px] font-black text-purple-600">
+              <Eye className="h-3 w-3" /> посмотреть полностью
+            </span>
+          </button>
         ) : null}
       </div>
 
@@ -429,6 +536,18 @@ function RivalryBunCard({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Чужой профиль: полное желание в диалоге только для чтения */}
+      {!editable && bun.giftText && (
+        <WishViewDialog
+          open={wishOpen}
+          onOpenChange={setWishOpen}
+          img="/buns/bun-1.png"
+          title="Булочка соперничества"
+          text={bun.giftText}
+          received={received}
+        />
+      )}
     </div>
   )
 }
