@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { mkdir, readdir, stat, unlink, writeFile } from 'fs/promises'
 import type { Dirent } from 'fs'
 import path from 'path'
+import { db } from '@/lib/db'
 
 // POST /api/avatar/upload — приём своей аватарки (multipart/form-data, поле file).
 // Сохраняем в public/avatars/custom/ и отдаём публичный путь для профиля
@@ -15,6 +16,7 @@ import path from 'path'
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
 const MAX_BYTES = 10 * 1024 * 1024 // 10 МБ — всё, что больше, уменьшится само
 const AVATAR_MAX_SIDE = 512 // итоговый размер аватарки (квадрат вписывается целиком)
+const CUSTOM_PUBLIC_DIR = '/avatars/custom/' // публичный префикс пути аватарки
 
 // Одна запись в списке аватарок (совпадает с ответом GET)
 interface CustomAvatar {
@@ -147,6 +149,14 @@ export async function DELETE(req: NextRequest) {
     } catch (err) {
       // Файла уже нет — удалять нечего, считаем успехом; остальное — наружу
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
+    }
+    // Файла больше нет — товар с этой картинкой обязан уйти из магазина
+    // (страховка: god-панель убирает его сама, но второй god-сеанс мог
+    // пропустить публикацию — иначе в магазине остался бы мёртвый товар).
+    try {
+      await db.shopAvatar.deleteMany({ where: { url: `${CUSTOM_PUBLIC_DIR}${filename}` } })
+    } catch {
+      // БД недоступна — файл всё равно удалён, это главное
     }
     return NextResponse.json({ ok: true })
   } catch {

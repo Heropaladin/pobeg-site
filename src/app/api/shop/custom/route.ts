@@ -101,8 +101,11 @@ export async function DELETE(req: NextRequest) {
   try {
     const id = req.nextUrl.searchParams.get('id') ?? ''
     if (!id) return NextResponse.json({ error: 'Укажите id' }, { status: 400 })
-    await db.shopAvatar.delete({ where: { id } })
-    return NextResponse.json({ ok: true })
+    // deleteMany вместо delete: товара может уже не быть — файл аватарки удалили
+    // с другого сеанса, и сервер сам убрал его из магазина. Тогда повторный
+    // «Убрать» не должен ронять клиент ошибкой — считаем успехом (идемпотентность).
+    const res = await db.shopAvatar.deleteMany({ where: { id } })
+    return NextResponse.json({ ok: true, removed: res.count })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Не удалось убрать аватарку из магазина' },
