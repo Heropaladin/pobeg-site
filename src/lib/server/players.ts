@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 import { reportRivalryDuel } from './rivalry'
+import type { NextRequest } from 'next/server'
 
 // Серверная работа с профилями игроков: XP-кошелёк, рейтинговая система лиг и дивизионов.
 
@@ -12,6 +13,7 @@ export interface PlayerStatsDto {
   id: string
   name: string
   avatar: string
+  avatarGen: number // счётчик смен аватара (см. ensurePlayer): клиент не перетирает чужие god-правки аватара
   xp: number
   totalXp: number
   rating: number
@@ -114,6 +116,7 @@ function toDto(p: {
   id: string
   name: string
   avatar: string
+  avatarGen?: number
   xp: number
   totalXp: number
   rating: number
@@ -147,6 +150,7 @@ function toDto(p: {
     id: p.id,
     name: p.name,
     avatar: p.avatar,
+    avatarGen: Number(p.avatarGen) || 0,
     xp: p.xp,
     totalXp: p.totalXp,
     rating: p.rating,
@@ -298,7 +302,24 @@ function clientDayKey(raw: unknown): string | null {
   return null
 }
 
-type EnsureInput = { id: string; name?: string; avatar?: string }
+// ─── Смена аватара: ген-механика ────────────────────────────────────────────
+// Клиент пушит свой аватар при каждом синке (state/earn/spend/duel…). Если бы
+// сервер принимал пуш безусловно, аватар, выставленный god-режимом другому
+// игроку, перетёрся бы при первом же синке этого игрока. Поэтому каждая строка
+// хранит avatarGen (инкремент при каждой принятой смене аватара, включая
+// god-правку), а клиент пушит аватар вместе со своим последним известным геном.
+// Пуш принимается, только если ген клиента совпадает с серверным (или сервер
+// ещё ни разу не менял аватар: avatarGen = 0 — обратная совместимость со старыми
+// клиентами без заголовка). Не совпал — значит аватар сменили удалённо: сервер
+// оставляет свой, а клиент принимает его из ответа (applyServerStats).
+export function avatarGenFromReq(req: NextRequest): number | undefined {
+  const raw = req.headers.get('x-avatar-gen')
+  if (raw === null || raw.trim() === '') return undefined // старый клиент: пуш без гена
+  const n = Math.floor(Number(raw))
+  return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+
+type EnsureInput = { id: string; name?: string; avatar?: string; avatarGen?: number }
 
 export async function ensurePlayer(input: EnsureInput) {
   const id = String(input.id || '').trim()
@@ -307,7 +328,15 @@ export async function ensurePlayer(input: EnsureInput) {
   if (existing) {
     const patch: Record<string, unknown> = { lastSeen: new Date() }
     if (input.name && input.name !== existing.name) patch.name = input.name.slice(0, 24)
-    if (input.avatar && input.avatar !== existing.avatar) patch.avatar = input.avatar.slice(0, 64)
+    const rowGen = Number(existing.avatarGen) || 0
+    // Пуш аватара принимаем только со свежим геном: 0 — строка ещё «чистая»
+    // (старые клиенты и профили, которые ещё не синхронизировались), иначе ген
+    // клиента обязан совпасть с серверным.
+    const pushAccepted = input.avatar !== undefined && input.avatar !== existing.avatar && (rowGen === 0 || input.avatarGen === rowGen)
+    if (pushAccepted && input.avatar) {
+      patch.avatar = input.avatar.slice(0, 64)
+      patch.avatarGen = rowGen + 1 // каждая принятая смена аватара — новый ген
+    }
     // Стрик учёбы слетает после пропуска дня: при любом обращении к профилю
     // обнуляем просроченную серию в БД (рекорд и всего бипок не трогаем),
     // чтобы «человек не заходил, а бипки сброшены» было верно и в БД.
@@ -323,6 +352,9 @@ export async function ensurePlayer(input: EnsureInput) {
       id,
       name: (input.name || 'Игрок').slice(0, 24),
       avatar: (input.avatar || '🦙').slice(0, 64),
+      // Аватар задан при создании — считаем это первой сменой: другое устройство
+      // этого аккаунта не перетрёт его своим дефолтом (пуш с геном 0 отвергается)
+      avatarGen: input.avatar ? 1 : 0,
     },
   })
   return { stats: created, promoted: false }
@@ -332,6 +364,7 @@ export async function earnXp(params: {
   playerId: string
   name?: string
   avatar?: string
+  avatarGen?: number
   xp: number
   speedrunScore?: number
 }): Promise<{ stats: PlayerStatsDto; promoted: boolean }> {
@@ -340,6 +373,7 @@ export async function earnXp(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    avatarGen: params.avatarGen,
   })
   const speedrun = Math.max(0, Math.floor(Number(params.speedrunScore) || 0))
   const updated = await db.playerStats.update({
@@ -358,6 +392,7 @@ export async function spendXp(params: {
   playerId: string
   name?: string
   avatar?: string
+  avatarGen?: number
   itemId: string
   cost: number
 }): Promise<{ stats: PlayerStatsDto; promoted: boolean }> {
@@ -367,6 +402,7 @@ export async function spendXp(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    avatarGen: params.avatarGen,
   })
   const owned = Array.isArray(stats.owned) ? (stats.owned as string[]) : []
   if (owned.includes(itemId)) {
@@ -394,15 +430,15 @@ export async function canWager(params: { playerId: string; amount: number }) {
 
 // Итог дуэли: статистика, рейтинговые лиги/дивизионы/LP/промо/Эло, расчёт ставки (победитель забирает всё)
 export async function reportDuel(params: {
-  p1: { id: string; name: string; avatar: string }
-  p2: { id: string; name: string; avatar: string }
+  p1: { id: string; name: string; avatar: string; avatarGen?: number }
+  p2: { id: string; name: string; avatar: string; avatarGen?: number }
   winnerSlot: 'p1' | 'p2' | 'tie'
   forfeit?: boolean
   wager: number
 }): Promise<{ p1: PlayerStatsDto; p2: PlayerStatsDto }> {
   const wager = Math.max(0, Math.min(MAX_WAGER, Math.floor(Number(params.wager) || 0)))
-  const a = await ensurePlayer({ id: params.p1.id, name: params.p1.name, avatar: params.p1.avatar })
-  const b = await ensurePlayer({ id: params.p2.id, name: params.p2.name, avatar: params.p2.avatar })
+  const a = await ensurePlayer({ id: params.p1.id, name: params.p1.name, avatar: params.p1.avatar, avatarGen: params.p1.avatarGen })
+  const b = await ensurePlayer({ id: params.p2.id, name: params.p2.name, avatar: params.p2.avatar, avatarGen: params.p2.avatarGen })
 
   const s1 = a.stats
   const s2 = b.stats
@@ -498,6 +534,7 @@ export async function recordStudyDay(params: {
   playerId: string
   name?: string
   avatar?: string
+  avatarGen?: number
   unitId?: string
   bip?: boolean
   localDay?: string
@@ -507,6 +544,7 @@ export async function recordStudyDay(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    avatarGen: params.avatarGen,
   })
   const tzRaw = Math.floor(Number(params.tzOffset))
   const tzOffset = Number.isFinite(tzRaw) ? Math.max(-840, Math.min(840, tzRaw)) : Number(ensured.tzOffsetMinutes) || 0

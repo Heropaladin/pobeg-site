@@ -5,8 +5,12 @@
 // и в чужих профилях, пока god-режим включён в «Настройках». В чужом профиле
 // дополнительно: метка «тестовый профиль» (попадает под кнопку уборки) и кнопка
 // удаления профиля с подтверждением.
+// Свои аватарки: загрузка картинки с редактором позиционирования (кружок),
+// надевание на свой или ЧУЖОЙ профиль (в чужом — через god-метод на сервере,
+// чтобы аватар не перетёрся при следующем синке того игрока) и публикация
+// картинок в магазин с ценой в XP.
 
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -24,8 +28,11 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { usePlayer, type ServerStats } from '@/lib/player'
+import { isImageAvatar, notifyShopAvatarsChanged, type CustomShopAvatar } from '@/lib/shop'
 import { useToast } from '@/hooks/use-toast'
-import { FlaskConical, ImageUp, Loader2, Trash2, Upload, Zap } from 'lucide-react'
+import { AvatarView } from './player-avatar'
+import { AvatarCropDialog } from './avatar-crop-dialog'
+import { Coins, FlaskConical, ImageUp, Loader2, Pencil, ShoppingBag, Trash2, Upload, X, Zap } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
@@ -37,6 +44,14 @@ export interface GodInitial {
 function toInt(v: string): number {
   const n = Math.floor(Number(v) || 0)
   return Number.isFinite(n) ? Math.max(0, n) : 0
+}
+
+// Имя для товара магазина из пути картинки: custom-<время>-<имя>.png → «<имя>»
+function nameFromUrl(url: string): string {
+  const base = url.split('/').pop() ?? ''
+  const noExt = base.replace(/\.(png|jpe?g|webp|gif)$/i, '')
+  const parts = noExt.split('-')
+  return (parts.length > 2 ? parts.slice(2).join(' ') : noExt) || 'Кастомный аватар'
 }
 
 export function GodEditPanel({
@@ -65,39 +80,90 @@ export function GodEditPanel({
   const [busy, setBusy] = useState(false)
   const [testFlag, setTestFlag] = useState(isTest)
 
-  // Свои аватарки: загрузка своей картинки и надевание на профиль
+  // Чужой профиль? Тогда аватар меняем НА СЕРВЕРЕ у этого игрока (god-метод),
+  // а не в своём локальном профиле — это и был баг «меняется только у меня».
+  const isSelf = usePlayer((s) => s.profile.id) === playerId
+
+  // Свои аватарки: загрузка картинки (с редактором кружка) и надевание на профиль
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [avatarBusy, setAvatarBusy] = useState(false)
+  const [cropFile, setCropFile] = useState<File | null>(null)
   const [lastAvatar, setLastAvatar] = useState<{ url: string; width?: number; height?: number } | null>(null)
   const [customAvatars, setCustomAvatars] = useState<{ url: string; size: number; mtime: string }[]>([])
+  const [shopAvatars, setShopAvatars] = useState<CustomShopAvatar[]>([])
+  const shopByUrl = useMemo(() => new Map(shopAvatars.map((s) => [s.url, s])), [shopAvatars])
+  // Форма публикации в магазин: для новой аватарки или правки цены/имени
+  const [publishForm, setPublishForm] = useState<{ url: string; shopId?: string; name: string; price: string } | null>(null)
+  const [publishBusy, setPublishBusy] = useState(false)
 
-  // Список ранее загруженных — один раз при открытии панели
+  // Списки: ранее загруженные аватарки и уже опубликованные в магазине
   useEffect(() => {
     api
       .listCustomAvatars()
       .then((res) => setCustomAvatars(res.avatars))
       .catch(() => undefined)
+    api
+      .listShopAvatars()
+      .then((res) => setShopAvatars(res.items))
+      .catch(() => undefined)
   }, [])
 
-  // Выбрали файл в скрытом инпуте: сразу грузим и надеваем на профиль
-  const onAvatarFile = async (e: ChangeEvent<HTMLInputElement>) => {
+  // Надеть аватар: свой профиль — локально + синк на сервер; чужой — god-метод на сервере
+  const wearAvatar = async (url: string, uploaded?: { url: string; size: number; width?: number; height?: number }) => {
+    if (isSelf) {
+      usePlayer.getState().updateProfile({ avatar: url })
+      try {
+        const p = usePlayer.getState().profile
+        const sync = await api.playerState({ id: p.id, name: p.name, avatar: url })
+        onStatsApplied?.(sync.stats)
+      } catch {
+        // автосинк подхватит позже
+      }
+      toast({
+        title: uploaded ? '🧪 God-режим: аватарка установлена' : 'Аватар надет',
+        description: `Картинка теперь на «${displayName}».`,
+      })
+    } else {
+      try {
+        const res = await api.godEdit({ playerId, avatar: url })
+        onStatsApplied?.(res.stats)
+        toast({
+          title: '🧪 God-режим: аватарка установлена',
+          description: `Картинка сохранена на сервере для «${displayName}» — увидит при следующем заходе.`,
+        })
+      } catch (e) {
+        toast({
+          title: e instanceof Error ? e.message : 'Не удалось надеть аватарку',
+          variant: 'destructive',
+        })
+      }
+    }
+  }
+
+  // Выбрали файл в скрытом инпуте: GIF загружаем сразу (редактор сломал бы анимацию),
+  // остальное — открываем редактор позиционирования в кружке
+  const onAvatarFile = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     e.target.value = '' // чтобы повторный выбор того же файла снова сработал
     if (!file) return
+    if (file.type === 'image/gif') {
+      void uploadAvatarFile(file)
+    } else {
+      setCropFile(file)
+    }
+  }
+
+  // Загрузка файла/обрезанного блоба на сервер и надевание на профиль
+  const uploadAvatarFile = async (payload: File | Blob, width?: number, height?: number) => {
     setAvatarBusy(true)
     try {
+      const file =
+        payload instanceof File ? payload : new File([payload], `avatar-${Date.now()}.png`, { type: 'image/png' })
       const res = await api.uploadAvatar(file)
-      usePlayer.getState().updateProfile({ avatar: res.url })
-      setLastAvatar(res)
+      setLastAvatar({ ...res, width: width ?? res.width, height: height ?? res.height })
       // свежая аватарка — в начало списка загруженных
       setCustomAvatars((prev) => [{ url: res.url, size: res.size, mtime: new Date().toISOString() }, ...prev])
-      toast({
-        title: '🧪 God-режим: аватарка установлена',
-        description:
-          res.width && res.height
-            ? `Картинка загружена (${res.width}×${res.height}px) и надета на «${displayName}».`
-            : `Картинка загружена и надета на «${displayName}».`,
-      })
+      await wearAvatar(res.url, res)
     } catch (err) {
       toast({
         title: err instanceof Error ? err.message : 'Не удалось загрузить аватарку',
@@ -108,10 +174,10 @@ export function GodEditPanel({
     }
   }
 
-  // Надеть одну из ранее загруженных аватарок
-  const wearAvatar = (url: string) => {
-    usePlayer.getState().updateProfile({ avatar: url })
-    toast({ title: 'Аватар надет', description: `Картинка теперь на «${displayName}».` })
+  // Редактор закрылся кнопкой «Готово»: отдаёт готовый квадрат 512×512
+  const onCropConfirm = (result: { blob: Blob; width: number; height: number }) => {
+    setCropFile(null)
+    void uploadAvatarFile(result.blob, result.width, result.height)
   }
 
   // Удалить свою аватарку из галереи (и с диска)
@@ -120,9 +186,66 @@ export function GodEditPanel({
       await api.deleteCustomAvatar(url)
       setCustomAvatars((prev) => prev.filter((a) => a.url !== url))
       if (lastAvatar?.url === url) setLastAvatar(null)
+      // если аватарка была в магазине — убираем и оттуда (файла больше нет)
+      const pub = shopByUrl.get(url)
+      if (pub) {
+        await api.unpublishShopAvatar(pub.id)
+        setShopAvatars((prev) => prev.filter((s) => s.url !== url))
+      }
     } catch (err) {
       toast({
         title: err instanceof Error ? err.message : 'Не удалось удалить аватарку',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  // ── Магазин: публикация/цена/убрать ──
+  const openPublishForm = (url: string) => {
+    const pub = shopByUrl.get(url)
+    setPublishForm({
+      url,
+      shopId: pub?.id,
+      name: pub?.name ?? nameFromUrl(url),
+      price: String(pub?.price ?? 500),
+    })
+  }
+
+  const submitPublishForm = async () => {
+    if (!publishForm) return
+    setPublishBusy(true)
+    try {
+      const price = Math.max(1, toInt(publishForm.price) || 500)
+      const name = publishForm.name.trim().slice(0, 40) || 'Кастомный аватар'
+      const res = publishForm.shopId
+        ? await api.updateShopAvatar(publishForm.shopId, { name, price })
+        : await api.publishShopAvatar({ url: publishForm.url, name, price })
+      setShopAvatars((prev) => [res.item, ...prev.filter((s) => s.id !== res.item.id)])
+      setPublishForm(null)
+      notifyShopAvatarsChanged()
+      toast({
+        title: publishForm.shopId ? 'Товар обновлён' : '🛒 Аватарка в магазине',
+        description: `«${res.item.name}» — ${res.item.price} XP. Игроки могут её купить на вкладке «Аватары».`,
+      })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось опубликовать аватарку',
+        variant: 'destructive',
+      })
+    } finally {
+      setPublishBusy(false)
+    }
+  }
+
+  const unpublish = async (item: CustomShopAvatar) => {
+    try {
+      await api.unpublishShopAvatar(item.id)
+      setShopAvatars((prev) => prev.filter((s) => s.id !== item.id))
+      notifyShopAvatarsChanged()
+      toast({ title: 'Убрано из магазина', description: `«${item.name}» больше не продаётся (купившие сохранят аватар).` })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось убрать из магазина',
         variant: 'destructive',
       })
     }
@@ -263,15 +386,16 @@ export function GodEditPanel({
         Применить к «{displayName}»
       </Button>
 
-      {/* Свои аватарки: своя картинка вместо готовых эмодзи (god-режим) */}
+      {/* Свои аватарки: редактор кружка + надевание на свой/чужой профиль (god-режим) */}
       <div className="mt-3 border-t border-purple-200 pt-3">
         <div className="flex items-center gap-2">
           <ImageUp className="h-4 w-4 text-purple-600" aria-hidden />
           <div className="text-sm font-black text-purple-900">🖼️ Свои аватарки</div>
         </div>
         <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
-          Рекомендации: PNG или WebP (можно JPG/GIF), квадратная картинка 256×256 – 512×512 px (максимум 1024×1024),
-          файл до 3 МБ. Аватар показывается в круге — важное держите ближе к центру.
+          Условия: PNG, JPG, WebP или GIF; рекомендованный размер — квадрат от 512×512 px (допустимо от 128×128,
+          максимум 2048×2048); файл до 10 МБ — большую картинка прилож сама сожмёт до 512×512. После выбора откроется
+          редактор: двигай и масштабируй картинку в кружке, чтобы всё важное влезло.
         </p>
 
         <input
@@ -279,7 +403,7 @@ export function GodEditPanel({
           type="file"
           accept="image/png,image/jpeg,image/webp,image/gif"
           className="hidden"
-          onChange={(e) => void onAvatarFile(e)}
+          onChange={onAvatarFile}
           aria-label="Выбрать картинку аватарки"
         />
 
@@ -294,13 +418,13 @@ export function GodEditPanel({
 
         {lastAvatar && (
           <div className="mt-2 flex items-center gap-2.5">
-            <img
-              src={lastAvatar.url}
-              className="h-16 w-16 rounded-full border-2 border-purple-300 object-cover"
-              alt="Своя аватарка"
-            />
+            <span className="relative grid h-16 w-16 place-items-center overflow-hidden rounded-full border-2 border-purple-300 bg-white">
+              <AvatarView avatar={lastAvatar.url} fill={isImageAvatar(lastAvatar.url)} />
+            </span>
             <div className="text-[11px] font-semibold text-purple-700/80">
-              Последняя загруженная — уже надета на «{displayName}»
+              Последняя загруженная
+              {lastAvatar.width && lastAvatar.height ? ` (${lastAvatar.width}×${lastAvatar.height}px)` : ''} — уже
+              надета на «{displayName}»
             </div>
           </div>
         )}
@@ -313,12 +437,12 @@ export function GodEditPanel({
                 <div key={a.url} className="relative">
                   <button
                     type="button"
-                    onClick={() => wearAvatar(a.url)}
-                    className="block rounded-full transition hover:ring-2 hover:ring-purple-400"
+                    onClick={() => void wearAvatar(a.url)}
+                    className="relative block h-12 w-12 overflow-hidden rounded-full transition hover:ring-2 hover:ring-purple-400"
                     title="Надеть эту аватарку"
                     aria-label="Надеть эту аватарку"
                   >
-                    <img src={a.url} className="h-12 w-12 rounded-full border object-cover" alt="Загруженная аватарка" />
+                    <AvatarView avatar={a.url} fill />
                   </button>
                   <button
                     type="button"
@@ -332,6 +456,120 @@ export function GodEditPanel({
                 </div>
               ))}
             </div>
+          </div>
+        )}
+
+        {/* Магазин: публикация своих аватарок с ценой в XP */}
+        {customAvatars.length > 0 && (
+          <div className="mt-3 rounded-2xl border border-purple-200 bg-white/70 p-2.5">
+            <div className="flex items-center gap-1.5">
+              <ShoppingBag className="h-4 w-4 text-purple-600" aria-hidden />
+              <div className="text-xs font-black text-purple-900">Продать в магазине за XP</div>
+            </div>
+            <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
+              Публикуй любую загруженную картинку как товар: игроки купят её на вкладке «Аватары» за указанную цену.
+            </p>
+            <div className="mt-2 space-y-1.5">
+              {customAvatars.map((a) => {
+                const pub = shopByUrl.get(a.url)
+                return (
+                  <div key={a.url} className="flex items-center gap-2 rounded-xl border border-purple-100 bg-white px-2 py-1.5">
+                    <span className="relative grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full border bg-white">
+                      <AvatarView avatar={a.url} fill />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      {pub ? (
+                        <div className="truncate text-[11px] font-black text-teal-700">
+                          «{pub.name}» · {pub.price} XP · в магазине
+                        </div>
+                      ) : (
+                        <div className="truncate text-[11px] font-semibold text-gray-400">не продаётся</div>
+                      )}
+                    </div>
+                    {pub ? (
+                      <div className="flex shrink-0 gap-1">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openPublishForm(a.url)}
+                          className="h-7 rounded-full px-2 text-[11px] font-black"
+                          aria-label="Изменить цену"
+                        >
+                          <Pencil className="mr-0.5 h-3 w-3" /> Цена
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void unpublish(pub)}
+                          className="h-7 rounded-full border-red-200 px-2 text-[11px] font-black text-red-500 hover:bg-red-50"
+                          aria-label="Убрать из магазина"
+                        >
+                          Убрать
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        onClick={() => openPublishForm(a.url)}
+                        className="h-7 shrink-0 rounded-full bg-purple-600 px-2 text-[11px] font-black text-white hover:bg-purple-700"
+                      >
+                        <Coins className="mr-0.5 h-3 w-3" /> В магазин
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+
+            {publishForm && (
+              <div className="mt-2 rounded-xl border border-purple-300 bg-purple-50 p-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-black text-purple-900">
+                    {publishForm.shopId ? 'Правка товара' : 'Новый товар магазина'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPublishForm(null)}
+                    className="grid h-6 w-6 place-items-center rounded-full text-gray-400 hover:bg-purple-100 hover:text-gray-600"
+                    aria-label="Отменить публикацию"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="mt-1.5 grid grid-cols-[1fr_88px] gap-2">
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-bold text-gray-500">Название</Label>
+                    <Input
+                      value={publishForm.name}
+                      onChange={(e) => setPublishForm({ ...publishForm, name: e.target.value })}
+                      maxLength={40}
+                      className="h-9 rounded-xl bg-white text-xs"
+                      aria-label="Название товара"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[10px] font-bold text-gray-500">Цена, XP</Label>
+                    <Input
+                      type="number"
+                      min={1}
+                      inputMode="numeric"
+                      value={publishForm.price}
+                      onChange={(e) => setPublishForm({ ...publishForm, price: e.target.value })}
+                      className="h-9 rounded-xl bg-white text-xs"
+                      aria-label="Цена в XP"
+                    />
+                  </div>
+                </div>
+                <Button
+                  onClick={() => void submitPublishForm()}
+                  disabled={publishBusy}
+                  className="mt-2 h-9 w-full rounded-xl bg-purple-600 text-xs font-black text-white hover:bg-purple-700"
+                >
+                  {publishBusy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <ShoppingBag className="mr-1 h-3.5 w-3.5" />}
+                  {publishForm.shopId ? 'Сохранить' : 'Опубликовать'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -379,6 +617,9 @@ export function GodEditPanel({
           </AlertDialog>
         </div>
       )}
+
+      {/* Редактор позиционирования аватарки в кружке */}
+      <AvatarCropDialog file={cropFile} onOpenChange={(v) => !v && setCropFile(null)} onConfirm={onCropConfirm} />
     </div>
   )
 }

@@ -21,7 +21,7 @@ import { logoutAccount, useAuthState } from '@/lib/account'
 import { useGodMode } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
-import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
+import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView, CatRing } from './player-avatar'
@@ -65,6 +65,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const [returning, setReturning] = useState<string | null>(null)
   const [fxPreview, setFxPreview] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
+  // Кастомные аватарки, опубликованные в магазине из god-режима (появляются во вкладке «Аватары»)
+  const [customShop, setCustomShop] = useState<CustomShopAvatar[]>([])
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
 
@@ -115,12 +117,42 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
   useEffect(() => {
     if (!mounted) return
+    let alive = true
+    const loadCustomShop = () => {
+      api
+        .listShopAvatars()
+        .then((res) => {
+          if (alive) setCustomShop(res.items)
+        })
+        .catch(() => undefined)
+    }
     api
       .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
       .then((res) => applyServerStats(res.stats))
       .catch(() => undefined)
-     
+    loadCustomShop()
+    // God-панель могла опубликовать/убрать товар — перечитываем каталог без перезагрузки
+    window.addEventListener('shop-avatars-changed', loadCustomShop)
+    return () => {
+      alive = false
+      window.removeEventListener('shop-avatars-changed', loadCustomShop)
+    }
+    
   }, [mounted])
+
+  // Весь каталог: кастомные аватарки (свежие первыми) + статичные товары
+  const allShopItems: ShopItem[] = [
+    ...customShop.map((s) => ({
+      id: `custom-${s.id}`,
+      type: 'avatar' as const,
+      name: s.name,
+      price: s.price,
+      desc: 'Кастомный аватар-картинка для профиля и дуэлей — можно менять в любой момент',
+      data: s.url,
+      preview: s.url,
+    })),
+    ...SHOP_ITEMS,
+  ]
 
   const buy = useCallback(
     async (itemId: string, cost: number) => {
@@ -135,7 +167,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         })
         applyServerStats(res.stats)
         // Авто-экипировка купленного
-        const item = SHOP_ITEMS.find((i) => i.id === itemId)
+        const item = allShopItems.find((i) => i.id === itemId)
         if (item?.type === 'frame') updateProfile({ frame: itemId })
         if (item?.type === 'fx') updateProfile({ victoryFx: itemId })
         if (item?.type === 'avatar') updateProfile({ avatar: item.data })
@@ -149,7 +181,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         setBuying(null)
       }
     },
-    [updateProfile, toast],
+    [updateProfile, toast, allShopItems],
   )
 
   // God-режим: вернуть предмет в магазин — он уходит из инвентаря (без возврата XP),
@@ -161,7 +193,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       try {
         const res = await api.godEdit({ playerId: usePlayer.getState().profile.id, removeItem: itemId })
         applyServerStats(res.stats)
-        const item = SHOP_ITEMS.find((i) => i.id === itemId)
+        const item = allShopItems.find((i) => i.id === itemId)
         if (item?.type === 'frame' && usePlayer.getState().profile.frame === itemId) updateProfile({ frame: '' })
         if (item?.type === 'fx' && usePlayer.getState().profile.victoryFx === itemId) updateProfile({ victoryFx: '' })
         if (item?.type === 'avatar' && usePlayer.getState().profile.avatar === item.data) {
@@ -189,7 +221,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         setReturning(null)
       }
     },
-    [updateProfile, toast],
+    [updateProfile, toast, allShopItems],
   )
 
   // Живое превью победной анимации прямо в карточке магазина (3 секунды)
@@ -202,7 +234,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
   const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
   const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
-  const shopItems = SHOP_ITEMS.filter((i) => i.type === shopTab)
+  const shopItems = allShopItems.filter((i) => i.type === shopTab)
   const ownedSet = new Set(profile.ownedItems)
   const rivals = rivalsSummary(history)
 
@@ -848,7 +880,7 @@ function RivalCard({ r }: { r: RivalryRivalDto }) {
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-purple-100 bg-white p-3">
       <span
-        className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-2xl ring-2 ring-orange-200"
+        className="relative grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-2xl ring-2 ring-orange-200"
         aria-hidden
       >
         <AvatarView avatar={r.avatar} fill={isImageAvatar(r.avatar)} />

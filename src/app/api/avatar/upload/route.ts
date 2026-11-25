@@ -6,11 +6,15 @@ import path from 'path'
 // POST /api/avatar/upload — приём своей аватарки (multipart/form-data, поле file).
 // Сохраняем в public/avatars/custom/ и отдаём публичный путь для профиля
 // (god-режим: «загрузить свою картинку и надеть её аватаром»).
+// Большую картинку уменьшаем сами: sharp сжимает до 512×512 (вписать, без
+// увеличения маленьких), EXIF-поворот учитывается. GIF не трогаем — сжатие
+// сломало бы анимацию.
 // GET  — список уже загруженных аватарок (свежие первыми).
 // DELETE (?url=/avatars/custom/<имя>) — удалить свою аватарку.
 
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
-const MAX_BYTES = 3 * 1024 * 1024 // 3 МБ — аватарке большего не нужно
+const MAX_BYTES = 10 * 1024 * 1024 // 10 МБ — всё, что больше, уменьшится само
+const AVATAR_MAX_SIDE = 512 // итоговый размер аватарки (квадрат вписывается целиком)
 
 // Одна запись в списке аватарок (совпадает с ответом GET)
 interface CustomAvatar {
@@ -41,7 +45,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Файл не передан (поле file)' }, { status: 400 })
     }
     if (file.size > MAX_BYTES) {
-      return NextResponse.json({ error: 'Файл больше 3 МБ' }, { status: 400 })
+      return NextResponse.json({ error: 'Файл больше 10 МБ' }, { status: 400 })
     }
     const ext = path.extname(file.name).toLowerCase()
     if (!IMAGE_EXT.has(ext)) {
@@ -52,17 +56,34 @@ export async function POST(req: NextRequest) {
     await mkdir(dir, { recursive: true })
     const filename = `custom-${Date.now()}-${sanitizeName(path.basename(file.name, ext))}${ext}`
     const bytes = Buffer.from(await file.arrayBuffer())
-    await writeFile(path.join(dir, filename), bytes)
+
+    // Автоуменьшение: картинка больше 512px по большей стороне — сжимаем на сервере
+    // (учитываем EXIF-поворот, маленькие не растягиваем). GIF пропускаем: перекодировка
+    // убила бы анимацию. Не удалось сжать (битый файл, sharp недоступен) — сохраняем как есть.
+    let payload = bytes
+    try {
+      if (ext !== '.gif') {
+        const sharp = (await import('sharp')).default
+        const shrunk = await sharp(bytes)
+          .rotate() // по EXIF
+          .resize(AVATAR_MAX_SIDE, AVATAR_MAX_SIDE, { fit: 'inside', withoutEnlargement: true })
+          .toBuffer()
+        if (shrunk.length > 0 && shrunk.length < bytes.length) payload = shrunk
+      }
+    } catch {
+      // остаётся оригинал
+    }
+    await writeFile(path.join(dir, filename), payload)
 
     // Размеры картинки пригодятся в подсказке после загрузки, но не критичны:
     // если sharp не смог распарсить файл — отдаём ответ без width/height.
     const out: { url: string; size: number; width?: number; height?: number } = {
       url: `/avatars/custom/${filename}`,
-      size: bytes.length,
+      size: payload.length,
     }
     try {
       const sharp = (await import('sharp')).default
-      const meta = await sharp(bytes).metadata()
+      const meta = await sharp(payload).metadata()
       if (typeof meta.width === 'number') out.width = meta.width
       if (typeof meta.height === 'number') out.height = meta.height
     } catch {

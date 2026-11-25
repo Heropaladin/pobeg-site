@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { spendXp } from '@/lib/server/players'
+import { avatarGenFromReq, spendXp } from '@/lib/server/players'
 
 // POST /api/player/spend — покупка предмета магазина за XP
 export async function POST(req: NextRequest) {
@@ -9,6 +9,7 @@ export async function POST(req: NextRequest) {
       playerId: String(body.playerId ?? ''),
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
+      avatarGen: avatarGenFromReq(req),
       itemId: String(body.itemId ?? ''),
       cost: Number(body.cost ?? 0),
     })

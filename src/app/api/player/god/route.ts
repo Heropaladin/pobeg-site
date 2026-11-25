@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
+import { avatarGenFromReq, dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
 
 // ─── God-режим (инструмент тестирования) ─────────────────────────────────────
 // Включается в «Настройках» (переключатель на устройстве владельца). Позволяет:
@@ -8,7 +8,9 @@ import { dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
 // 2) пометить профиль тестовым (isTest) — такие профили удобно чистить;
 // 3) удалить тестовые профили (кнопка в настройках) или один конкретный профиль;
 // 4) вернуть купленный предмет в магазин (removeItem) — из инвентаря он исчезает,
-//    и его можно купить «по-честному» за накопленный XP.
+//    и его можно купить «по-честному» за накопленный XP;
+// 5) сменить аватар любому профилю (avatar) — правка пишется на сервер с
+//    инкрементом avatarGen, поэтому устройство этого игрока её не перетрёт.
 
 function clampInt(v: unknown, min: number, max: number): number {
   const n = Math.floor(Number(v) || 0)
@@ -60,7 +62,7 @@ export async function POST(req: NextRequest) {
     const playerId = String(body.playerId ?? '')
     if (!playerId) return NextResponse.json({ error: 'playerId обязателен' }, { status: 400 })
 
-    const { stats: row } = await ensurePlayer({ id: playerId })
+    const { stats: row } = await ensurePlayer({ id: playerId, avatarGen: avatarGenFromReq(req) })
 
     const data: {
       xp?: number
@@ -93,6 +95,16 @@ export async function POST(req: NextRequest) {
       data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.studyStreak)
     }
     if (typeof body.isTest === 'boolean') data.isTest = body.isTest
+
+    // God смена аватара: пишем прямо в строку игрока и инкрементируем ген — тогда
+    // устройство этого игрока не перетрёт правку своим сохранённым аватаром при
+    // следующем синке (пуш с устаревшим геном сервер отвергнет, и клиент примет
+    // серверное значение через applyServerStats).
+    if (typeof body.avatar === 'string' && body.avatar.trim()) {
+      const rowGen = Number(row.avatarGen) || 0
+      data.avatar = body.avatar.trim().slice(0, 64)
+      data.avatarGen = rowGen + 1
+    }
 
     // Возврат предмета в магазин: убираем id из инвентаря. XP при этом НЕ возвращаются —
     // предмет снова можно купить «по-честному» за накопленный кошелёк.

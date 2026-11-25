@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { earnXp } from '@/lib/server/players'
+import { avatarGenFromReq, earnXp } from '@/lib/server/players'
 
 // POST /api/player/earn — начисление XP (соло, спринт)
 export async function POST(req: NextRequest) {
@@ -9,6 +9,7 @@ export async function POST(req: NextRequest) {
       playerId: String(body.playerId ?? ''),
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
+      avatarGen: avatarGenFromReq(req),
       xp: Number(body.xp ?? 0),
       speedrunScore: body.speedrunScore !== undefined ? Number(body.speedrunScore) : undefined,
     })

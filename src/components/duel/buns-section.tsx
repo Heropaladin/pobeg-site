@@ -642,7 +642,7 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
           <div className="space-y-4">
             <div className="flex items-center gap-3">
               <span
-                className="grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-4xl ring-4 ring-orange-200"
+                className="relative grid h-16 w-16 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-4xl ring-4 ring-orange-200"
                 aria-hidden
               >
                 <AvatarView avatar={p.avatar} fill={isImageAvatar(p.avatar)} />

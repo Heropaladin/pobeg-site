@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { recordStudyDay } from '@/lib/server/players'
+import { avatarGenFromReq, recordStudyDay } from '@/lib/server/players'
 
 // POST /api/player/study-streak — отметить учебный день (юнит пройден).
 // Один день = одна бипка; стрик в 30 бипок подряд выдаёт булочку Галлины.
@@ -21,6 +21,7 @@ export async function POST(req: NextRequest) {
       playerId: String(body.playerId ?? ''),
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
+      avatarGen: avatarGenFromReq(req),
       unitId: body.unitId ? String(body.unitId) : undefined,
       bip: body.bip === false ? false : true,
       localDay: body.localDay ? String(body.localDay) : undefined,

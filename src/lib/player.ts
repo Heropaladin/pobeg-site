@@ -11,6 +11,7 @@ export interface Profile {
   id: string
   name: string
   avatar: string
+  avatarGen: number // ген серверного аватара: клиент пушит аватар только со свежим геном (см. applyServerStats)
   frame: string // выбранный id рамки ('' — без рамки)
   victoryFx: string // выбранная победная анимация ('' — без)
   xp: number // XP-баланс (кошелёк: ставки и покупки) — зеркалируется с сервера
@@ -181,6 +182,7 @@ const DEFAULT_PROFILE: Profile = {
   id: 'will-be-set-on-client',
   name: 'Игрок',
   avatar: '🦙',
+  avatarGen: 0,
   frame: '',
   victoryFx: '',
   xp: 0,
@@ -298,6 +300,7 @@ export interface ServerStats {
   id: string
   name: string
   avatar: string
+  avatarGen?: number // ген аватара (undefined — старый сервер без этой колонки)
   xp: number
   totalXp: number
   rating: number
@@ -431,7 +434,14 @@ export function bunKind(index: number): BunKind {
 // деплоем юнит не потеряется при восстановлении после сброса базы.
 export function applyServerStats(stats: ServerStats) {
   const s = usePlayer.getState()
+  // Аватар меняем локально ТОЛЬКО если сервер сменил его удалённо (ген другой):
+  // god-панель в чужом устройстве или вход на другом устройстве. Иначе оставляем
+  // локальный — пользователь мог только что выбрать аватар, а его пуш ещё в пути.
+  const serverGen = Number(stats.avatarGen) || 0
+  const localGen = Number(s.profile.avatarGen) || 0
+  const avatarPatch = serverGen !== localGen ? { avatar: stats.avatar, avatarGen: serverGen } : undefined
   s.updateProfile({
+    ...avatarPatch,
     xp: stats.xp,
     totalXp: stats.totalXp,
     rating: stats.rating,

@@ -3,6 +3,14 @@
 
 export type ShopItemType = 'avatar' | 'frame' | 'fx' | 'pack'
 
+// Кастомная аватарка, опубликованная в магазине из god-режима (картинка в /public/avatars/custom/)
+export interface CustomShopAvatar {
+  id: string
+  url: string
+  name: string
+  price: number
+}
+
 export interface ShopItem {
   id: string
   type: ShopItemType
@@ -182,6 +190,12 @@ export const SHOP_ITEMS: ShopItem[] = [
     preview: '🎭',
   },
 ]
+
+// Событие «каталог магазина изменился»: god-панель публикует/правит/убирает
+// товары — магазин в профиле перечитывает список без перезагрузки страницы
+export function notifyShopAvatarsChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('shop-avatars-changed'))
+}
 
 export function frameClassFor(frameId: string | undefined): string {
   if (!frameId) return ''

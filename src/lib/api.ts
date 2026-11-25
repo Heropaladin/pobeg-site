@@ -13,11 +13,17 @@ import type {
 } from './types'
 import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
 import type { RivalrySummary } from './server/rivalry'
+import { usePlayer } from './player'
 import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      // Ген аватара: сервер принимает пуш аватара только со свежим геном —
+      // иначе god-правка аватара другого игрока перетёрлась бы при его синке
+      'x-avatar-gen': String(usePlayer.getState().profile.avatarGen ?? 0),
+    },
     cache: 'no-store',
     ...init,
   })
@@ -302,7 +308,8 @@ export const api = {
       }[]
     }>('/api/player/god'),
 
-  // Прописать игроку значения: XP-кошелёк, весь XP, бипки, стрик учёбы, метка «тестовый»
+  // Прописать игроку значения: XP-кошелёк, весь XP, бипки, стрик учёбы, метка «тестовый»,
+  // аватар (god смена чужого аватара: сервер инкрементирует ген, устройство игрока не перетрёт)
   godEdit: (data: {
     playerId: string
     xp?: number
@@ -312,6 +319,7 @@ export const api = {
     bestStudyStreak?: number
     isTest?: boolean
     removeItem?: string
+    avatar?: string
   }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', body: JSON.stringify(data) }),
 
   // Удалить один профиль (god-панель в чужом профиле)
@@ -354,6 +362,24 @@ export const api = {
         lastSeen: string
       })[]
     }>(`/api/leaderboard?mode=${mode}`),
+
+  // ─── Кастомные аватарки в магазине (god-режим: публикация/цена/удаление) ───
+
+  // Список опубликованных кастомных аватарок (для вкладки «Аватары»)
+  listShopAvatars: () =>
+    json<{ items: CustomShopAvatar[] }>('/api/shop/custom'),
+
+  // Опубликовать свою аватарку в магазине: { url, name?, price? } (url из «Своих аватарок»)
+  publishShopAvatar: (data: { url: string; name?: string; price?: number }) =>
+    json<{ item: CustomShopAvatar }>('/api/shop/custom', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Править цену/название опубликованной аватарки
+  updateShopAvatar: (id: string, data: { name?: string; price?: number }) =>
+    json<{ item: CustomShopAvatar }>(`/api/shop/custom`, { method: 'PATCH', body: JSON.stringify({ id, ...data }) }),
+
+  // Убрать аватарку из магазина (файл остаётся: купившие продолжают носить)
+  unpublishShopAvatar: (id: string) =>
+    json<{ ok: boolean }>(`/api/shop/custom?id=${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   getQuestionsByIds: (ids: string[]) =>
     json<{ questions: QuestionItem[] }>('/api/questions/by-ids', {

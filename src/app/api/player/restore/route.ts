@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { ensurePlayer, ensureBuns, toPublicPlayerDto, recountUnitsProgress } from '@/lib/server/players'
+import { ensurePlayer, ensureBuns, toPublicPlayerDto, recountUnitsProgress, avatarGenFromReq } from '@/lib/server/players'
 
 // POST /api/player/restore — восстановление профиля после сброса серверной базы.
 // Клиент хранит снапшот статистики в localStorage и присылает его, если серверная
@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
       id: String(body.playerId ?? ''),
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
+      avatarGen: avatarGenFromReq(req),
     })
 
     // База сброшена, если строка моложе бэкапа (пересоздана с нуля) ИЛИ её

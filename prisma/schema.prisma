@@ -135,6 +135,7 @@ model PlayerStats {
   passwordSalt    String   @default("")
   name            String   @default("Игрок")
   avatar          String   @default("🦙")
+  avatarGen       Int      @default(0) // счётчик смен аватара: клиент пушит аватар только со свежим геном, иначе god-правка чужого аватара перетёрлась бы при следующем синке
   xp              Int      @default(0) // расходуемый баланс: ставки и покупки
   totalXp         Int      @default(0) // накопленный опыт за всё время (уровни, лидерборд)
   rating          Int      @default(0) // рейтинг очков для лиг
@@ -230,6 +231,17 @@ model DuelRivalry {
 
   @@index([aId])
   @@index([bId])
+}
+
+// Кастомная аватарка, опубликованная в магазин из god-режима: картинка лежит в
+// public/avatars/custom/, покупается другими игроками за XP. Удаление из магазина
+// не удаляет файл — уже купившие продолжают носить аватар.
+model ShopAvatar {
+  id        String   @id @default(cuid())
+  url       String   @unique // публичный путь «/avatars/custom/<файл>»
+  name      String   @default("Кастомный аватар")
+  price     Int      @default(500) // цена в XP
+  createdAt DateTime @default(now())
 }
 
 // Маркер «эпохи» базы: случайный id в единственной строке. Если файл БД пересоздан
