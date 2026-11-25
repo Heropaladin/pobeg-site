@@ -91,7 +91,14 @@ async function restorePlayersIfLost(): Promise<number> {
       const players = await bak.playerStats.findMany()
       if (players.length === 0) continue
 
-      await db.playerStats.createMany({ data: players })
+      // Json-поля могут прийти как null (JsonValue) — createMany принимает только
+      // валидный InputJson; приводим к безопасному виду, иначе сборка падает на TS.
+      const safePlayers = players.map((p) => ({
+        ...p,
+        owned: p.owned ?? [],
+        unitsDone: p.unitsDone ?? [],
+      }))
+      await db.playerStats.createMany({ data: safePlayers })
       try {
         const buns = await bak.galinasBun.findMany()
         if (buns.length > 0) await db.galinasBun.createMany({ data: buns })

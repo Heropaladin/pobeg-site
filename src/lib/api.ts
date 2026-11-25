@@ -170,6 +170,11 @@ export const api = {
             name: player.name,
             avatar: player.avatar,
             savedAt: prevBackup.savedAt,
+            savedServerMs: prevBackup.savedServerMs,
+            // Свидетельство сброса: каким был серверный lastSeen в ответе state.
+            // Сам вызов state уже обновил lastSeen, поэтому сервер обязан доверять
+            // этому значению, а не перечитывать строку (она уже «освежена»).
+            rowLastSeenMs: res.stats.rowLastSeenMs,
             stats: prevBackup.stats,
             lastStudyDay: prevBackup.lastStudyDay,
             buns: readBunsBackup(),

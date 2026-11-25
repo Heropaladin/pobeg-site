@@ -21,6 +21,7 @@ export interface BunBackup {
 interface StatsBackup {
   v: 1
   savedAt: string
+  savedServerMs?: number // серверное время снятия бэкапа (stats.serverNowMs) — не зависит от часов устройства
   lastStudyDay: string
   stats: ServerStats
 }
@@ -47,9 +48,17 @@ function writeJson(key: string, value: unknown): void {
 // ответа /api/player/state — бэкап всегда свежий)
 export function captureStatsBackup(stats: ServerStats): void {
   if (!stats || typeof stats.id !== 'string' || !stats.id) return
+  const serverNowMs = Math.floor(Number(stats.serverNowMs) || 0)
+  // Серверные часы надёжнее клиентских. Если ответ без serverNowMs (spend/earn и
+  // другие старые эндпоинты) — наследуем штамп предыдущего бэкапа: иначе покупка,
+  // сделанная между двумя playerState, «обезглавит» бэкап и не переживёт деплой.
+  const prev = readJson<StatsBackup>(STATS_KEY)
+  const carried = Math.floor(Number(prev?.savedServerMs) || 0)
+  const stamp = serverNowMs > 0 ? serverNowMs : carried > 0 ? carried : undefined
   const backup: StatsBackup = {
     v: 1,
     savedAt: new Date().toISOString(),
+    savedServerMs: stamp,
     lastStudyDay: String(stats.lastStudyDay ?? ''),
     stats,
   }
@@ -94,12 +103,24 @@ export function readBunsBackup(): BunBackup[] {
   return Array.isArray(buns) ? buns : []
 }
 
-// Признак сброса базы: серверная строка профиля создана ПОЗЖЕ последнего бэкапа
-// (после деплоя строка пересоздаётся с нуля). Запас 2 с — на дрожание часов и
-// ситуацию «строка создана тем же запросом, что снял бэкап».
+// Признак сброса базы. Два независимых сигнала:
+// 1) серверная строка создана ПОЗЖЕ бэкапа — база пересоздавалась с нуля
+//    (классический деплой с пустой базой);
+// 2) серверная строка «застыла»: её lastSeen сильно старше бэкапа — база
+//    откатилась к старой копии (деплой перезаливает проект вместе с db-файлом,
+//    и createdAt остаётся старым — первый сигнал не срабатывает).
+// Запас 90 с — на задержки запросов и разницу часов клиент/сервер (сравниваем
+// только серверные штампы, клиентские часы в расчёт не идут).
 export function shouldRestoreStats(stats: ServerStats): boolean {
   const backup = readStatsBackup()
   if (!backup) return false
+
+  // Сигнал 2: серверная строка старше бэкапа по серверным часам
+  const savedServerMs = Math.floor(Number(backup.savedServerMs) || 0)
+  const rowSeenMs = Math.floor(Number(stats.rowLastSeenMs) || 0)
+  if (savedServerMs > 0 && rowSeenMs > 0 && rowSeenMs < savedServerMs - 90_000) return true
+
+  // Сигнал 1: строка пересоздана после бэкапа
   if (!stats.createdAt) return false
   const createdMs = Date.parse(stats.createdAt)
   const savedMs = Date.parse(backup.savedAt)

@@ -25,6 +25,8 @@ export async function POST(req: NextRequest) {
     if (!Number.isFinite(savedAtMs)) {
       return NextResponse.json({ error: 'Некорректный savedAt' }, { status: 400 })
     }
+    const savedServerMs = Math.floor(Number(body.savedServerMs) || 0)
+    const rowLastSeenMs = Math.floor(Number(body.rowLastSeenMs) || 0)
 
     const { stats: row } = await ensurePlayer({
       id: String(body.playerId ?? ''),
@@ -32,9 +34,18 @@ export async function POST(req: NextRequest) {
       avatar: body.avatar ? String(body.avatar) : undefined,
     })
 
-    // Строка старше бэкапа — серверные данные живые, восстановление не нужно
-    if (row.createdAt.getTime() <= savedAtMs + 2000) {
-      return NextResponse.json({ restored: false, stats: toPublicPlayerDto(row) })
+    // База сброшена, если строка моложе бэкапа (пересоздана с нуля) ИЛИ её
+    // lastSeen на момент запроса state был сильно старше бэкапа (базу откатили
+    // к старой копии проекта вместе с db-файлом — createdAt при этом старый и
+    // первый признак не срабатывает). Свидетельство lastSeen присылает клиент:
+    // сам вызов state уже «освежил» lastSeen, перечитывать строку бессмысленно.
+    const freshRow = row.createdAt.getTime() > savedAtMs + 2000
+    const frozenRow = savedServerMs > 0 && rowLastSeenMs > 0 && rowLastSeenMs < savedServerMs - 90_000
+    if (!freshRow && !frozenRow) {
+      return NextResponse.json({
+        restored: false,
+        stats: { ...toPublicPlayerDto(row), serverNowMs: Date.now() },
+      })
     }
 
     const s = (body.stats ?? {}) as Record<string, unknown>
@@ -101,7 +112,10 @@ export async function POST(req: NextRequest) {
     }
 
     const fresh = await db.playerStats.findUnique({ where: { id: row.id } })
-    return NextResponse.json({ restored: true, stats: toPublicPlayerDto(fresh ?? updated) })
+    return NextResponse.json({
+      restored: true,
+      stats: { ...toPublicPlayerDto(fresh ?? updated), serverNowMs: Date.now() },
+    })
   } catch (e) {
     console.error('[player/restore] failed:', e)
     return NextResponse.json(

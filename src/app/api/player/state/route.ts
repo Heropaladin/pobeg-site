@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
 import { ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
 
 // GET /api/player/state?playerId=... — состояние кошелька/рейтинга игрока
@@ -7,8 +8,21 @@ export async function GET(req: NextRequest) {
   const name = req.nextUrl.searchParams.get('name') ?? undefined
   const avatar = req.nextUrl.searchParams.get('avatar') ?? undefined
   try {
+    // Читаем «сырую» строку ДО ensurePlayer: тот обновляет lastSeen при каждом
+    // обращении, а клиенту для детекта сброса базы нужен именно прежний штамп.
+    const raw = await db.playerStats.findUnique({
+      where: { id: playerId },
+      select: { lastSeen: true },
+    })
     const { stats, promoted } = await ensurePlayer({ id: playerId, name, avatar })
-    return NextResponse.json({ stats: { ...toPublicPlayerDto(stats), promoted } })
+    return NextResponse.json({
+      stats: {
+        ...toPublicPlayerDto(stats),
+        promoted,
+        serverNowMs: Date.now(),
+        rowLastSeenMs: raw?.lastSeen.getTime(),
+      },
+    })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Не удалось загрузить профиль' },
@@ -21,12 +35,25 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
+    const playerId = String(body.playerId ?? '')
+    // Сырый lastSeen до ensurePlayer — см. комментарий в GET
+    const raw = await db.playerStats.findUnique({
+      where: { id: playerId },
+      select: { lastSeen: true },
+    })
     const { stats, promoted } = await ensurePlayer({
-      id: String(body.playerId ?? ''),
+      id: playerId,
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
     })
-    return NextResponse.json({ stats: { ...toPublicPlayerDto(stats), promoted } })
+    return NextResponse.json({
+      stats: {
+        ...toPublicPlayerDto(stats),
+        promoted,
+        serverNowMs: Date.now(),
+        rowLastSeenMs: raw?.lastSeen.getTime(),
+      },
+    })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Не удалось загрузить профиль' },

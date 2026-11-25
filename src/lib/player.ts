@@ -323,6 +323,9 @@ export interface ServerStats {
   lastStudyDay?: string // последний учебный день (UTC YYYY-MM-DD)
   createdAt?: string // когда создана строка на сервере (детект сброса базы)
   unitsDone?: string[] // id пройденных юнитов — восстанавливаются при сбросе базы
+  // ── Детект сброса базы (деплой с перезаливкой) ──
+  serverNowMs?: number // серверное время ответа — часы бэкапа без перекоса клиентских часов
+  rowLastSeenMs?: number // серверный lastSeen строки ДО этого запроса; сильно старше бэкапа — база откатилась
 }
 
 // Прогресс по курсам: сколько юнитов пройдено в каждом (графы профиля)
@@ -445,13 +448,18 @@ export function applyServerStats(stats: ServerStats) {
     promo: stats.promo ?? null,
   })
   // Обновляем бэкап при каждом свежем ответе сервера — но НЕ если серверная строка
-  // моложе бэкапа (верный признак деплоя с перезаливкой БД): в этом случае старый
-  // бэкап ждёт восстановления, и затирать его пустым/частичным состоянием нельзя.
+  // пережила сброс базы (строка моложе бэкапа или её lastSeen сильно старше бэкапа):
+  // в этом случае старый бэкап ждёт восстановления, и затирать его пустым/частичным
+  // состоянием нельзя.
   const backup = readStatsBackup()
   const createdMs = stats.createdAt ? Date.parse(stats.createdAt) : NaN
   const savedMs = backup ? Date.parse(backup.savedAt) : NaN
-  const serverReset = backup !== null && Number.isFinite(createdMs) && Number.isFinite(savedMs) && createdMs > savedMs + 2000
-  if (!serverReset) captureStatsBackup(stats)
+  const staleByCreated =
+    backup !== null && Number.isFinite(createdMs) && Number.isFinite(savedMs) && createdMs > savedMs + 2000
+  const savedServerMs = Math.floor(Number(backup?.savedServerMs) || 0)
+  const rowSeenMs = Math.floor(Number(stats.rowLastSeenMs) || 0)
+  const staleByLastSeen = savedServerMs > 0 && rowSeenMs > 0 && rowSeenMs < savedServerMs - 90_000
+  if (!staleByCreated && !staleByLastSeen) captureStatsBackup(stats)
 }
 
 export function levelFromXp(totalXp: number) {
