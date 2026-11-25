@@ -1,0 +1,135 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
+
+// ─── God-режим (инструмент тестирования) ─────────────────────────────────────
+// Включается в «Настройках» (переключатель на устройстве владельца). Позволяет:
+// 1) прописать игроку любые XP / бипки / стрик учёбы — себе или другому профилю;
+// 2) пометить профиль тестовым (isTest) — такие профили удобно чистить;
+// 3) удалить тестовые профили (кнопка в настройках) или один конкретный профиль.
+
+function clampInt(v: unknown, min: number, max: number): number {
+  const n = Math.floor(Number(v) || 0)
+  return Math.max(min, Math.min(max, n))
+}
+
+// Удалить профиль и следы в дуэльных таблицах (счётчики пар не имеют FK — чистим вручную)
+async function deletePlayersWithRivalry(ids: string[]): Promise<number> {
+  if (ids.length === 0) return 0
+  await db.duelRivalDay.deleteMany({ where: { OR: [{ aId: { in: ids } }, { bId: { in: ids } }] } })
+  await db.duelRivalry.deleteMany({ where: { OR: [{ aId: { in: ids } }, { bId: { in: ids } }] } })
+  const res = await db.playerStats.deleteMany({ where: { id: { in: ids } } })
+  return res.count
+}
+
+// GET /api/player/god — список тестовых профилей (для кнопки уборки в настройках)
+export async function GET() {
+  try {
+    const testPlayers = await db.playerStats.findMany({
+      where: { isTest: true },
+      orderBy: { lastSeen: 'desc' },
+      select: { id: true, name: true, username: true, avatar: true, xp: true, bips: true, studyStreak: true, lastSeen: true },
+    })
+    return NextResponse.json({
+      testCount: testPlayers.length,
+      testPlayers: testPlayers.map((t) => ({
+        id: t.id,
+        name: t.name,
+        username: t.username,
+        avatar: t.avatar,
+        xp: t.xp,
+        bips: t.bips,
+        studyStreak: t.studyStreak,
+        lastSeen: t.lastSeen.toISOString(),
+      })),
+    })
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Не удалось получить список тестовых профилей' },
+      { status: 400 },
+    )
+  }
+}
+
+// POST /api/player/god — правка профиля: XP-кошелёк, весь XP, бипки, стрик, метка «тестовый»
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json().catch(() => ({}))
+    const playerId = String(body.playerId ?? '')
+    if (!playerId) return NextResponse.json({ error: 'playerId обязателен' }, { status: 400 })
+
+    const { stats: row } = await ensurePlayer({ id: playerId })
+
+    const data: {
+      xp?: number
+      totalXp?: number
+      bips?: number
+      studyStreak?: number
+      bestStudyStreak?: number
+      lastStudyDay?: string
+      isTest?: boolean
+    } = {}
+
+    if (body.xp !== undefined) data.xp = clampInt(body.xp, 0, 10_000_000)
+    if (body.totalXp !== undefined) data.totalXp = clampInt(body.totalXp, 0, 10_000_000)
+    if (body.bestStudyStreak !== undefined) data.bestStudyStreak = clampInt(body.bestStudyStreak, 0, 100_000)
+    if (body.bips !== undefined) {
+      data.bips = clampInt(body.bips, 0, 100_000)
+      // Рекорд бипок не может быть меньше текущего количества бипок — подтягиваем
+      data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.bips)
+    }
+    if (body.studyStreak !== undefined) {
+      data.studyStreak = clampInt(body.studyStreak, 0, 100_000)
+      // Стрик «жив», только если последний учебный день — сегодня/вчера по календарю
+      // ученика (effectiveStudyStreak). God ставит стрик — обновляем lastStudyDay на
+      // «сегодня» ученика, иначе поставленное значение сразу показалось бы нулём.
+      const tz = Number.isFinite(Number(row.tzOffsetMinutes))
+        ? Math.max(-840, Math.min(840, Math.floor(Number(row.tzOffsetMinutes) || 0)))
+        : 0
+      data.lastStudyDay = dayKey(new Date(Date.now() - tz * 60_000))
+      data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.studyStreak)
+    }
+    if (typeof body.isTest === 'boolean') data.isTest = body.isTest
+
+    if (Object.keys(data).length === 0) {
+      return NextResponse.json({ error: 'Нет полей для правки' }, { status: 400 })
+    }
+
+    const updated = await db.playerStats.update({ where: { id: row.id }, data })
+    return NextResponse.json({
+      stats: { ...toPublicPlayerDto(updated), serverNowMs: Date.now() },
+    })
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Не удалось применить god-правку' },
+      { status: 400 },
+    )
+  }
+}
+
+// DELETE /api/player/god — уборка: ?allTests=1 (все тестовые) или ?playerId=... (один профиль)
+export async function DELETE(req: NextRequest) {
+  try {
+    const allTests = req.nextUrl.searchParams.get('allTests') === '1'
+    const playerId = req.nextUrl.searchParams.get('playerId') ?? ''
+
+    if (allTests) {
+      const tests = await db.playerStats.findMany({ where: { isTest: true }, select: { id: true } })
+      const deleted = await deletePlayersWithRivalry(tests.map((t) => t.id))
+      return NextResponse.json({ ok: true, deleted })
+    }
+
+    if (playerId) {
+      // настоящий профиль удаляем только по явному id (в god-панели чужого профиля)
+      const deleted = await deletePlayersWithRivalry([playerId])
+      return NextResponse.json({ ok: true, deleted })
+    }
+
+    return NextResponse.json({ error: 'Укажите playerId или allTests=1' }, { status: 400 })
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Не удалось удалить профиль' },
+      { status: 400 },
+    )
+  }
+}

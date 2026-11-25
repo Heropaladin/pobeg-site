@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
+import { useGodMode } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type ShopItemType } from '@/lib/shop'
@@ -26,6 +27,7 @@ import { useMounted } from '@/lib/use-mounted'
 import { AvatarView, CatRing } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
+import { GodEditPanel } from './god-panel'
 import { useToast } from '@/hooks/use-toast'
 import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
 
@@ -45,6 +47,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const clearHistory = usePlayer((s) => s.clearHistory)
   // Аккаунт: реактивное состояние (обновляется после входа/выхода из любого экрана)
   const auth = useAuthState((s) => s.auth)
+  // God-режим: панель правки XP/бипок/стриков видна только при включённом переключателе
+  const god = useGodMode((s) => s.enabled)
   const [name, setName] = useState(profile.name)
   const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
   const [buying, setBuying] = useState<string | null>(null)
@@ -275,6 +279,23 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           </Button>
         </div>
       </div>
+
+      {/* God-режим: правка своих XP/бипок/стриков (только при включённом god-режиме) */}
+      {god && (
+        <div className="mb-3">
+          <GodEditPanel
+            playerId={profile.id}
+            displayName={profile.name}
+            initial={{
+              xp: profile.xp,
+              totalXp: profile.totalXp,
+              bips: profile.bips,
+              studyStreak: profile.studyStreakRaw,
+            }}
+            onStatsApplied={(stats) => applyServerStats(stats)}
+          />
+        </div>
+      )}
 
       {/* Статистика */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

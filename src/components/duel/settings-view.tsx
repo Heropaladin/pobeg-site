@@ -1,18 +1,42 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useRef, useState, useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { usePlayer } from '@/lib/player'
+import { useGodMode } from '@/lib/god-mode'
 import { authenticate, logoutAccount, saveAuth, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, CloudCog, Download, KeyRound, Loader2, LogOut, LogIn, ShieldCheck, Upload, UserPlus, Volume2 } from 'lucide-react'
+import { BadgeCheck, CloudCog, Download, FlaskConical, KeyRound, Loader2, LogOut, LogIn, ShieldCheck, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
+
+// Тестовый профиль из GET /api/player/god
+interface TestPlayerInfo {
+  id: string
+  name: string
+  username: string | null
+  avatar: string
+  xp: number
+  bips: number
+  studyStreak: number
+  lastSeen: string
+}
 
 export function SettingsView() {
   const profile = usePlayer((s) => s.profile)
@@ -34,6 +58,35 @@ export function SettingsView() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [changeBusy, setChangeBusy] = useState(false)
   const [changeError, setChangeError] = useState('')
+  // ── God-режим + уборка тестовых профилей ──
+  const god = useGodMode((s) => s.enabled)
+  const setGod = useGodMode((s) => s.setEnabled)
+  const [testInfo, setTestInfo] = useState<{ testCount: number; testPlayers: TestPlayerInfo[] } | null>(null)
+  const [deletingTests, setDeletingTests] = useState(false)
+
+  const loadTestInfo = () => {
+    api
+      .getGodInfo()
+      .then(setTestInfo)
+      .catch(() => setTestInfo(null))
+  }
+
+  useEffect(() => {
+    loadTestInfo()
+  }, [])
+
+  const deleteTestProfiles = async () => {
+    setDeletingTests(true)
+    try {
+      const res = await api.godDeleteTestProfiles()
+      toast({ title: 'Тестовые профили удалены', description: `Удалено записей: ${res.deleted}.` })
+      loadTestInfo()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось удалить тестовые профили', variant: 'destructive' })
+    } finally {
+      setDeletingTests(false)
+    }
+  }
 
   const exportData = async () => {
     try {
@@ -398,6 +451,84 @@ export function SettingsView() {
                 if (f) void importData(f)
               }}
             />
+          </div>
+        </div>
+
+        {/* God-режим и уборка тестовых профилей (инструменты владельца) */}
+        <div className="rounded-3xl border-2 border-dashed border-purple-300 bg-purple-50/50 p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-black text-purple-900">
+                <FlaskConical className="h-4 w-4" aria-hidden /> God-режим
+              </div>
+              <div className="mt-0.5 text-xs text-gray-400">
+                Правка XP, бипок и стрика себе и другим игрокам — для тестирования
+              </div>
+            </div>
+            <Switch checked={god} onCheckedChange={setGod} aria-label="Включить god-режим" />
+          </div>
+          {god && (
+            <div className="mt-2 rounded-2xl bg-white px-3 py-2 text-xs font-semibold text-purple-700">
+              Включён: панель правки появилась во вкладке «Профиль» и в чужих профилях из «Топа».
+            </div>
+          )}
+
+          {/* Кнопка удаления тестовых профилей — работает независимо от god-режима */}
+          <div className="mt-3 border-t border-purple-200 pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-black text-gray-900">
+                  🧪 Тестовые профили: {testInfo ? testInfo.testCount : '…'}
+                </div>
+                {testInfo && testInfo.testCount > 0 && (
+                  <div className="mt-1 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                    {testInfo.testPlayers.map((t) => (
+                      <span
+                        key={t.id}
+                        className="inline-flex max-w-full items-center gap-1 rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800"
+                      >
+                        <span aria-hidden>{t.avatar}</span>
+                        <span className="truncate">{t.name}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button
+                    variant="outline"
+                    disabled={deletingTests || !testInfo || testInfo.testCount === 0}
+                    className="h-11 shrink-0 rounded-2xl border-red-200 font-black text-red-600 hover:bg-red-50"
+                  >
+                    {deletingTests ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}
+                    Удалить тестовые
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent className="rounded-3xl">
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Удалить все тестовые профили?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      {testInfo && testInfo.testCount > 0
+                        ? `Будут удалены: ${testInfo.testPlayers.map((t) => t.name).join(', ')}. XP, бипки, булочки и желания этих профилей исчезнут вместе с ними. Отменить нельзя.`
+                        : 'Тестовых профилей сейчас нет.'}
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel className="rounded-full">Отмена</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => void deleteTestProfiles()}
+                      className="rounded-full bg-red-600 font-black text-white hover:bg-red-700"
+                    >
+                      <Trash2 className="mr-1 h-4 w-4" /> Удалить ({testInfo?.testCount ?? 0})
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            </div>
+            <p className="mt-2 text-[11px] font-semibold text-gray-400">
+              Помечайте профиль тестовым в god-панели чужого профиля — он попадёт в этот список.
+            </p>
           </div>
         </div>
 

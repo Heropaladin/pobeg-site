@@ -25,7 +25,8 @@ export interface Profile {
   soloSessions: number
   soloCorrect: number
   soloTotal: number
-  studyStreak: number // бипки подряд (дни учёбы без пропусков) — с сервера
+  studyStreak: number // бипки подряд (дни учёбы без пропусков) — с сервера (эффективный, с обнулением за пропуск)
+  studyStreakRaw: number // «сырой» стрик из БД — для god-панели (чтобы не затирать реальный стрик нулём)
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
   bunsEarned: number // сколько булочек Галлины заработано — с сервера
@@ -195,6 +196,7 @@ const DEFAULT_PROFILE: Profile = {
   soloCorrect: 0,
   soloTotal: 0,
   studyStreak: 0,
+  studyStreakRaw: 0,
   bestStudyStreak: 0,
   bips: 0,
   bunsEarned: 0,
@@ -321,6 +323,7 @@ export interface ServerStats {
   promoted?: boolean
   // ── Для клиентского бэкапа/восстановления профиля ──
   lastStudyDay?: string // последний учебный день (UTC YYYY-MM-DD)
+  studyStreakRaw?: number // «сырой» стрик из БД (god-панель; бэкап восстанавливает именно его)
   createdAt?: string // когда создана строка на сервере (детект сброса базы)
   unitsDone?: string[] // id пройденных юнитов — восстанавливаются при сбросе базы
   // ── Детект сброса базы (деплой с перезаливкой) ──
@@ -379,6 +382,8 @@ export interface PublicProfile {
   lp: number
   mmr: number
   demotionShield: number
+  isTest: boolean // тестовый профиль (god-режим)
+  studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
   promo: PromoState | null
   lastSeen: string
   createdAt: string
@@ -435,6 +440,7 @@ export function applyServerStats(stats: ServerStats) {
     bestSpeedrun: stats.bestSpeedrun,
     ownedItems: stats.owned ?? [],
     studyStreak: stats.studyStreak ?? 0,
+    studyStreakRaw: stats.studyStreakRaw ?? 0,
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
     bunsEarned: stats.bunsEarned ?? 0,

@@ -29,6 +29,7 @@ export interface PlayerStatsDto {
   unitsCompleted: number // сколько уникальных юнитов пройдено полностью
   wordsLearned: number // сколько слов выучено (сумма слов пройденных юнитов)
   unitsDone: string[] // id пройденных юнитов — нужен клиенту для бэкапа/восстановления прогресса
+  studyStreakRaw: number // «сырой» стрик из БД, без обнуления за пропуск дня (god-панель, бэкап)
   // ── Рейтинговая система: лиги и дивизионы ──
   rankLeague: number // 0=Бронза 1=Серебро 2=Золото 3=Магическая
   rankDiv: number // 0=IV 1=III 2=II 3=I
@@ -159,6 +160,7 @@ function toDto(p: {
     // Стрик показываем «эффективный»: пропущенный день обнуляет серию,
     // даже если в БД значение ещё хранится
     studyStreak: effectiveStudyStreak(p),
+    studyStreakRaw: p.studyStreak ?? 0,
     bestStudyStreak: p.bestStudyStreak ?? 0,
     bips: p.bips ?? 0,
     bunsEarned: p.bunsEarned ?? 0,
@@ -582,6 +584,8 @@ export interface PublicProfile {
   lp: number
   mmr: number
   demotionShield: number
+  isTest: boolean // тестовый профиль (god-режим)
+  studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
   promo: PromoState | null
   lastSeen: string
   createdAt: string
@@ -620,6 +624,8 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       lp: p.lp,
       mmr: p.mmr,
       demotionShield: p.demotionShield,
+      isTest: p.isTest,
+      studyStreakRaw: p.studyStreak,
       promo: toDto(p).promo,
       lastSeen: p.lastSeen.toISOString(),
       createdAt: p.createdAt.toISOString(),

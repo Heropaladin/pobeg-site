@@ -8,6 +8,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 import { Progress } from '@/components/ui/progress'
 import { api } from '@/lib/api'
+import { useGodMode } from '@/lib/god-mode'
 import {
   BUN_SLOTS,
   BUN_STREAK_AT,
@@ -20,6 +21,7 @@ import {
 import { isImageAvatar } from '@/lib/shop'
 import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
+import { GodEditPanel } from './god-panel'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
 import { Check, Crown, Eye, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
@@ -588,6 +590,8 @@ function ProfileStat({ emoji, label, value }: { emoji: string; label: string; va
 export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId: string | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const mounted = useMounted()
   const myId = usePlayer((s) => s.profile.id)
+  // God-режим: панель правки чужого профиля (XP/бипки/стрик, метка «тестовый», удаление)
+  const god = useGodMode((s) => s.enabled)
   // Результат привязан к id игрока: при смене playerId старые данные перестают показываться,
   // пока придут новые (без прямых setState внутри эффекта)
   const [result, setResult] = useState<{ id: string; data?: { profile: PublicProfile; buns: BunDto[] }; error?: string } | null>(null)
@@ -614,6 +618,14 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
   const level = p ? levelFromXp(p.totalXp).level : 0
   const isMe = playerId === myId
 
+  // После god-правки перечитываем профиль — панель и статистика обновятся сразу
+  const refreshProfile = (pid: string) => {
+    api
+      .getPlayerProfile(pid)
+      .then((d) => setResult({ id: pid, data: d }))
+      .catch(() => undefined)
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto rounded-3xl">
@@ -639,6 +651,7 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
                 <div className="flex flex-wrap items-center gap-1.5">
                   <h2 className="truncate text-xl font-black text-gray-900">{p.name}</h2>
                   {isMe && <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-black text-teal-700">это вы</span>}
+                  {p.isTest && <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-black text-purple-700">🧪 тест</span>}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs font-bold">
                   {p && (
@@ -684,6 +697,24 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               </h3>
               <BunsSection buns={fresh?.data?.buns ?? []} studyStreak={p.studyStreak} />
             </div>
+
+            {/* God-режим: правка чужого профиля — XP, бипки, стрик, метка «тестовый», удаление */}
+            {god && !isMe && (
+              <GodEditPanel
+                playerId={p.id}
+                displayName={p.name}
+                initial={{
+                  xp: p.xp,
+                  totalXp: p.totalXp,
+                  bips: p.bips,
+                  studyStreak: p.studyStreakRaw,
+                }}
+                showDanger
+                isTest={p.isTest}
+                onStatsApplied={() => refreshProfile(p.id)}
+                onDeleted={() => onOpenChange(false)}
+              />
+            )}
 
             <p className="text-center text-[11px] font-semibold text-gray-400">
               Последняя активность:{' '}

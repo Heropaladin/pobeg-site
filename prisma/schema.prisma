@@ -170,6 +170,8 @@ model PlayerStats {
   promoBestOf    Int      @default(0) // 0 — серии нет; 3 — Bo3 (дивизион); 5 — Bo5 (лига)
   promoWins      Int      @default(0) // победы в открытой промо-серии
   promoLosses    Int      @default(0) // поражения в открытой промо-серии
+  // ── Тестовый профиль: помечается при ручном тестировании и чистится кнопкой ──
+  isTest         Boolean  @default(false)
   buns           GalinasBun[]
 
   @@index([rating])

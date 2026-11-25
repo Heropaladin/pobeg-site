@@ -263,6 +263,45 @@ export const api = {
   getRivalry: (playerId: string) =>
     json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`),
 
+  // ─── God-режим (тестирование): правка профилей и уборка тестовых ─────────
+
+  // Список тестовых профилей (для кнопки уборки в настройках)
+  getGodInfo: () =>
+    json<{
+      testCount: number
+      testPlayers: {
+        id: string
+        name: string
+        username: string | null
+        avatar: string
+        xp: number
+        bips: number
+        studyStreak: number
+        lastSeen: string
+      }[]
+    }>('/api/player/god'),
+
+  // Прописать игроку значения: XP-кошелёк, весь XP, бипки, стрик учёбы, метка «тестовый»
+  godEdit: (data: {
+    playerId: string
+    xp?: number
+    totalXp?: number
+    bips?: number
+    studyStreak?: number
+    bestStudyStreak?: number
+    isTest?: boolean
+  }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Удалить один профиль (god-панель в чужом профиле)
+  godDeletePlayer: (playerId: string) =>
+    json<{ ok: boolean; deleted: number }>(`/api/player/god?playerId=${encodeURIComponent(playerId)}`, {
+      method: 'DELETE',
+    }),
+
+  // Удалить все тестовые профили разом
+  godDeleteTestProfiles: () =>
+    json<{ ok: boolean; deleted: number }>('/api/player/god?allTests=1', { method: 'DELETE' }),
+
   earnXp: (data: {
     playerId: string
     name?: string

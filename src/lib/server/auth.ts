@@ -123,6 +123,16 @@ export async function authAccount(params: {
   const playerId = String(params.playerId ?? '').trim()
   if (!playerId) throw authError('playerId обязателен для создания аккаунта', 400)
   const { stats } = await ensurePlayer({ id: playerId, name: params.name, avatar: params.avatar })
+  // Защита от молчаливого переименования аккаунта: профиль уже привязан к другому
+  // логину — перезаписывать username нельзя (иначе настоящий логин затирается и
+  // владелец теряет доступ к аккаунту). Тот же логин + верный пароль обработан
+  // выше (ветка existing), сюда попадают только попытки переименовать.
+  if (stats.username && stats.username !== username) {
+    throw authError(
+      `Этот профиль уже привязан к аккаунту «${stats.username}». Войдите в него по имени и паролю либо создайте новый аккаунт с чистого профиля («Играть без аккаунта»).`,
+      409,
+    )
+  }
   const { salt, hash } = hashPassword(password)
   const updated = await db.playerStats.update({
     where: { id: stats.id },
