@@ -6,7 +6,9 @@ import { dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
 // Включается в «Настройках» (переключатель на устройстве владельца). Позволяет:
 // 1) прописать игроку любые XP / бипки / стрик учёбы — себе или другому профилю;
 // 2) пометить профиль тестовым (isTest) — такие профили удобно чистить;
-// 3) удалить тестовые профили (кнопка в настройках) или один конкретный профиль.
+// 3) удалить тестовые профили (кнопка в настройках) или один конкретный профиль;
+// 4) вернуть купленный предмет в магазин (removeItem) — из инвентаря он исчезает,
+//    и его можно купить «по-честному» за накопленный XP.
 
 function clampInt(v: unknown, min: number, max: number): number {
   const n = Math.floor(Number(v) || 0)
@@ -68,6 +70,7 @@ export async function POST(req: NextRequest) {
       bestStudyStreak?: number
       lastStudyDay?: string
       isTest?: boolean
+      owned?: string[]
     } = {}
 
     if (body.xp !== undefined) data.xp = clampInt(body.xp, 0, 10_000_000)
@@ -90,6 +93,13 @@ export async function POST(req: NextRequest) {
       data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.studyStreak)
     }
     if (typeof body.isTest === 'boolean') data.isTest = body.isTest
+
+    // Возврат предмета в магазин: убираем id из инвентаря. XP при этом НЕ возвращаются —
+    // предмет снова можно купить «по-честному» за накопленный кошелёк.
+    if (typeof body.removeItem === 'string' && body.removeItem) {
+      const owned = Array.isArray(row.owned) ? (row.owned as string[]) : []
+      data.owned = owned.filter((x) => x !== body.removeItem)
+    }
 
     if (Object.keys(data).length === 0) {
       return NextResponse.json({ error: 'Нет полей для правки' }, { status: 400 })

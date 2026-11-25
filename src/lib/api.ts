@@ -290,6 +290,7 @@ export const api = {
     studyStreak?: number
     bestStudyStreak?: number
     isTest?: boolean
+    removeItem?: string
   }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', body: JSON.stringify(data) }),
 
   // Удалить один профиль (god-панель в чужом профиле)

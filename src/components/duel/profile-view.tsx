@@ -29,7 +29,7 @@ import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { GodEditPanel } from './god-panel'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, UserPlus } from 'lucide-react'
+import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, Loader2, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -37,6 +37,16 @@ const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'fx', label: 'Анимации' },
   { id: 'pack', label: 'Эмодзи' },
 ]
+
+// Подсказка под вкладками: что делает каждый тип предметов и где его видно
+const SHOP_TAB_HINTS: Record<ShopItemType, string> = {
+  avatar:
+    'Аватар виден в профиле, в дуэлях и в таблице лидеров. Базовые эмодзи бесплатны, премиум-аватары и коллекционные картинки покупаются за XP.',
+  frame:
+    'Рамка надевается на аватар — её видно тебе и сопернику в дуэли. Одновременно надета только одна, любую можно снять и надеть обратно.',
+  fx: 'Победная анимация: когда выигрываешь дуэль, на экране итогов сверху падают эмодзи. При ничьей и поражении анимации не будет. Жми «показать превью», чтобы увидеть, как это выглядит.',
+  pack: 'Дополнительные эмодзи-реакции: ими можно отвечать сопернику прямо во время дуэли.',
+}
 
 export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'login') => void }) {
   const mounted = useMounted()
@@ -52,6 +62,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const [name, setName] = useState(profile.name)
   const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
   const [buying, setBuying] = useState<string | null>(null)
+  const [returning, setReturning] = useState<string | null>(null)
+  const [fxPreview, setFxPreview] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
@@ -139,6 +151,54 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
     },
     [updateProfile, toast],
   )
+
+  // God-режим: вернуть предмет в магазин — он уходит из инвентаря (без возврата XP),
+  // и его можно купить снова «по-честному». Надетые рамки/анимации снимаются,
+  // аватар сбрасывается на базового, если вернули именно его.
+  const returnItem = useCallback(
+    async (itemId: string, itemName: string) => {
+      setReturning(itemId)
+      try {
+        const res = await api.godEdit({ playerId: usePlayer.getState().profile.id, removeItem: itemId })
+        applyServerStats(res.stats)
+        const item = SHOP_ITEMS.find((i) => i.id === itemId)
+        if (item?.type === 'frame' && usePlayer.getState().profile.frame === itemId) updateProfile({ frame: '' })
+        if (item?.type === 'fx' && usePlayer.getState().profile.victoryFx === itemId) updateProfile({ victoryFx: '' })
+        if (item?.type === 'avatar' && usePlayer.getState().profile.avatar === item.data) {
+          const fallback = AVATARS[0]
+          const p = usePlayer.getState().profile
+          updateProfile({ avatar: fallback })
+          // Аватар хранится и на сервере — синхронизируем сброс сразу, не дожидаясь автосинка
+          try {
+            const sync = await api.playerState({ id: p.id, name: p.name, avatar: fallback })
+            applyServerStats(sync.stats)
+          } catch {
+            // автосинк подхватит позже
+          }
+        }
+        toast({
+          title: 'Предмет вернулся в магазин',
+          description: `«${itemName}» больше не в инвентаре — можно купить честно.`,
+        })
+      } catch (e) {
+        toast({
+          title: e instanceof Error ? e.message : 'Не удалось вернуть предмет',
+          variant: 'destructive',
+        })
+      } finally {
+        setReturning(null)
+      }
+    },
+    [updateProfile, toast],
+  )
+
+  // Живое превью победной анимации прямо в карточке магазина (3 секунды)
+  const previewFx = (itemId: string) => {
+    setFxPreview(itemId)
+    window.setTimeout(() => {
+      setFxPreview((cur) => (cur === itemId ? null : cur))
+    }, 3200)
+  }
 
   const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
   const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
@@ -455,6 +515,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
             </button>
           ))}
         </div>
+        <p className="mb-3 rounded-2xl bg-orange-50 px-3 py-2 text-[11px] font-semibold leading-snug text-gray-500" role="note">
+          {SHOP_TAB_HINTS[shopTab]}
+        </p>
         <div className="grid gap-2 sm:grid-cols-2">
           {shopItems.map((item) => {
             const owned = ownedSet.has(item.id)
@@ -462,13 +525,33 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
               (item.type === 'frame' && profile.frame === item.id) ||
               (item.type === 'fx' && profile.victoryFx === item.id) ||
               (item.type === 'avatar' && profile.avatar === item.data)
+            const fxDef = item.type === 'fx' ? FX_STYLES[item.data] : null
+            const showFxPreview = !!fxDef && fxPreview === item.id && fxDef.emojiRain.length > 0
             return (
               <div
                 key={item.id}
-                className={`flex items-center gap-3 rounded-2xl border-2 p-3 ${
+                className={`relative flex items-center gap-3 overflow-hidden rounded-2xl border-2 p-3 ${
                   owned ? 'border-teal-200 bg-teal-50/50' : 'border-orange-100 bg-white'
                 }`}
               >
+                {/* Живое превью анимации: эмодзи падают прямо в карточке магазина */}
+                {showFxPreview && fxDef && (
+                  <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-2xl" aria-hidden>
+                    {fxDef.emojiRain.concat(fxDef.emojiRain).map((e, i) => (
+                      <span
+                        key={i}
+                        className="fx-piece absolute text-2xl"
+                        style={{
+                          left: `${(i * 37) % 96}%`,
+                          animationDuration: `${1.6 + (i % 5) * 0.35}s`,
+                          animationDelay: `${(i % 7) * 0.18}s`,
+                        }}
+                      >
+                        {e}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <span
                   className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl text-3xl ${
                     item.type === 'frame' && item.data === 'frame-cats'
@@ -491,34 +574,63 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-black text-gray-900">{item.name}</div>
-                  <div className="truncate text-[11px] text-gray-500">{item.desc}</div>
+                  <div className="text-[11px] leading-snug text-gray-500">{item.desc}</div>
+                  {item.type === 'fx' && (
+                    <button
+                      type="button"
+                      onClick={() => previewFx(item.id)}
+                      className="mt-1 inline-flex items-center gap-1 text-[11px] font-black text-teal-600 hover:underline"
+                    >
+                      👁 {showFxPreview ? 'играет…' : 'показать превью'}
+                    </button>
+                  )}
                 </div>
                 {owned ? (
-                  item.type === 'frame' || item.type === 'fx' ? (
-                    <Button
-                      size="sm"
-                      variant={equipped ? 'secondary' : 'outline'}
-                      onClick={() =>
-                        item.type === 'frame'
-                          ? updateProfile({ frame: equipped ? '' : item.id })
-                          : updateProfile({ victoryFx: equipped ? '' : item.id })
-                      }
-                      className="shrink-0 rounded-full font-black"
-                    >
-                      {equipped ? 'Снять' : 'Надеть'}
-                    </Button>
-                  ) : item.type === 'avatar' ? (
-                    <Button
-                      size="sm"
-                      variant={equipped ? 'secondary' : 'outline'}
-                      onClick={() => updateProfile({ avatar: item.data })}
-                      className="shrink-0 rounded-full font-black"
-                    >
-                      {equipped ? '✓ надет' : 'Надеть'}
-                    </Button>
-                  ) : (
-                    <span className="shrink-0 text-xs font-black text-teal-500">✓ есть</span>
-                  )
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
+                    {item.type === 'frame' || item.type === 'fx' ? (
+                      <Button
+                        size="sm"
+                        variant={equipped ? 'secondary' : 'outline'}
+                        onClick={() =>
+                          item.type === 'frame'
+                            ? updateProfile({ frame: equipped ? '' : item.id })
+                            : updateProfile({ victoryFx: equipped ? '' : item.id })
+                        }
+                        className="w-full rounded-full font-black"
+                      >
+                        {equipped ? 'Снять' : 'Надеть'}
+                      </Button>
+                    ) : item.type === 'avatar' ? (
+                      <Button
+                        size="sm"
+                        variant={equipped ? 'secondary' : 'outline'}
+                        onClick={() => updateProfile({ avatar: item.data })}
+                        className="w-full rounded-full font-black"
+                      >
+                        {equipped ? '✓ надет' : 'Надеть'}
+                      </Button>
+                    ) : (
+                      <span className="text-xs font-black text-teal-500">✓ есть</span>
+                    )}
+                    {god && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={returning === item.id}
+                        onClick={() => void returnItem(item.id, item.name)}
+                        aria-label={`Вернуть «${item.name}» в магазин`}
+                        title="God-режим: убрать из инвентаря (без возврата XP), чтобы купить честно"
+                        className="w-full rounded-full border-red-200 px-2 font-black text-red-500 hover:bg-red-50"
+                      >
+                        {returning === item.id ? (
+                          <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Undo2 className="mr-1 h-3.5 w-3.5" />
+                        )}
+                        Вернуть
+                      </Button>
+                    )}
+                  </div>
                 ) : (
                   <Button
                     size="sm"
@@ -533,9 +645,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
             )
           })}
         </div>
-        <p className="mt-2 text-[11px] font-semibold text-gray-400">
-          XP копится за верные ответы (+10 соло, +5 спринт) и дуэли (+100 победа). Рамки и анимации видит соперник в
-          дуэли. Эмодзи-набор добавляет реакции во время матча.
+        <p className="mt-2 text-[11px] font-semibold leading-snug text-gray-400">
+          XP копится за верные ответы (+10 соло, +5 спринт) и дуэли (+100 за победу). Рамку видно сопернику в дуэли,
+          победная анимация играет на экране итогов только при победе, эмодзи-набор добавляет реакции в матче. Купленное
+          можно снять и надеть обратно в любой момент. В god-режиме у купленного появляется кнопка «Вернуть»: предмет
+          уходит из инвентаря без возврата XP, и его можно купить снова.
         </p>
       </section>
 
