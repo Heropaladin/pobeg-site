@@ -6,6 +6,8 @@
 // Подключение: io('/?XTransformPort=3004') через шлюз, path '/' — НЕ менять.
 
 import { createServer } from 'http'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Server } from 'socket.io'
 import { isTextAnswerCorrect } from './answer-match'
 
@@ -23,30 +25,35 @@ const COUNTDOWN_MS = 3_000
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000
 const ROOM_MAX_AGE_MS = 3 * 60 * 60 * 1000
 const FINISHED_TTL_MS = 30 * 60 * 1000
-const DISCONNECT_GRACE_MS = 15_000
+const DISCONNECT_GRACE_MS = 45_000 // ждём переподключения (телефон в фоне, обрыв сети)
 const WRONG_COOLDOWN_MS = 400
 
 const MAX_CALORIES = Number(process.env.BROCCOLI_MAX_CAL ?? 30_000)
 const CAL_PER_PASTRY = 1000
 const TOTAL_WAVES = Math.max(1, Math.min(30, Number(process.env.BROCCOLI_WAVES ?? 10)))
 
-// Выпечки в волне: волна 1 → 4, волна 10 → 12
+// Выпечки в волне: волна 1 → 4, волна 10 → 12 (legacy-кривая — для комнат
+// без кастомного «слов в волне», восстановленных со старым снапшотом)
 const WAVE_COUNTS = [4, 5, 6, 6, 7, 8, 9, 10, 11, 12]
-const BASE_TRAVEL_MS = 15_000 // волна 1: булочка едет до лягушки 15 секунд
+const BASE_TRAVEL_MS = 15_000 // дефолт: волна 1 едет до лягушки 15 секунд
 const INTERMISSION_MS = 3_500
 
-// Скорость волн: экспоненциальный разгон (ease-in/гиперболическая кривая).
-// speed(w) = 1 + (SPEED_MAX - 1) * (1 - e^(-k*(w-1)))
-// Первые 2-3 волны почти на минималке, к 10-й — рабочий максимум, дальше потолок.
-const SPEED_MAX = 2.1 // потолок скорости (×), чтобы темп не улетал в бесконечность
-const SPEED_K = 0.22 // коэффициент разгона: рост ощущается с 4-5 волны
+// Сложность: 3 базовых пресета (клиент может прислать и полностью свои значения,
+// всё клампится на сервере). wordsPerWave — выпечек в волне; lanes — конвееры
+// (2/4/6); baseTravelMs — время первой волны до центра; speedupPercent —
+// на столько % быстрее каждая следующая волна.
+const DIFFICULTY_PRESETS = {
+  easy: { wordsPerWave: 4, lanes: 2, baseTravelMs: 22_000, speedupPercent: 8 },
+  medium: { wordsPerWave: 6, lanes: 4, baseTravelMs: 15_000, speedupPercent: 10 },
+  hard: { wordsPerWave: 9, lanes: 6, baseTravelMs: 11_000, speedupPercent: 14 },
+}
 
-// Спавн: задержка именно МЕЖДУ СЛОВАМИ (по количеству слов, не по линиям).
-// spawnInterval(w) = max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (w - 1))
-// Человек должен успеть прочитать слово и ввести перевод.
-const SPAWN_START_MS = 3_800 // волна 1: новое слово каждые 3.8с
-const SPAWN_STEP_MS = 300 // каждую волну интервал короче на 300мс
-const SPAWN_MIN_MS = 1_800 // пол плотности: слова не чаще чем раз в 1.8с
+// Спавн: интервал между словами привязан ко времени поездки — слова равномерно
+// заполняют конвееры, как бы ни менялась скорость от волны к волне.
+const SPAWN_TRAVEL_SHARE = 0.26 // интервал ≈ 26% времени поездки
+const SPAWN_MIN_MS = 1_200 // пол плотности: слова не чаще чем раз в 1.2с
+const SPAWN_MAX_MS = 5_200 // потолок: лёгкий режим не превращается в засыпание
+const TRAVEL_FLOOR_MS = 3_000 // булочка не едет быстрее 3с — успеть прочитать
 
 // Зазор на конвеере: новое слово ставится на линию только если ближайшее слово
 // на ней уже проехало MIN_LANE_GAP арены — слова не слипаются и не идут подряд.
@@ -81,7 +88,10 @@ const WEIGHT_UP = 1.5 // множитель за пропуск
 // Типы
 // ---------------------------------------------------------------------------
 
-type Lane = 0 | 1 | 2 | 3 // 0=сверху, 1=справа, 2=снизу, 3=слева
+// Дорожки нумеруются по кругу от верхней (0) по часовой: угол дорожки =
+// lane * 360 / lanes. Поддерживаются 2, 4 или 6 конвееров (настройка комнаты).
+type Lane = number
+type Difficulty = 'easy' | 'medium' | 'hard' | 'custom'
 type Ack = (response: Record<string, unknown>) => void
 
 interface GameWord {
@@ -148,6 +158,7 @@ interface BroccoliPlayer {
   playerId: string
   name: string
   avatar: string
+  frame: string // рамка аватара из магазина (для панелей в углах арены)
   level: number // уровень игрока на момент входа (для панелей в углах арены)
   slot: 1 | 2
   socketId: string
@@ -172,6 +183,11 @@ interface RoomSettings {
   courseEmoji: string
   unitTitles: string[]
   totalWaves: number
+  difficulty: Difficulty // пресет сложности или «свой» режим
+  wordsPerWave: number // выпечек в волне (0 → legacy-кривая)
+  lanes: number // конвееры: 2 | 4 | 6
+  baseTravelMs: number // время первой волны доехать до центра
+  speedupPercent: number // на сколько % быстрее каждая следующая волна
 }
 
 interface Room {
@@ -245,27 +261,41 @@ function generateRoomCode(): string {
   return code
 }
 
-function waveCount(wave: number): number {
+// Список дорожек комнаты (2, 4 или 6)
+function laneIds(lanes: number): Lane[] {
+  const n = lanes === 2 || lanes === 6 ? lanes : 4
+  return Array.from({ length: n }, (_, i) => i)
+}
+
+// Сколько выпечки в волне: кастом «слов в волне» или legacy-кривая
+function waveCountFor(room: Room, wave: number): number {
+  if (room.settings.wordsPerWave >= 1) return room.settings.wordsPerWave
   if (wave <= WAVE_COUNTS.length) return WAVE_COUNTS[wave - 1]
   return Math.min(14, 4 + Math.floor(wave * 0.85))
 }
 
-// Экспоненциальный разгон: плавный старт, потолок на поздних волнах
-function speedMul(wave: number): number {
-  if (wave <= 1) return 1
-  return 1 + (SPEED_MAX - 1) * (1 - Math.exp(-SPEED_K * (wave - 1)))
+// Время поездки волны: базовое время, каждая следующая волна быстрее на
+// speedupPercent (сложные проценты: 15с → +10% → 13.5с → 12.15с …), пол 3с
+function travelMsFor(room: Room, wave: number): number {
+  const base = room.settings.baseTravelMs > 0 ? room.settings.baseTravelMs : BASE_TRAVEL_MS
+  const speedup = room.settings.speedupPercent > 0 ? room.settings.speedupPercent / 100 : 0
+  return Math.max(TRAVEL_FLOOR_MS, Math.round(base * Math.pow(1 - speedup, Math.max(0, wave - 1))))
 }
 
-// Единая скорость для всей волны: слова не догоняют друг друга и не слипаются,
-// зазор между ними равен интервалу спавна на протяжении всей поездки.
-function travelMsFor(wave: number): number {
-  return Math.round(BASE_TRAVEL_MS / speedMul(wave))
+// Относительная скорость волны (для HUD): во сколько раз быстрее первой волны
+function speedMulFor(room: Room, wave: number): number {
+  const base = room.settings.baseTravelMs > 0 ? room.settings.baseTravelMs : BASE_TRAVEL_MS
+  return Math.max(1, Math.round((base / travelMsFor(room, wave)) * 100) / 100)
 }
 
-// Интервал между словами: линейное сжатие до пола, с rubber-band множителем
-function spawnIntervalFor(wave: number, intervalMul = 1): number {
-  const linear = Math.max(SPAWN_MIN_MS, SPAWN_START_MS - SPAWN_STEP_MS * (wave - 1))
-  return Math.round(Math.max(HARD_INTERVAL_FLOOR_MS, linear * intervalMul))
+// Интервал между словами: доля времени поездки с rubber-band множителем —
+// слова равномерно распределяются по конвеерам на любой скорости
+function spawnIntervalFor(room: Room, wave: number, intervalMul = 1): number {
+  const base = Math.min(
+    SPAWN_MAX_MS,
+    Math.max(SPAWN_MIN_MS, Math.round(travelMsFor(room, wave) * SPAWN_TRAVEL_SHARE)),
+  )
+  return Math.round(Math.max(HARD_INTERVAL_FLOOR_MS, base * intervalMul))
 }
 
 // Слова из юнитов: server-to-server запрос к основному приложению
@@ -404,7 +434,7 @@ function boostWord(room: Room, idx: number): void {
 function pickLane(room: Room, now: number): Lane | null {
   const empty: Lane[] = []
   const usable: { lane: Lane; space: number }[] = []
-  for (const lane of [0, 1, 2, 3] as Lane[]) {
+  for (const lane of laneIds(room.settings.lanes)) {
     let nearest = Infinity
     for (const p of room.pastries) {
       if (p.lane !== lane) continue
@@ -432,7 +462,7 @@ function spawnPastry(room: Room, now: number, lane: Lane): void {
     lane,
     emoji: PASTRY_EMOJI[Math.floor(Math.random() * PASTRY_EMOJI.length)],
     spawnedAt: now,
-    travelMs: travelMsFor(room.wave),
+    travelMs: travelMsFor(room, room.wave),
   }
   room.pastries.push(pastry)
   room.spawnedInWave += 1
@@ -443,6 +473,7 @@ function playersPayload(room: Room) {
     playerId: p.playerId,
     name: p.name,
     avatar: p.avatar,
+    frame: p.frame ?? '',
     level: p.level,
     slot: p.slot,
     destroyed: p.destroyed,
@@ -470,13 +501,16 @@ function snapshotPayload(room: Room, now: number) {
     calPerPastry: CAL_PER_PASTRY,
     wave: room.wave,
     totalWaves: room.settings.totalWaves,
-    speedMul: Number(speedMul(room.wave).toFixed(2)),
+    difficulty: room.settings.difficulty,
+    lanes: room.settings.lanes,
+    speedMul: Number(speedMulFor(room, room.wave).toFixed(2)),
+    travelMs: travelMsFor(room, room.wave),
     waveState: room.waveState,
     intermissionMsLeft:
       room.waveState === 'intermission' ? Math.max(0, room.intermissionUntil - now) : 0,
     spawnedInWave: room.spawnedInWave,
-    waveTotal: waveCount(room.wave),
-    spawnIntervalMs: spawnIntervalFor(room.wave, room.intervalMul),
+    waveTotal: waveCountFor(room, room.wave),
+    spawnIntervalMs: spawnIntervalFor(room, room.wave, room.intervalMul),
     activeWords: room.pastries.length,
     throttled: room.throttled,
     pastries: room.pastries.map((p) => ({
@@ -521,6 +555,20 @@ async function awardSavedXp(player: BroccoliPlayer): Promise<void> {
   }
 }
 
+function finishedPayload(room: Room) {
+  return {
+    outcome: room.outcome ?? 'obesity',
+    calories: room.calories,
+    maxCalories: MAX_CALORIES,
+    wavesSurvived: room.outcome === 'victory' ? room.settings.totalWaves : room.wave,
+    totalWaves: room.settings.totalWaves,
+    totalDestroyed: room.players.reduce((acc, p) => acc + p.destroyed, 0),
+    players: playersPayload(room),
+    settings: room.settings,
+    finishedAt: room.finishedAt,
+  }
+}
+
 function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
   room.status = 'FINISHED'
   room.finishedAt = Date.now()
@@ -528,33 +576,24 @@ function finishGame(room: Room, outcome: 'victory' | 'obesity'): void {
   room.epoch += 1
   room.pastries = []
   room.waveState = 'idle'
-  const payload = {
-    outcome,
-    calories: room.calories,
-    maxCalories: MAX_CALORIES,
-    wavesSurvived: outcome === 'victory' ? room.settings.totalWaves : room.wave,
-    totalWaves: room.settings.totalWaves,
-    totalDestroyed: room.players.reduce((acc, p) => acc + p.destroyed, 0),
-    players: playersPayload(room),
-    settings: room.settings,
-    finishedAt: room.finishedAt,
-  }
-  io.to(room.code).emit('broccoli:finished', payload)
+  io.to(room.code).emit('broccoli:finished', finishedPayload(room))
   console.log(
     `[broccoli] finished code=${room.code} outcome=${outcome} calories=${room.calories}`,
   )
   // XP за каждую спасённую булочку — всем участникам, даже при ожирении
   for (const p of room.players) void awardSavedXp(p)
+  markSnapshotDirty()
 }
 
 // --- основной игровой тик ---------------------------------------------------
 
 function tickRoom(room: Room, now: number): void {
   if (room.status !== 'ACTIVE') return
+  markSnapshotDirty() // во время игры состояние меняется каждый тик — снапшот свежий
 
   // Спавн волны: задержка между словами + зазор на линии + анти-затор
   if (room.waveState === 'spawning') {
-    const total = waveCount(room.wave)
+    const total = waveCountFor(room, room.wave)
     if (room.spawnedInWave < total && now >= room.nextSpawnAt) {
       if (room.pastries.length >= RUBBER_ACTIVE_LIMIT) {
         // На арене скопилась лавина — даём игрокам время её разгрести
@@ -572,7 +611,7 @@ function tickRoom(room: Room, now: number): void {
         } else {
           room.throttled = false
           spawnPastry(room, now, lane)
-          room.nextSpawnAt = now + spawnIntervalFor(room.wave, room.intervalMul)
+          room.nextSpawnAt = now + spawnIntervalFor(room, room.wave, room.intervalMul)
         }
       }
     }
@@ -633,8 +672,8 @@ function tickRoom(room: Room, now: number): void {
     io.to(room.code).emit('broccoli:waveClear', {
       clearedWave: room.wave,
       nextWave: room.wave + 1,
-      nextWaveSpeedMul: Number(speedMul(room.wave + 1).toFixed(2)),
-      nextWaveIntervalMs: spawnIntervalFor(room.wave + 1, room.intervalMul),
+      nextWaveSpeedMul: Number(speedMulFor(room, room.wave + 1).toFixed(2)),
+      nextWaveIntervalMs: spawnIntervalFor(room, room.wave + 1, room.intervalMul),
       perfect,
       breather,
       calories: room.calories,
@@ -647,15 +686,23 @@ function tickRoom(room: Room, now: number): void {
     room.eatenInWave = 0
     room.throttled = false
     room.nextSpawnAt = now
-    console.log(`[broccoli] wave ${room.wave} started code=${room.code} speed=x${speedMul(room.wave).toFixed(2)}`)
+    console.log(`[broccoli] wave ${room.wave} started code=${room.code} speed=x${speedMulFor(room, room.wave).toFixed(2)}`)
   }
 
   emitState(room)
 }
 
+// Краш-устойчивость: исключение в одной комнате не должно ронять весь сервис —
+// упавший тик логируется, остальные комнаты и следующие тики продолжают работать
 const gameTimer = setInterval(() => {
   const now = Date.now()
-  for (const room of rooms.values()) tickRoom(room, now)
+  for (const room of rooms.values()) {
+    try {
+      tickRoom(room, now)
+    } catch (err) {
+      console.error(`[broccoli] tick failed code=${room.code}:`, err)
+    }
+  }
 }, TICK_MS)
 gameTimer.unref?.()
 
@@ -683,31 +730,42 @@ function leaveRoom(code: string, playerId: string, socketId?: string): void {
   // и ожидание второго игрока).
 
   setTimeout(() => {
-    const cur = rooms.get(code)
-    if (!cur) return
-    const p = cur.players.find((x) => x.playerId === playerId)
-    if (!p) return
-    if (p.socketId !== '') return // переподключился
-    const roomWasActive = cur.status === 'ACTIVE'
-
-    cur.epoch += 1
-    cur.players = cur.players.filter((x) => x.playerId !== playerId)
-
-    // Выбывший посреди активной игры всё равно получает XP за уже спасённые булочки
-    if (roomWasActive && p.destroyed > 0) void awardSavedXp(p)
-
-    if (cur.players.length === 0) {
-      rooms.delete(cur.code)
-      console.log(`[broccoli] room deleted (empty) code=${cur.code}`)
-      return
+    try {
+      handleGraceExpiry(code, playerId)
+    } catch (err) {
+      console.error(`[broccoli] grace handling failed code=${code} playerId=${playerId}:`, err)
     }
-
-    // Кооп: игра продолжается без выбывшего
-    if (cur.status === 'WAITING') cur.epoch += 1
-    emitLobby(cur)
-    if (cur.status === 'ACTIVE') emitState(cur)
-    console.log(`[broccoli] player left code=${cur.code} playerId=${playerId}`)
   }, DISCONNECT_GRACE_MS)
+}
+
+// Grace-таймер истёк: игрок так и не вернулся — снимаем его с комнаты
+function handleGraceExpiry(code: string, playerId: string): void {
+  const cur = rooms.get(code)
+  if (!cur) return
+  const p = cur.players.find((x) => x.playerId === playerId)
+  if (!p) return
+  if (p.socketId !== '') return // переподключился
+  const roomWasActive = cur.status === 'ACTIVE'
+
+  cur.epoch += 1
+  cur.players = cur.players.filter((x) => x.playerId !== playerId)
+  markSnapshotDirty()
+
+  // Выбывший посреди активной игры всё равно получает XP за уже спасённые булочки
+  if (roomWasActive && p.destroyed > 0) void awardSavedXp(p)
+
+  if (cur.players.length === 0) {
+    rooms.delete(cur.code)
+    markSnapshotDirty()
+    console.log(`[broccoli] room deleted (empty) code=${cur.code}`)
+    return
+  }
+
+  // Кооп: игра продолжается без выбывшего
+  if (cur.status === 'WAITING') cur.epoch += 1
+  emitLobby(cur)
+  if (cur.status === 'ACTIVE') emitState(cur)
+  console.log(`[broccoli] player left code=${cur.code} playerId=${playerId}`)
 }
 
 // ---------------------------------------------------------------------------
@@ -726,6 +784,8 @@ function validatePlayer(player: any): string | null {
     return 'Имя игрока должно быть от 1 до 24 символов'
   }
   if (typeof player.avatar !== 'string') return 'Некорректные данные игрока'
+  // frame опционален (рамка аватара из магазина — для панелей в углах)
+  if (player.frame !== undefined && typeof player.frame !== 'string') return 'Некорректные данные игрока'
   // level опционален (для панелей в углах): некорректное значение -> 1 на стороне сервера
   return null
 }
@@ -751,11 +811,29 @@ io.on('connection', (socket) => {
         : []
 
       let words: GameWord[] = []
+
+      // Сложность и настройки комнаты: пресет или полностью свои значения.
+      // Сервер доверяет только диапазонам, не точным значениям клиента.
+      const rawCfg = (payload?.settings ?? {}) as Record<string, unknown>
+      const diffRaw = String(rawCfg.difficulty ?? 'medium')
+      const difficulty: Difficulty =
+        diffRaw === 'easy' || diffRaw === 'hard' || diffRaw === 'custom' ? diffRaw : 'medium'
+      const preset = DIFFICULTY_PRESETS[difficulty === 'custom' ? 'medium' : difficulty]
+      const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+        const n = Math.floor(Number(v))
+        return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+      }
+      const lanesRaw = clampNum(rawCfg.lanes, 2, 6, preset.lanes)
       const settings: RoomSettings = {
         courseName: '',
         courseEmoji: '',
         unitTitles: [],
         totalWaves: TOTAL_WAVES,
+        difficulty,
+        wordsPerWave: clampNum(rawCfg.wordsPerWave, 3, 20, preset.wordsPerWave),
+        lanes: lanesRaw === 2 || lanesRaw === 6 ? lanesRaw : 4,
+        baseTravelMs: clampNum(rawCfg.baseTravelSec, 5, 90, preset.baseTravelMs / 1000) * 1000,
+        speedupPercent: clampNum(rawCfg.speedupPercent, 0, 40, preset.speedupPercent),
       }
 
       if (listIdsRaw.length > 0 || legacyListId !== '') {
@@ -811,6 +889,7 @@ io.on('connection', (socket) => {
             playerId: String(player.id),
             name: String(player.name).trim(),
             avatar: String(player.avatar),
+            frame: typeof player.frame === 'string' ? player.frame : '',
             level: Math.max(1, Math.floor(Number(player.level) || 1)),
             slot: 1,
             socketId: socket.id,
@@ -838,11 +917,12 @@ io.on('connection', (socket) => {
         createdAt: Date.now(),
       }
       rooms.set(code, room)
+      markSnapshotDirty()
       registerSession(socket.id, code, room.players[0].playerId)
       socket.join(code)
       emitLobby(room)
       console.log(
-        `[broccoli] room created code=${code} source=${listIdsRaw.length > 0 ? `lists=${listIdsRaw.length}` : legacyListId !== '' ? 'list=legacy' : `units=${unitIds.length}`} words=${room.words.length}`,
+        `[broccoli] room created code=${code} source=${listIdsRaw.length > 0 ? `lists=${listIdsRaw.length}` : legacyListId !== '' ? 'list=legacy' : `units=${unitIds.length}`} words=${room.words.length} difficulty=${difficulty} lanes=${settings.lanes} wordsPerWave=${settings.wordsPerWave} travel=${settings.baseTravelMs}ms speedup=${settings.speedupPercent}%`,
       )
       safeAck(ack, true, undefined, { code })
     } catch (err) {
@@ -870,8 +950,14 @@ io.on('connection', (socket) => {
         socket.join(room.code)
         console.log(`[broccoli] player rejoined code=${room.code} playerId=${existing.playerId}`)
         safeAck(ack, true, undefined, { rejoined: true, status: room.status })
-        if (room.status === 'ACTIVE') emitState(room)
-        else emitLobby(room)
+        if (room.status === 'ACTIVE') {
+          emitState(room)
+        } else if (room.status === 'FINISHED') {
+          // Рестарт сервиса: игрок вернулся в завершённый матч — отдаём итог заново
+          socket.emit('broccoli:finished', finishedPayload(room))
+        } else {
+          emitLobby(room)
+        }
         return
       }
 
@@ -882,6 +968,7 @@ io.on('connection', (socket) => {
         playerId,
         name: String(player.name).trim(),
         avatar: String(player.avatar),
+        frame: typeof player.frame === 'string' ? player.frame : '',
         level: Math.max(1, Math.floor(Number(player.level) || 1)),
         slot: room.players.some((p) => p.slot === 1) ? 2 : 1,
         socketId: socket.id,
@@ -890,6 +977,7 @@ io.on('connection', (socket) => {
         xpAwarded: false,
       }
       room.players.push(newPlayer)
+      markSnapshotDirty()
       registerSession(socket.id, room.code, newPlayer.playerId)
       socket.join(room.code)
       emitLobby(room)
@@ -1036,10 +1124,12 @@ io.on('connection', (socket) => {
       // Явный выход: удаляем сразу, без grace-периода
       const leaver = room.players.find((p) => p.playerId === playerId)
       room.players = room.players.filter((p) => p.playerId !== playerId)
+      markSnapshotDirty()
       // Выбывший посреди активной игры получает XP за уже спасённые булочки
       if (leaver && room.status === 'ACTIVE' && leaver.destroyed > 0) void awardSavedXp(leaver)
       if (room.players.length === 0) {
         rooms.delete(code)
+        markSnapshotDirty()
         console.log(`[broccoli] room deleted code=${code} (last player left)`)
         return
       }
@@ -1074,20 +1164,124 @@ io.on('connection', (socket) => {
 // ---------------------------------------------------------------------------
 
 const cleanupTimer = setInterval(() => {
-  const now = Date.now()
-  for (const [code, room] of rooms) {
-    const tooOld = now - room.createdAt > ROOM_MAX_AGE_MS
-    const finishedTooLongAgo =
-      room.status === 'FINISHED' &&
-      typeof room.finishedAt === 'number' &&
-      now - room.finishedAt > FINISHED_TTL_MS
-    if (tooOld || finishedTooLongAgo) {
-      rooms.delete(code)
-      console.log(`[broccoli] room expired code=${code}`)
+  try {
+    const now = Date.now()
+    for (const [code, room] of rooms) {
+      const tooOld = now - room.createdAt > ROOM_MAX_AGE_MS
+      const finishedTooLongAgo =
+        room.status === 'FINISHED' &&
+        typeof room.finishedAt === 'number' &&
+        now - room.finishedAt > FINISHED_TTL_MS
+      if (tooOld || finishedTooLongAgo) {
+        rooms.delete(code)
+        markSnapshotDirty()
+        console.log(`[broccoli] room expired code=${code}`)
+      }
     }
+  } catch (err) {
+    console.error('[broccoli] cleanup failed:', err)
   }
 }, CLEANUP_INTERVAL_MS)
 cleanupTimer.unref?.()
+
+// ---------------------------------------------------------------------------
+// Персистентность комнат: переживаем рестарт процесса (падение/обновление).
+// Активные комнаты каждые 3 секунды пишутся в JSON рядом с сервисом; при старте
+// комнаты восстанавливаются, а все таймлайны сдвигаются на время простоя — игра
+// продолжается с того же места, игроки переподключаются по коду комнаты.
+// Без этого падение сервиса означало «восстановление соединения» у игроков
+// навсегда: в деплое мини-сервис никто не перезапускает, комнаты живут в памяти.
+// ---------------------------------------------------------------------------
+
+const SNAPSHOT_PATH = join(serviceDir(), 'rooms-snapshot.json')
+let snapshotDirty = false
+
+function markSnapshotDirty(): void {
+  snapshotDirty = true
+}
+
+// Папка сервиса: bun даёт import.meta.dir, TS его не знает — аккуратный фолбэк на cwd
+function serviceDir(): string {
+  const dir = (import.meta as unknown as { dir?: string }).dir
+  return typeof dir === 'string' && dir !== '' ? dir : process.cwd()
+}
+
+function serializeRoom(room: Room): Room {
+  return { ...room, players: room.players.map((p) => ({ ...p, socketId: '' })) }
+}
+
+const snapshotSaver = setInterval(() => {
+  if (!snapshotDirty) return
+  snapshotDirty = false
+  try {
+    const payload = JSON.stringify({
+      savedAt: Date.now(),
+      rooms: [...rooms.values()].map(serializeRoom),
+    })
+    writeFileSync(`${SNAPSHOT_PATH}.tmp`, payload)
+    renameSync(`${SNAPSHOT_PATH}.tmp`, SNAPSHOT_PATH)
+  } catch (err) {
+    console.error('[broccoli] snapshot save failed:', err)
+  }
+}, 3_000)
+snapshotSaver.unref?.()
+
+function restoreRooms(): void {
+  let raw: string
+  try {
+    raw = readFileSync(SNAPSHOT_PATH, 'utf8')
+  } catch {
+    return // снапшота нет — обычный первый старт
+  }
+  try {
+    const data = JSON.parse(raw) as { savedAt?: number; rooms?: Room[] }
+    if (!data || !Array.isArray(data.rooms)) return
+    const now = Date.now()
+    const downtime = Math.max(0, now - (data.savedAt ?? now))
+    let restored = 0
+    for (const room of data.rooms) {
+      if (!room?.code || !Array.isArray(room.players) || !Array.isArray(room.words) || room.words.length === 0) continue
+      if (now - room.createdAt > ROOM_MAX_AGE_MS) continue
+      // Комнаты, сохранённые до появления настроек сложности: аккуратные дефолты
+      room.settings = {
+        ...room.settings,
+        difficulty: room.settings.difficulty ?? 'medium',
+        wordsPerWave: room.settings.wordsPerWave ?? 0,
+        lanes: room.settings.lanes ?? 4,
+        baseTravelMs: room.settings.baseTravelMs > 0 ? room.settings.baseTravelMs : BASE_TRAVEL_MS,
+        speedupPercent: room.settings.speedupPercent ?? 0,
+      }
+      // Пауза на время простоя: игра продолжается ровно с места обрыва
+      room.createdAt += downtime
+      if (typeof room.startedAt === 'number') room.startedAt += downtime
+      if (typeof room.finishedAt === 'number') room.finishedAt += downtime
+      if (room.intermissionUntil > 0) room.intermissionUntil += downtime
+      if (room.nextSpawnAt > 0) room.nextSpawnAt += downtime
+      for (const p of room.pastries ?? []) p.spawnedAt += downtime
+      for (const p of room.players) {
+        p.socketId = ''
+        if (typeof p.frame !== 'string') p.frame = ''
+      }
+      rooms.set(room.code, room)
+      restored += 1
+    }
+    if (restored > 0) {
+      snapshotDirty = true
+      console.log(`[broccoli] restored ${restored} room(s) after restart (downtime ${downtime}ms)`)
+    }
+  } catch (err) {
+    console.error('[broccoli] snapshot restore failed:', err)
+  }
+}
+restoreRooms()
+
+// Глобальные страховки: никакая неожиданная ошибка не убивает процесс.
+process.on('uncaughtException', (err) => {
+  console.error('[broccoli] uncaughtException (продолжаем жить):', err)
+})
+process.on('unhandledRejection', (reason) => {
+  console.error('[broccoli] unhandledRejection (продолжаем жить):', reason)
+})
 
 // ---------------------------------------------------------------------------
 // Start

@@ -76,13 +76,20 @@ main() {
     echo "📦 找到 $service_count 个服务，开始启动..."
     echo ""
     
-    # 启动每个服务
+    # 启动每个服务（带监督进程：崩溃后 1 秒自动拉起，玩家可重连继续游戏）
     for file in $service_files; do
         service_name=$(basename "$file" .js | sed 's/mini-service-//')
         echo "▶️  启动服务: $service_name..."
         
-        # 使用 bun 运行服务（后台运行）
-        bun "$file" &
+        # 监督循环：服务进程退出（崩溃/异常）→ 记录日志 → 1 秒后重启
+        (
+            while true; do
+                bun "$file"
+                code=$?
+                echo "🔁 [supervisor] $service_name 退出 (code=$code)，1 秒后自动重启..."
+                sleep 1
+            done
+        ) &
         pid=$!
         if [ -z "$pids" ]; then
             pids="$pid"

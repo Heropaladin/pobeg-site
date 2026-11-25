@@ -6,7 +6,7 @@
 // дополнительно: метка «тестовый профиль» (попадает под кнопку уборки) и кнопка
 // удаления профиля с подтверждением.
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -23,9 +23,9 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
-import type { ServerStats } from '@/lib/player'
+import { usePlayer, type ServerStats } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { FlaskConical, Loader2, Trash2, Zap } from 'lucide-react'
+import { FlaskConical, ImageUp, Loader2, Trash2, Upload, Zap } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
@@ -64,6 +64,69 @@ export function GodEditPanel({
   const [streak, setStreak] = useState(String(initial.studyStreak))
   const [busy, setBusy] = useState(false)
   const [testFlag, setTestFlag] = useState(isTest)
+
+  // Свои аватарки: загрузка своей картинки и надевание на профиль
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+  const [lastAvatar, setLastAvatar] = useState<{ url: string; width?: number; height?: number } | null>(null)
+  const [customAvatars, setCustomAvatars] = useState<{ url: string; size: number; mtime: string }[]>([])
+
+  // Список ранее загруженных — один раз при открытии панели
+  useEffect(() => {
+    api
+      .listCustomAvatars()
+      .then((res) => setCustomAvatars(res.avatars))
+      .catch(() => undefined)
+  }, [])
+
+  // Выбрали файл в скрытом инпуте: сразу грузим и надеваем на профиль
+  const onAvatarFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = '' // чтобы повторный выбор того же файла снова сработал
+    if (!file) return
+    setAvatarBusy(true)
+    try {
+      const res = await api.uploadAvatar(file)
+      usePlayer.getState().updateProfile({ avatar: res.url })
+      setLastAvatar(res)
+      // свежая аватарка — в начало списка загруженных
+      setCustomAvatars((prev) => [{ url: res.url, size: res.size, mtime: new Date().toISOString() }, ...prev])
+      toast({
+        title: '🧪 God-режим: аватарка установлена',
+        description:
+          res.width && res.height
+            ? `Картинка загружена (${res.width}×${res.height}px) и надета на «${displayName}».`
+            : `Картинка загружена и надета на «${displayName}».`,
+      })
+    } catch (err) {
+      toast({
+        title: err instanceof Error ? err.message : 'Не удалось загрузить аватарку',
+        variant: 'destructive',
+      })
+    } finally {
+      setAvatarBusy(false)
+    }
+  }
+
+  // Надеть одну из ранее загруженных аватарок
+  const wearAvatar = (url: string) => {
+    usePlayer.getState().updateProfile({ avatar: url })
+    toast({ title: 'Аватар надет', description: `Картинка теперь на «${displayName}».` })
+  }
+
+  // Удалить свою аватарку из галереи (и с диска)
+  const removeAvatar = async (url: string) => {
+    try {
+      await api.deleteCustomAvatar(url)
+      setCustomAvatars((prev) => prev.filter((a) => a.url !== url))
+      if (lastAvatar?.url === url) setLastAvatar(null)
+    } catch (err) {
+      toast({
+        title: err instanceof Error ? err.message : 'Не удалось удалить аватарку',
+        variant: 'destructive',
+      })
+    }
+  }
 
   // Данные профиля обновились (после применения или перезагрузки диалога) —
   // синхронизируем поля, но не трогаем те, что пользователь только что правит
@@ -199,6 +262,79 @@ export function GodEditPanel({
         {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Zap className="mr-1 h-4 w-4" />}
         Применить к «{displayName}»
       </Button>
+
+      {/* Свои аватарки: своя картинка вместо готовых эмодзи (god-режим) */}
+      <div className="mt-3 border-t border-purple-200 pt-3">
+        <div className="flex items-center gap-2">
+          <ImageUp className="h-4 w-4 text-purple-600" aria-hidden />
+          <div className="text-sm font-black text-purple-900">🖼️ Свои аватарки</div>
+        </div>
+        <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
+          Рекомендации: PNG или WebP (можно JPG/GIF), квадратная картинка 256×256 – 512×512 px (максимум 1024×1024),
+          файл до 3 МБ. Аватар показывается в круге — важное держите ближе к центру.
+        </p>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={(e) => void onAvatarFile(e)}
+          aria-label="Выбрать картинку аватарки"
+        />
+
+        <Button
+          onClick={() => fileInputRef.current?.click()}
+          disabled={avatarBusy}
+          className="mt-2 h-11 w-full rounded-2xl bg-purple-600 font-black text-white hover:bg-purple-700"
+        >
+          {avatarBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Upload className="mr-1 h-4 w-4" />}
+          Выбрать картинку и надеть
+        </Button>
+
+        {lastAvatar && (
+          <div className="mt-2 flex items-center gap-2.5">
+            <img
+              src={lastAvatar.url}
+              className="h-16 w-16 rounded-full border-2 border-purple-300 object-cover"
+              alt="Своя аватарка"
+            />
+            <div className="text-[11px] font-semibold text-purple-700/80">
+              Последняя загруженная — уже надета на «{displayName}»
+            </div>
+          </div>
+        )}
+
+        {customAvatars.length > 0 && (
+          <div className="mt-2">
+            <div className="text-[11px] font-bold text-purple-900/70">Загруженные ({customAvatars.length})</div>
+            <div className="mt-1.5 flex flex-wrap gap-2">
+              {customAvatars.map((a) => (
+                <div key={a.url} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => wearAvatar(a.url)}
+                    className="block rounded-full transition hover:ring-2 hover:ring-purple-400"
+                    title="Надеть эту аватарку"
+                    aria-label="Надеть эту аватарку"
+                  >
+                    <img src={a.url} className="h-12 w-12 rounded-full border object-cover" alt="Загруженная аватарка" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void removeAvatar(a.url)}
+                    className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full border border-red-200 bg-white text-red-500 shadow-sm transition hover:bg-red-50"
+                    title="Удалить аватарку"
+                    aria-label="Удалить аватарку"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       {showDanger && (
         <div className="mt-3 border-t border-purple-200 pt-3">

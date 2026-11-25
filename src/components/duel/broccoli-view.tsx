@@ -5,12 +5,13 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { BroccoliMatch } from './broccoli-match'
 import { BroccoliListManager } from './broccoli-lists'
-import { BroccoliClient, type BroccoliLobby } from '@/lib/broccoli-client'
+import { BroccoliClient, type BroccoliCreateSettings, type BroccoliLobby } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
 import { captureBroccoliBackup, restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { levelFromXp, usePlayer } from '@/lib/player'
 import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
 import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
+import { Label } from '@/components/ui/label'
 
 // ─── броуГалли (экс-«БРОкколи диета от Галлины»): кооп-мини-игра на 2 игрока ─
 
@@ -18,6 +19,44 @@ type Stage = 'menu' | 'lobby' | 'match'
 
 interface BroccoliViewProps {
   onBusyChange: (busy: boolean) => void
+}
+
+// Пресеты сложности: сервер клампит те же диапазоны — см. DIFFICULTY_PRESETS
+// в mini-services/broccoli-service/index.ts (значения должны совпадать)
+const DIFFICULTY_PRESETS: Record<'easy' | 'medium' | 'hard', BroccoliCreateSettings> = {
+  easy: { difficulty: 'easy', wordsPerWave: 4, lanes: 2, baseTravelSec: 22, speedupPercent: 8 },
+  medium: { difficulty: 'medium', wordsPerWave: 6, lanes: 4, baseTravelSec: 15, speedupPercent: 10 },
+  hard: { difficulty: 'hard', wordsPerWave: 9, lanes: 6, baseTravelSec: 11, speedupPercent: 14 },
+}
+
+const DIFFICULTY_LABELS: { id: BroccoliCreateSettings['difficulty']; label: string; icon: string }[] = [
+  { id: 'easy', label: 'Лёгкий', icon: '🌱' },
+  { id: 'medium', label: 'Средний', icon: '⚔️' },
+  { id: 'hard', label: 'Тяжёлый', icon: '🔥' },
+  { id: 'custom', label: 'Свой', icon: '🛠️' },
+]
+
+// Кламп числового поля ввода (пустое/мусорное значение → безопасный дефолт)
+function clampField(v: string, min: number, max: number, fallback: number): number {
+  const n = Math.floor(Number(v))
+  return v !== '' && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
+}
+
+// Короткая сводка настроек комнаты для лобби и подсказок
+function settingsSummary(s: BroccoliLobby['settings']): string {
+  const label =
+    s.difficulty === 'easy'
+      ? '🌱 Лёгкий'
+      : s.difficulty === 'hard'
+        ? '🔥 Тяжёлый'
+        : s.difficulty === 'custom'
+          ? '🛠️ Свой'
+          : '⚔️ Средний'
+  const parts = [label, `дорожек: ${s.lanes ?? 4}`]
+  if (s.wordsPerWave) parts.push(`слов в волне: ${s.wordsPerWave}`)
+  if (s.baseTravelMs) parts.push(`слово едет ~${Math.round(s.baseTravelMs / 1000)} с`)
+  if (typeof s.speedupPercent === 'number') parts.push(`+${s.speedupPercent}% за волну`)
+  return parts.join(' · ')
 }
 
 const RULES = [
@@ -69,6 +108,29 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   })
   const [managerOpen, setManagerOpen] = useState(false)
   const [managerEditId, setManagerEditId] = useState<string | null>(null)
+  // Сложность броуГалли: 3 пресета + «свой» режим с тонкой подстройкой.
+  // Значения живут в localStorage — не приходится задавать заново перед каждой игрой.
+  const [gameCfg, setGameCfg] = useState<BroccoliCreateSettings>(() => {
+    if (typeof window === 'undefined') return DIFFICULTY_PRESETS.medium
+    try {
+      const raw = window.localStorage.getItem('broccoliGameCfg-v1')
+      if (raw) {
+        const p = JSON.parse(raw) as Partial<BroccoliCreateSettings>
+        const diff = p.difficulty
+        return {
+          difficulty:
+            diff === 'easy' || diff === 'hard' || diff === 'custom' ? diff : 'medium',
+          wordsPerWave: clampField(String(p.wordsPerWave ?? ''), 3, 20, 6),
+          lanes: p.lanes === 2 || p.lanes === 6 ? p.lanes : 4,
+          baseTravelSec: clampField(String(p.baseTravelSec ?? ''), 5, 90, 15),
+          speedupPercent: clampField(String(p.speedupPercent ?? ''), 0, 40, 10),
+        }
+      }
+    } catch {
+      // повреждённый JSON — начнём со среднего пресета
+    }
+    return DIFFICULTY_PRESETS.medium
+  })
 
   stageRef.current = stage
 
@@ -186,6 +248,15 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     }
   }, [sourceMode, listIds])
 
+  // Настройки сложности тоже сохраняем между сессиями
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('broccoliGameCfg-v1', JSON.stringify(gameCfg))
+    } catch {
+      // localStorage недоступен — не критично
+    }
+  }, [gameCfg])
+
   // Socket-события лобби
   useEffect(() => {
     const client = getClient()
@@ -224,6 +295,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
             id: p.id,
             name: p.name,
             avatar: p.avatar,
+            frame: p.frame,
             level: levelFromXp(p.totalXp).level,
           })
           .catch(() => undefined)
@@ -252,6 +324,20 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setJoinCode(clean)
     window.history.replaceState({}, '', window.location.pathname)
   }, [])
+
+  // Возврат в матч после обновления страницы: пока игрок в комнате/матче — код
+  // живёт в URL (?broccoli=КОД). После refresh вкладка броуГалли открывается из
+  // URL и игрок автоматически входит в комнату (в том числе в идущую игру).
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const url = new URL(window.location.href)
+    if (stage !== 'menu' && codeRef.current) {
+      url.searchParams.set('broccoli', codeRef.current)
+    } else {
+      url.searchParams.delete('broccoli')
+    }
+    window.history.replaceState({}, '', url.pathname + url.search)
+  }, [stage])
 
   useEffect(() => {
     return () => {
@@ -290,6 +376,21 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setListIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
+  // ── Настройки сложности ──────────────────────────────────────────────────
+
+  function applyPreset(id: BroccoliCreateSettings['difficulty']) {
+    if (id === 'custom') {
+      setGameCfg((c) => ({ ...c, difficulty: 'custom' }))
+      return
+    }
+    setGameCfg({ ...DIFFICULTY_PRESETS[id] })
+  }
+
+  function patchCfg(patch: Partial<BroccoliCreateSettings>) {
+    // Ручная правка поля переводит режим в «свой» — пользователь хочет свой баланс
+    setGameCfg((c) => ({ ...c, difficulty: 'custom', ...patch }))
+  }
+
   // ── Действия ──────────────────────────────────────────────────────────────
 
   async function doJoin(rawCode: string) {
@@ -302,14 +403,28 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     setBusy(true)
     try {
       const client = getClient()
-      await client.join(code, {
+      // Rejoin в уже идущую игру (refresh страницы, возврат по ссылке): сервер
+      // отдаёт status='ACTIVE' и сразу шлёт состояние арены — идём прямо в матч,
+      // иначе после refresh игрок застревал бы в «лобби без лобби» (меню).
+      const joined = await client.join(code, {
         id: profile.id,
         name: profile.name,
         avatar: profile.avatar,
+        frame: profile.frame,
         level: levelFromXp(profile.totalXp).level,
       })
       codeRef.current = code
-      setStage('lobby')
+      if (joined.status === 'ACTIVE') {
+        setStage('match')
+      } else if (joined.status === 'FINISHED') {
+        // Матч уже завершён (вернулись по ссылке/после refresh) — итог смотреть нечем,
+        // честно сообщаем и остаёмся в меню
+        codeRef.current = ''
+        setError('Эта игра уже завершена — создайте новую комнату')
+        setStage('menu')
+      } else {
+        setStage('lobby')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось войти в комнату')
     } finally {
@@ -336,12 +451,17 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
     try {
       const client = getClient()
       const source = sourceMode === 'lists' && listIds.length > 0 ? { listIds } : { unitIds }
-      const { code } = await client.create(source, {
-        id: profile.id,
-        name: profile.name,
-        avatar: profile.avatar,
-        level: levelFromXp(profile.totalXp).level,
-      })
+      const { code } = await client.create(
+        source,
+        {
+          id: profile.id,
+          name: profile.name,
+          avatar: profile.avatar,
+          frame: profile.frame,
+          level: levelFromXp(profile.totalXp).level,
+        },
+        gameCfg,
+      )
       codeRef.current = code
       setStage('lobby')
     } catch (err) {
@@ -446,6 +566,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
           myPlayerId={profile.id}
           myName={profile.name}
           myAvatar={profile.avatar}
+          myFrame={profile.frame}
           soundOn={settings.sound}
           onExit={handleLeave}
           onRestart={() => void handleRestart()}
@@ -514,7 +635,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
           <div className="mt-3 rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-500">
             {lobby.settings.courseEmoji} {lobby.settings.courseName} · {lobby.settings.unitTitles.join(', ')}
             <br />
-            Волн: {lobby.settings.totalWaves} · Лимит лягухи: 30 000 ккал
+            Волн: {lobby.settings.totalWaves} · {settingsSummary(lobby.settings)} · лимит лягухи: 30 000 ккал
           </div>
 
           {error && <p className="mt-3 text-center text-sm font-semibold text-rose-500">{error}</p>}
@@ -783,6 +904,102 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
             </p>
           </div>
         )}
+
+        {/* Режим сложности: 3 пресета + «свой» с тонкой подстройкой */}
+        <div className="mt-4 rounded-2xl border border-orange-100 bg-orange-50/60 p-3">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-bold text-gray-700">Сложность</p>
+            {gameCfg.difficulty === 'custom' && (
+              <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-black text-purple-700">
+                свой режим
+              </span>
+            )}
+          </div>
+          <div className="mt-2 grid grid-cols-4 gap-1.5">
+            {DIFFICULTY_LABELS.map((d) => (
+              <button
+                key={d.id}
+                onClick={() => applyPreset(d.id)}
+                aria-pressed={gameCfg.difficulty === d.id}
+                className={`rounded-xl border px-1 py-2 text-xs font-bold transition ${
+                  gameCfg.difficulty === d.id
+                    ? 'border-teal-500 bg-white text-teal-700 shadow-sm'
+                    : 'border-transparent bg-white/70 text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                <span className="mr-0.5">{d.icon}</span>
+                {d.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 grid grid-cols-2 gap-2.5">
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-500">Слов в волне (3–20)</Label>
+              <Input
+                type="number"
+                min={3}
+                max={20}
+                inputMode="numeric"
+                value={gameCfg.wordsPerWave}
+                onChange={(e) => patchCfg({ wordsPerWave: clampField(e.target.value, 3, 20, 6) })}
+                className="h-10 rounded-2xl bg-white"
+                aria-label="Количество слов в волне"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-500">Дорожек (конвееров)</Label>
+              <div className="flex gap-1.5">
+                {[2, 4, 6].map((n) => (
+                  <button
+                    key={n}
+                    onClick={() => patchCfg({ lanes: n })}
+                    aria-pressed={gameCfg.lanes === n}
+                    className={`h-10 flex-1 rounded-2xl border text-sm font-black transition ${
+                      gameCfg.lanes === n
+                        ? 'border-teal-500 bg-white text-teal-700 shadow-sm'
+                        : 'border-gray-200 bg-white/70 text-gray-400 hover:text-gray-600'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-500">Время до центра, с (5–90)</Label>
+              <Input
+                type="number"
+                min={5}
+                max={90}
+                inputMode="numeric"
+                value={gameCfg.baseTravelSec}
+                onChange={(e) => patchCfg({ baseTravelSec: clampField(e.target.value, 5, 90, 15) })}
+                className="h-10 rounded-2xl bg-white"
+                aria-label="Время, за которое слово первой волны доезжает до центра, секунд"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-bold text-gray-500">Ускорение волн, % (0–40)</Label>
+              <Input
+                type="number"
+                min={0}
+                max={40}
+                inputMode="numeric"
+                value={gameCfg.speedupPercent}
+                onChange={(e) => patchCfg({ speedupPercent: clampField(e.target.value, 0, 40, 10) })}
+                className="h-10 rounded-2xl bg-white"
+                aria-label="На сколько процентов каждая следующая волна быстрее"
+              />
+            </div>
+          </div>
+
+          <p className="mt-2 text-[11px] leading-snug text-gray-500">
+            Время до центра — за сколько секунд булочка первой волны доехала бы до лягухи;
+            каждая следующая волна быстрее на «Ускорение»%. Пресеты подставят готовые значения,
+            «Свой» — задайте свой баланс.
+          </p>
+        </div>
 
         {error && <p className="mt-3 text-center text-sm font-semibold text-rose-500">{error}</p>}
 

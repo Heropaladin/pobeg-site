@@ -100,6 +100,27 @@ export const api = {
   // Список уже загруженных аудио (public/audio/) — чтобы выбрать без повторной загрузки
   listAudio: () => json<{ files: { name: string; url: string }[] }>('/api/audio/list'),
 
+  // Загрузка своей аватарки в public/avatars/custom/ → { url, size, width?, height? }
+  uploadAvatar: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/avatar/upload', { method: 'POST', body: form })
+    const data: unknown = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
+      throw new Error(msg)
+    }
+    return data as { url: string; size: number; width?: number; height?: number }
+  },
+
+  // Список уже загруженных своих аватарок (public/avatars/custom/), свежие первыми
+  listCustomAvatars: () =>
+    json<{ avatars: { url: string; size: number; mtime: string }[] }>('/api/avatar/upload'),
+
+  // Удалить свою аватарку (god-режим) по публичному пути
+  deleteCustomAvatar: (url: string) =>
+    json<{ ok: boolean }>(`/api/avatar/upload?url=${encodeURIComponent(url)}`, { method: 'DELETE' }),
+
   addGrammar: (
     unitId: string,
     data: { title: string; explanation: string; examples: { text: string; translation: string }[] },

@@ -9,6 +9,7 @@ export interface BroccoliPlayerInfo {
   id: string
   name: string
   avatar: string
+  frame?: string // рамка аватара из магазина (для панелей в углах арены)
   level?: number // для панелей игроков в углах арены
 }
 
@@ -16,10 +17,22 @@ export interface BroccoliLobbyPlayer {
   playerId: string
   name: string
   avatar: string
+  frame?: string
   level?: number
   slot: 1 | 2
   destroyed: number
   xp?: number // XP за спасённые булочки (1 XP за булочку)
+}
+
+// Настройки комнаты: пресет сложности или полностью свои значения.
+// Сервер клампит диапазоны: wordsPerWave 3–20, lanes 2/4/6, baseTravelSec 5–90,
+// speedupPercent 0–40.
+export interface BroccoliCreateSettings {
+  difficulty: 'easy' | 'medium' | 'hard' | 'custom'
+  wordsPerWave: number
+  lanes: number
+  baseTravelSec: number
+  speedupPercent: number
 }
 
 export interface BroccoliRoomSettings {
@@ -27,6 +40,11 @@ export interface BroccoliRoomSettings {
   courseEmoji: string
   unitTitles: string[]
   totalWaves: number
+  difficulty?: BroccoliCreateSettings['difficulty']
+  wordsPerWave?: number
+  lanes?: number
+  baseTravelMs?: number
+  speedupPercent?: number
 }
 
 export interface BroccoliLobby {
@@ -39,7 +57,7 @@ export interface BroccoliLobby {
 export interface BroccoliPastry {
   id: string
   term: string
-  lane: 0 | 1 | 2 | 3
+  lane: number
   emoji: string
   spawnedAt: number
   travelMs: number
@@ -52,7 +70,10 @@ export interface BroccoliSnapshot {
   calPerPastry: number
   wave: number
   totalWaves: number
+  difficulty?: string
+  lanes?: number // конвееров на арене (2/4/6)
   speedMul: number
+  travelMs?: number // время поездки слова в текущей волне
   waveState: 'idle' | 'spawning' | 'clearing' | 'intermission'
   intermissionMsLeft: number
   spawnedInWave: number
@@ -71,7 +92,7 @@ export interface BroccoliDestroyed {
   translation: string
   byPlayerId: string
   byName: string
-  lane: 0 | 1 | 2 | 3
+  lane: number
   progress: number
   destroyed: number
 }
@@ -126,13 +147,23 @@ export class BroccoliClient {
       transports: ['websocket', 'polling'],
       forceNew: true,
       reconnection: true,
-      reconnectionAttempts: 8,
-      reconnectionDelay: 1000,
+      // Реконнект не сдаётся никогда: сервер может перезапуститься, но при
+      // восстановлении игрок вернётся в матч автоматически (сервер поддерживает
+      // rejoin, комнаты переживают рестарт через снапшот).
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 600,
+      reconnectionDelayMax: 4000,
       timeout: 10000,
     })
     this.socket.on('connect', () => onReady?.())
     this.socket.on('disconnect', () => onLost?.())
     this.socket.on('connect_error', () => onLost?.())
+  }
+
+  // Ручное немедленное переподключение (кнопка «Вернуться в игру» на оверлее):
+  // авто-реконнект мог ещё ждать своей попытки — дёргаем его прямо сейчас
+  reconnectNow() {
+    if (this.socket && !this.socket.connected) this.socket.connect()
   }
 
   // Ждём установления соединения (после переподключения): если сокет жив — мгновенно,
@@ -189,12 +220,18 @@ export class BroccoliClient {
   }
 
   // Источник слов для комнаты: юниты курса, свои списки (несколько сразу — слова
-  // смешиваются в общий пул) или один список по legacy-id
+  // смешиваются в общий пул) или один список по legacy-id. settings — сложность
+  // и кастомные параметры (слов в волне, дорожки, время, ускорение).
   async create(
     source: { unitIds?: string[]; listIds?: string[]; listId?: string },
     player: BroccoliPlayerInfo,
+    settings?: BroccoliCreateSettings,
   ): Promise<{ code: string }> {
-    const res = await this.emitAck<{ ok: true; code: string }>('broccoli:create', { ...source, player })
+    const res = await this.emitAck<{ ok: true; code: string }>('broccoli:create', {
+      ...source,
+      player,
+      settings,
+    })
     return { code: res.code }
   }
 

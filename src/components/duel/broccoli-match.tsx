@@ -15,9 +15,9 @@ import {
 import { api } from '@/lib/api'
 import { localDayKey, localTzOffset } from '@/lib/player'
 import { sfx } from '@/lib/sound'
-import { AvatarView } from './player-avatar'
-import { isImageAvatar } from '@/lib/shop'
+import { PlayerAvatar } from './player-avatar'
 import { useToast } from '@/hooks/use-toast'
+import { Loader2 } from 'lucide-react'
 
 // ─── Арена «броуГалли»: 4 конвеера → лягушка в центре ───────────────────────
 // Арена масштабируется под разрешение экрана: ширина подгоняется под доступную
@@ -47,6 +47,7 @@ interface BroccoliMatchProps {
   myPlayerId: string
   myName: string
   myAvatar: string
+  myFrame?: string
   soundOn: boolean
   onExit: () => void
   onRestart: () => void
@@ -59,22 +60,19 @@ const FX_LIFETIME_MS = 1300
 // шапка, HUD, шкала калорий и ввод. Потолок 1400px — арена крупная, но без гигантомании.
 const COLUMN_WIDTH = 'min(100%, calc(max(52vh, 100dvh - 250px) * 4 / 3), 1400px)'
 
+// Угол дорожки: дорожки идут по кругу от верхней (0) по часовой —
+// при 2 дорожках верх/низ, при 4 — как раньше, при 6 добавляются диагонали
+function laneAngle(lane: number, lanes: number): number {
+  return (lane * 360) / Math.max(2, lanes)
+}
+
 // Позиция булочки на конвеере, % арены (p=0 — край, p=1 — центр с лягушкой).
 // Старт не вплотную к краю (9%), иначе чип слова на спавне наполовину срезается
-// краем арены и слово не прочитать.
-function lanePos(lane: number, p: number): { x: number; y: number } {
-  const start = 9
-  const span = 41
-  switch (lane) {
-    case 0:
-      return { x: 50, y: start + p * span }
-    case 1:
-      return { x: 100 - start - p * span, y: 50 }
-    case 2:
-      return { x: 50, y: 100 - start - p * span }
-    default:
-      return { x: start + p * span, y: 50 }
-  }
+// краем арены и слово не прочитать. Обобщает прежние 4 направления на 2/4/6 дорожек.
+function lanePos(lane: number, lanes: number, p: number): { x: number; y: number } {
+  const dist = 41 * (1 - p)
+  const rad = (laneAngle(lane, lanes) * Math.PI) / 180
+  return { x: 50 + dist * Math.sin(rad), y: 50 - dist * Math.cos(rad) }
 }
 
 function caloriesColor(fraction: number): string {
@@ -87,25 +85,34 @@ function intervalSeconds(ms?: number): string {
   return ((ms ?? 3600) / 1000).toFixed(1)
 }
 
-// ─── Панель игрока в углу арены: аватар, имя, уровень, спасённые булочки ────
+// ─── Панель игрока в углу арены: аватар с рамкой, имя, уровень, спасённые ───
 function PlayerCornerPanel({ p, me }: { p: BroccoliLobbyPlayer; me: boolean }) {
   return (
     <div
-      className={`flex max-w-[40%] items-center gap-1.5 rounded-2xl border border-[#D9B98A]/70 bg-white/90 px-2 py-1 shadow-sm backdrop-blur-[2px] ${
-        me ? 'ring-2 ring-teal-300/70' : ''
+      className={`flex max-w-[44%] items-center gap-2 rounded-2xl border-2 bg-gradient-to-b from-white to-orange-50/95 px-2 py-1.5 shadow-[0_2px_10px_rgba(120,80,20,0.16)] backdrop-blur-[2px] ${
+        me ? 'border-teal-300 ring-2 ring-teal-200/80' : 'border-[#EAD9B8]'
       }`}
     >
-      <span className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full bg-orange-100 text-lg ring-2 ring-orange-200" aria-hidden>
-        <AvatarView avatar={p.avatar} fill={isImageAvatar(p.avatar)} />
-      </span>
+      <PlayerAvatar avatar={p.avatar} frame={p.frame || undefined} size="h-11 w-11 text-2xl" />
       <span className="min-w-0 text-left">
-        <span className="flex items-center gap-1 text-[11px] font-black leading-tight text-gray-800">
-          <span className="max-w-[92px] truncate">{p.name}</span>
-          {me && <span className="shrink-0 rounded bg-teal-100 px-1 text-[9px] font-black text-teal-700">вы</span>}
+        <span className="flex items-center gap-1 leading-tight">
+          <span className="max-w-[96px] truncate text-[12px] font-black text-gray-800">{p.name}</span>
+          {me && (
+            <span className="shrink-0 rounded-full bg-teal-500 px-1.5 py-px text-[9px] font-black uppercase text-white">
+              вы
+            </span>
+          )}
         </span>
-        <span className="flex items-center gap-1.5 text-[10px] font-bold leading-tight text-gray-500">
-          <span className="shrink-0">Ур. {p.level ?? 1}</span>
-          <span className="shrink-0 font-black text-teal-600">🥦 {p.destroyed}</span>
+        <span className="mt-0.5 flex items-center gap-1 leading-tight">
+          <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-black text-amber-700">
+            Ур. {p.level ?? 1}
+          </span>
+          <span
+            className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-px text-[10px] font-black text-emerald-700"
+            title="Спасено булочек"
+          >
+            🥦 {p.destroyed}
+          </span>
         </span>
       </span>
     </div>
@@ -115,8 +122,11 @@ function PlayerCornerPanel({ p, me }: { p: BroccoliLobbyPlayer; me: boolean }) {
 // Пустой слот: приглушённая панель «ждём игрока»
 function EmptyCornerPanel({ text }: { text: string }) {
   return (
-    <div className="flex items-center gap-1.5 rounded-2xl border border-dashed border-[#C9BC9C]/70 bg-white/50 px-2 py-1.5 backdrop-blur-[2px]">
-      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-orange-50 text-lg text-orange-200" aria-hidden>
+    <div className="flex items-center gap-2 rounded-2xl border-2 border-dashed border-[#C9BC9C]/70 bg-white/50 px-2 py-1.5 backdrop-blur-[2px]">
+      <span
+        className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-orange-50 text-xl text-orange-300"
+        aria-hidden
+      >
         ?
       </span>
       <span className="text-[10px] font-bold leading-tight text-gray-400">{text}</span>
@@ -130,6 +140,7 @@ export function BroccoliMatch({
   myPlayerId,
   myName,
   myAvatar,
+  myFrame,
   soundOn,
   onExit,
   onRestart,
@@ -142,6 +153,7 @@ export function BroccoliMatch({
   const [missText, setMissText] = useState('')
   const [wobble, setWobble] = useState(0)
   const [connected, setConnected] = useState(client.connected)
+  const [joinError, setJoinError] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const { toast } = useToast()
   // Бипка за победу (10 волн) — раз в день, как за прохождение юнита
@@ -284,10 +296,13 @@ export function BroccoliMatch({
 
     const onConnect = () => {
       setConnected(true)
-      // Реконнект: переприсоединяемся к комнате (сервер поддерживает rejoin)
+      setJoinError(null)
+      // Реконнект: переприсоединяемся к комнате (сервер поддерживает rejoin).
+      // Если комната исчезла (сервис перезапустился без снапшота) — показываем
+      // понятный экран «Матч прерван», а не бесконечное «Переподключение…».
       client
-        .join(code, { id: myPlayerId, name: myName, avatar: myAvatar })
-        .catch(() => undefined)
+        .join(code, { id: myPlayerId, name: myName, avatar: myAvatar, frame: myFrame })
+        .catch((err) => setJoinError(err instanceof Error ? err.message : 'Не удалось вернуться в игру'))
     }
     const onLost = () => setConnected(false)
 
@@ -314,7 +329,7 @@ export function BroccoliMatch({
       client.off('disconnect', onLost)
       client.off('connect_error', onLost)
     }
-  }, [client, code, myPlayerId, myName, myAvatar, setWaveBannerSafe, toast])
+  }, [client, code, myPlayerId, myName, myAvatar, myFrame, setWaveBannerSafe, toast])
 
   // ── Игровой цикл отрисовки (~30 fps) ──────────────────────────────────────
   useEffect(() => {
@@ -358,8 +373,12 @@ export function BroccoliMatch({
           if (soundRef.current) sfx.wrong()
           setTimeout(() => setMissText(''), 1600)
         }
-      } catch {
-        // сетевая ошибка — оставляем ввод
+      } catch (err) {
+        // Комната исчезла (сервис перезапустился) — покажем «Матч прерван»,
+        // простая сетевая ошибка — оставляем ввод
+        if (err instanceof Error && /Комната не найдена/.test(err.message)) {
+          setJoinError(err.message)
+        }
       }
     },
     [client, code, myPlayerId, input, final],
@@ -370,6 +389,7 @@ export function BroccoliMatch({
   const circumference = 2 * Math.PI * 46
 
   const players = snap?.players ?? []
+  const lanes = Math.max(2, snap?.lanes ?? 4)
 
   const renderedPastries = useMemo(() => {
     if (!snap) return []
@@ -380,9 +400,9 @@ export function BroccoliMatch({
         : p.progress
       // Чип ближе к лягушке — выше по z: при сближении у центра читается самое
       // срочное слово, а не случайное по порядку DOM.
-      return { ...p, pos: lanePos(p.lane, progress), z: 12 + Math.round(progress * 12) }
+      return { ...p, pos: lanePos(p.lane, lanes, progress), z: 12 + Math.round(progress * 12) }
     })
-  }, [snap, interp, now])
+  }, [snap, interp, now, lanes])
 
   const renderedFx = useMemo(() => fx.filter((f) => now - f.at < FX_LIFETIME_MS), [fx, now])
 
@@ -401,6 +421,11 @@ export function BroccoliMatch({
           <span className="rounded-full bg-orange-100 px-3 py-1 text-xs font-black text-orange-600">
             Слово каждые {intervalSeconds(snap?.spawnIntervalMs)} с
           </span>
+          {snap?.travelMs ? (
+            <span className="rounded-full bg-purple-100 px-3 py-1 text-xs font-black text-purple-700">
+              Слово едет {Math.round(snap.travelMs / 1000)} с
+            </span>
+          ) : null}
           <span className="rounded-full bg-stone-200/80 px-3 py-1 text-xs font-black text-stone-600">
             Слов в волне: {snap?.spawnedInWave ?? 0}/{snap?.waveTotal ?? 0}
           </span>
@@ -429,7 +454,7 @@ export function BroccoliMatch({
         <div
           className="relative aspect-[4/3] w-full max-[640px]:aspect-auto max-[640px]:h-[min(calc(100dvh_-_250px),calc((100vw_-_24px)_*_5_/_4))] select-none overflow-hidden rounded-3xl border-4 border-[#EADFC3] bg-[#FAF3E3]"
           role="img"
-          aria-label="Арена: четыре конвеера с выпечкой едут к лягушке в центре"
+          aria-label={`Арена: ${lanes} конвееров с выпечкой едут к лягушке в центре`}
           style={{ containerType: 'inline-size' }}
         >
           {/* Панельки игроков в углах: аватар, имя, уровень, спасённые булочки */}
@@ -448,50 +473,33 @@ export function BroccoliMatch({
             )}
           </div>
 
-          {/* Верхний конвеер (синий) */}
-          <div className="absolute left-1/2 top-0 h-[47%] w-[max(34px,8cqw)] -translate-x-1/2 rounded-b-xl border-2 border-t-0 border-[#6D9CBB] bg-[#A9CBE0]">
-            <div
-              className="absolute left-1/2 top-1 h-[calc(100%-10px)] w-1.5 -translate-x-1/2"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(to bottom, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
-                animation: 'belt-down 0.85s linear infinite',
-              }}
-            />
-          </div>
-          {/* Нижний конвеер (синий) */}
-          <div className="absolute bottom-0 left-1/2 h-[47%] w-[max(34px,8cqw)] -translate-x-1/2 rounded-t-xl border-2 border-b-0 border-[#6D9CBB] bg-[#A9CBE0]">
-            <div
-              className="absolute bottom-1 left-1/2 top-1 w-1.5 -translate-x-1/2"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(to bottom, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
-                animation: 'belt-up 0.85s linear infinite',
-              }}
-            />
-          </div>
-          {/* Левый конвеер (розовый) */}
-          <div className="absolute left-0 top-1/2 h-[max(34px,8cqw)] w-[47%] -translate-y-1/2 rounded-r-xl border-2 border-l-0 border-[#C4709B] bg-[#E49CBE]">
-            <div
-              className="absolute left-1 top-1/2 h-1.5 w-[calc(100%-10px)] -translate-y-1/2"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(to right, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
-                animation: 'belt-right 0.85s linear infinite',
-              }}
-            />
-          </div>
-          {/* Правый конвеер (розовый) */}
-          <div className="absolute right-0 top-1/2 h-[max(34px,8cqw)] w-[47%] -translate-y-1/2 rounded-l-xl border-2 border-r-0 border-[#C4709B] bg-[#E49CBE]">
-            <div
-              className="absolute right-1 top-1/2 h-1.5 w-[calc(100%-10px)] -translate-y-1/2"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(to right, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
-                animation: 'belt-left 0.85s linear infinite',
-              }}
-            />
-          </div>
+          {/* Конвееры: 2, 4 или 6 (настройка комнаты). Полосы — по кругу от верхней
+              по часовой: контейнер вращается на угол дорожки, внутри — «верхняя»
+              полоса с бегущими штрихами к центру. Цвет чередуется синий/розовый. */}
+          {Array.from({ length: lanes }, (_, i) => {
+            const ang = laneAngle(i, lanes)
+            const diagonal = ang % 90 !== 0
+            const blue = i % 2 === 0
+            return (
+              <div key={i} className="absolute inset-0" style={{ transform: `rotate(${ang}deg)` }} aria-hidden>
+                <div
+                  className={`absolute left-1/2 top-0 -translate-x-1/2 rounded-b-xl border-2 border-t-0 ${
+                    blue ? 'border-[#6D9CBB] bg-[#A9CBE0]' : 'border-[#C4709B] bg-[#E49CBE]'
+                  }`}
+                  style={{ height: diagonal ? '55%' : '47%', width: 'max(34px,8cqw)' }}
+                >
+                  <div
+                    className="absolute left-1/2 top-1 h-[calc(100%-10px)] w-1.5 -translate-x-1/2"
+                    style={{
+                      backgroundImage:
+                        'repeating-linear-gradient(to bottom, rgba(255,255,255,0.9) 0 8px, transparent 8px 22px)',
+                      animation: 'belt-down 0.85s linear infinite',
+                    }}
+                  />
+                </div>
+              </div>
+            )
+          })}
 
           {/* Центр: кольцо калорий + тарелка с лягушкой */}
           <svg
@@ -541,7 +549,7 @@ export function BroccoliMatch({
 
           {/* Всплывающие эффекты (спасено/съедено) */}
           {renderedFx.map((f) => {
-            const pos = f.kind === 'eaten' ? { x: 50, y: 42 } : lanePos(f.lane, f.progress)
+            const pos = f.kind === 'eaten' ? { x: 50, y: 42 } : lanePos(f.lane, lanes, f.progress)
             return (
               <div
                 key={f.key}
@@ -610,12 +618,59 @@ export function BroccoliMatch({
             </div>
           )}
 
-          {/* Обрыв связи */}
-          {!connected && !final && (
-            <div className="absolute inset-0 z-30 grid place-items-center bg-white/80">
-              <span className="rounded-full bg-amber-500 px-4 py-1.5 text-sm font-black text-white shadow">
-                Переподключение…
-              </span>
+          {/* Обрыв связи: карточка с ручным возвратом (авто-реконнект продолжается) */}
+          {!connected && !final && !joinError && (
+            <div className="absolute inset-0 z-30 grid place-items-center bg-white/85 p-4">
+              <div className="w-full max-w-[300px] rounded-3xl border-2 border-amber-200 bg-white p-4 text-center shadow-xl">
+                <Loader2 className="mx-auto h-7 w-7 animate-spin text-amber-500" aria-hidden />
+                <p className="mt-2 text-sm font-black text-gray-800">Переподключение…</p>
+                <p className="mt-0.5 text-[11px] font-semibold leading-snug text-gray-400">
+                  Соединение восстановится автоматически. Код комнаты: <span className="font-black text-amber-600">{code}</span>
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <Button
+                    onClick={() => client.reconnectNow()}
+                    className="h-10 flex-1 bg-amber-500 text-sm font-bold hover:bg-amber-600"
+                  >
+                    Вернуться сейчас
+                  </Button>
+                  <Button
+                    onClick={onExit}
+                    variant="outline"
+                    className="h-10 flex-1 border-gray-200 text-sm font-bold text-gray-500"
+                  >
+                    В меню
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Комната исчезла (сервис перезапустился без снапшота): понятный финал,
+              а не бесконечное «Переподключение…» — можно сразу начать заново */}
+          {joinError && !final && (
+            <div className="absolute inset-0 z-30 grid place-items-center bg-white/90 p-4">
+              <div className="w-full max-w-[320px] rounded-3xl border-2 border-rose-200 bg-white p-4 text-center shadow-xl">
+                <span className="text-3xl" aria-hidden>
+                  🐸
+                </span>
+                <p className="mt-1.5 text-sm font-black text-gray-800">Матч прерван</p>
+                <p className="mt-0.5 text-[11px] font-semibold leading-snug text-gray-400">
+                  {joinError}. Игровой сервер мог перезапуститься — создайте новую комнату и продолжите.
+                </p>
+                <div className="mt-3 flex gap-2">
+                  <Button onClick={onRestart} className="h-10 flex-1 bg-teal-600 text-sm font-bold hover:bg-teal-700">
+                    Ещё раз
+                  </Button>
+                  <Button
+                    onClick={onExit}
+                    variant="outline"
+                    className="h-10 flex-1 border-gray-200 text-sm font-bold text-gray-500"
+                  >
+                    В меню
+                  </Button>
+                </div>
+              </div>
             </div>
           )}
         </div>

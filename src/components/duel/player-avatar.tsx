@@ -1,7 +1,7 @@
 'use client'
 
 import NextImage from 'next/image'
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { frameClassFor, isImageAvatar } from '@/lib/shop'
 
 interface PlayerAvatarProps {
@@ -9,6 +9,42 @@ interface PlayerAvatarProps {
   frame?: string
   size?: string
   title?: string
+}
+
+// Картинка-аватар с фолбэком: если файл не загрузился (удалили с диска,
+// битый путь или сбой сети) — показываем звёздочку-заглушку вместо сломанного <img>.
+function ImageAvatar({
+  avatar,
+  fill,
+  className,
+}: {
+  avatar: string
+  fill: boolean
+  className?: string
+}) {
+  const [failed, setFailed] = useState(false)
+
+  if (failed) {
+    return (
+      <span
+        className={fill ? 'absolute inset-0 grid place-items-center' : ''}
+        aria-hidden
+      >
+        🌟
+      </span>
+    )
+  }
+  return (
+    <NextImage
+      src={avatar}
+      alt=""
+      width={96}
+      height={96}
+      className={className}
+      onError={() => setFailed(true)}
+      aria-hidden
+    />
+  )
 }
 
 // Содержимое аватара: эмодзи-строка или картинка-аватар (путь в /public).
@@ -25,17 +61,18 @@ export function AvatarView({
 }) {
   if (isImageAvatar(avatar)) {
     return (
-      <NextImage
-        src={avatar}
-        alt=""
-        width={96}
-        height={96}
+      // key={avatar}: смена аватара перемонтирует ImageAvatar и сбрасывает
+      // состояние фолбэка — иначе после удаления файла новая картинка
+      // никогда бы не показалась (failed уже был true)
+      <ImageAvatar
+        key={avatar}
+        avatar={avatar}
+        fill={fill}
         className={
           fill
             ? `absolute inset-0 h-full w-full object-contain ${className ?? ''}`
             : `object-contain ${className ?? ''}`
         }
-        aria-hidden
       />
     )
   }
