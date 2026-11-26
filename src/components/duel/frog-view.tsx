@@ -15,13 +15,15 @@ import {
   type FrogFedWord,
   type FrogStateDto,
 } from '@/lib/frog'
+import { FrogDeathScene, FrogScene, OlyaPeek } from './frog-scene'
 import { sfx } from '@/lib/sound'
-import { Dices, Loader2, PartyPopper, Skull, Timer } from 'lucide-react'
+import { BookOpen, Dices, Loader2, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары «русское — английское» и кормит ими лягушку, чтобы
 // та набрала сил сбежать от Оли до её прихода (локальная полночь игрока).
 // Выполненная дневная норма = побег, проваленная = «Лягушка погибла от кринжа».
+// Игра занимает весь экран (fullscreen) в стиле мультяшного болота-референса.
 
 type Phase = 'loading' | 'error' | 'new' | 'game' | 'dead'
 
@@ -33,7 +35,7 @@ interface Bubble {
 // Милые имена для кубика
 const NAME_IDEAS = [
   'Ква', 'Пузырик', 'Балбес', 'Лягушонок Пётр', 'Кваня', 'Болотник', 'Прыгун',
-  'Зелёный Шустрик', 'Тофик', 'Жабандрос', 'Крок interpreter', 'Моська', 'Квакуша',
+  'Зелёный Шустрик', 'Тофик', 'Жабандрос', 'Квакер', 'Моська', 'Квакуша',
   'Гоша', 'Аля', 'Лимфа', 'Шлёпа', 'Тумба', 'Йося', 'Багс',
 ]
 
@@ -61,7 +63,94 @@ function pickName(): string {
   return NAME_IDEAS[Math.floor(Math.random() * NAME_IDEAS.length)]
 }
 
-export function FrogView() {
+// Тёмная «панельная» тема референса: тёмно-синие панели со светлым контуром
+const PANEL = 'border bg-[#0a1523]/92 shadow-2xl backdrop-blur-md'
+
+// ─── Полный экран: каркас тёмной болотной темы ──────────────────────────────
+
+function FullScreen({ children, scene }: { children: React.ReactNode; scene?: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-30 overflow-hidden bg-[#041c19] text-white">{scene}{children}</div>
+  )
+}
+
+// ─── Панель «Словарный запас» (сайдбар на lg, дровер на мобиле) ───────────────
+
+function VocabPanel({
+  vocab,
+  totalWords,
+  bestTotalWords,
+  escapes,
+  onClose,
+}: {
+  vocab: FrogFedWord[]
+  totalWords: number
+  bestTotalWords: number
+  escapes: number
+  onClose?: () => void
+}) {
+  const vocabNewestFirst = useMemo(() => [...vocab].reverse(), [vocab])
+  return (
+    <>
+      <div className="shrink-0 border-b border-slate-400/20 px-4 pb-2 pt-3">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="font-black text-white">Словарный запас</h2>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">{vocab.length}</span>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Закрыть словарный запас"
+                className="grid h-8 w-8 place-items-center rounded-lg border border-slate-400/30 text-slate-300 hover:bg-slate-700/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+        {/* орнаментальный разделитель в стиле референса */}
+        <div className="mt-2 flex items-center gap-1.5" aria-hidden="true">
+          <span className="h-px flex-1 bg-gradient-to-r from-transparent via-purple-300/50 to-transparent" />
+          <span className="h-1.5 w-1.5 rotate-45 bg-purple-300/80" />
+          <span className="h-px flex-1 bg-gradient-to-l from-transparent via-purple-300/50 to-transparent" />
+        </div>
+      </div>
+
+      <div className="nice-scroll frog-dict-scroll flex-1 overflow-y-auto p-2" role="list" aria-label="Съеденные слова">
+        {vocabNewestFirst.length === 0 ? (
+          <p className="px-3 py-8 text-center text-sm text-slate-400">
+            Лягушка пока не попробовала ни одного слова. Скорми первую пару!
+          </p>
+        ) : (
+          vocabNewestFirst.map((w: FrogFedWord, i) => (
+            <div
+              key={`${w.ru}-${w.en}`}
+              role="listitem"
+              className="mb-1 flex items-center gap-2 rounded-lg border border-slate-400/15 bg-slate-800/70 px-2.5 py-1.5 text-sm"
+            >
+              <span aria-hidden className="text-base">{iconForWord(vocabNewestFirst.length - 1 - i)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                <span className="font-bold capitalize text-slate-100">{w.ru}</span>
+                <span className="text-slate-500"> — </span>
+                <span className="text-slate-300">{w.en}</span>
+              </span>
+              <span className="text-[10px] font-bold text-slate-500">д.{w.day}</span>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="shrink-0 border-t border-slate-400/20 px-4 py-2.5 text-[11px] leading-relaxed text-slate-300">
+        Съедено за забег: <span className="font-bold text-white">{totalWords}</span> · Рекорд:{' '}
+        <span className="font-bold text-white">{bestTotalWords}</span> · Побегов:{' '}
+        <span className="font-bold text-white">{escapes}</span>
+      </div>
+    </>
+  )
+}
+
+export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const profile = usePlayer((s) => s.profile)
   const mountedRef = useRef(true)
   const [phase, setPhase] = useState<Phase>('loading')
@@ -76,6 +165,8 @@ export function FrogView() {
   const [celebrate, setCelebrate] = useState<{ title: string; text: string } | null>(null)
   const [xpFloat, setXpFloat] = useState(0) // счётчик для анимации «+2 XP»
   const [countdown, setCountdown] = useState<number | null>(null)
+  const [dictOpen, setDictOpen] = useState(false)
+  const [runError, setRunError] = useState('') // ошибка старта забега (экран new/dead)
   const enRef = useRef<HTMLInputElement | null>(null)
   const ruRef = useRef<HTMLInputElement | null>(null)
 
@@ -131,7 +222,6 @@ export function FrogView() {
 
   useEffect(() => {
     void loadState()
-    // Смена профиля (вход в другой аккаунт) — перезагружаем лягушку
   }, [loadState])
 
   // ── Таймер до прихода Оли ──────────────────────────────────────────────────
@@ -144,7 +234,6 @@ export function FrogView() {
   }, [phase])
 
   // Полночь наступила: сервер должен закрыть день (побег или смерть).
-  // Часы клиента и сервера могут чуть расходиться — опрашиваем до смены дня.
   useEffect(() => {
     if (phase !== 'game' || countdown === null || countdown > 0) return
     const timer = window.setInterval(() => {
@@ -166,6 +255,7 @@ export function FrogView() {
   // ── Создание забега (новая лягушка или рестарт после смерти) ───────────────
   const startRun = useCallback(async () => {
     setBusy(true)
+    setRunError('')
     try {
       const res = await api.createFrogRun({ playerId: profile.id, frogName: newName, tzOffset, name: profile.name, avatar: profile.avatar })
       if (!mountedRef.current) return
@@ -177,7 +267,7 @@ export function FrogView() {
       setBubble({ text: 'Привет! Я — ' + res.state.frogName + '. Покормите меня словами, и я сбегу от Оли!', tone: 'info' })
     } catch (e) {
       if (mountedRef.current) {
-        setBubble({ text: e instanceof Error ? e.message : 'Не удалось начать забег', tone: 'warn' })
+        setRunError(e instanceof Error ? e.message : 'Не удалось начать забег')
       }
     } finally {
       if (mountedRef.current) setBusy(false)
@@ -200,17 +290,18 @@ export function FrogView() {
       if (!mountedRef.current) return
       if (res.stats) applyServerStats(res.stats)
       if (res.state) setState(res.state)
-      applyFeedResult(res.status, res.message, res.hint, res.state)
+      applyFeedResult(res.status, res.message, res.state)
     } catch (e) {
       if (!mountedRef.current) return
-      setBubble({ text: e instanceof Error ? e.message : 'Не получилось скормить слово. Попробуй ещё раз.', tone: 'warn' })
+      setBubble({ text: e instanceof Error ? e.message : 'Не получилось покормить лягушку. Попробуй ещё раз.', tone: 'warn' })
     } finally {
       if (mountedRef.current) setBusy(false)
     }
   }, [busy, en, profile.avatar, profile.id, profile.name, ru, tzOffset])
 
+  // Результат кормления. Подсказки перевода НЕТ: игрок должен вспомнить сам.
   const applyFeedResult = useCallback(
-    (status: FrogFeedStatus, message: string, hint: string | undefined, nextState: FrogStateDto | null) => {
+    (status: FrogFeedStatus, message: string, nextState: FrogStateDto | null) => {
       switch (status) {
         case 'FED': {
           sfx.correct()
@@ -226,7 +317,7 @@ export function FrogView() {
               text: `Дневная норма выполнена (${nextState.fedToday} из ${nextState.dailyNorm}). Норма на следующий день: ${frogNormForDay(nextState.dayNumber + 1)} ${pluralRu(frogNormForDay(nextState.dayNumber + 1), ['слово', 'слова', 'слов'])}.`,
             })
           } else {
-            window.setTimeout(() => enRef.current?.focus(), 30)
+            window.setTimeout(() => ruRef.current?.focus(), 30)
           }
           break
         }
@@ -238,7 +329,7 @@ export function FrogView() {
         case 'RATION_DONE':
         case 'DEAD': {
           sfx.wrong()
-          setBubble({ text: hint ? `${message} (верно будет: «${hint}»)` : message, tone: status === 'RATION_DONE' || status === 'DEAD' ? 'info' : 'warn' })
+          setBubble({ text: message, tone: status === 'RATION_DONE' || status === 'DEAD' ? 'info' : 'warn' })
           if (status === 'DEAD') setPhase('dead')
           break
         }
@@ -253,86 +344,105 @@ export function FrogView() {
   const stageInfo = state ? frogStageOf(state.totalWords) : null
   const evo = state ? frogEvolutionProgress(state.totalWords) : null
   const maxStep = FROG_EVOLUTION_STEPS[FROG_EVOLUTION_STEPS.length - 1]
-
   const vocab = state?.fedWords ?? []
-  const vocabNewestFirst = useMemo(() => [...vocab].reverse(), [vocab])
 
   // ── Экран ошибки ───────────────────────────────────────────────────────────
   if (phase === 'loading') {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-16 text-center">
-        <div className="flex items-center justify-center gap-2 font-black text-teal-600">
-          <Loader2 className="h-5 w-5 animate-spin" /> Лягушка пробирается сквозь болота…
+      <FullScreen>
+        <div className="absolute inset-0 grid place-items-center">
+          <div className="flex items-center gap-2 font-black text-teal-300">
+            <Loader2 className="h-5 w-5 animate-spin" /> Лягушка пробирается сквозь болота…
+          </div>
         </div>
-      </div>
+      </FullScreen>
     )
   }
 
   if (phase === 'error') {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-16 text-center">
-        <p className="mb-4 font-bold text-red-600">{errorText || 'Болото затопило соединение.'}</p>
-        <Button onClick={() => void loadState()} className="bg-teal-600 text-white hover:bg-teal-700">
-          Попробовать снова
-        </Button>
-      </div>
+      <FullScreen>
+        <div className="absolute inset-0 grid place-items-center p-4">
+          <div className={`w-full max-w-sm rounded-2xl border-slate-400/30 p-5 text-center ${PANEL}`}>
+            <p className="mb-4 font-bold text-red-300">{errorText || 'Болото затопило соединение.'}</p>
+            <Button onClick={() => void loadState()} className="h-11 w-full bg-teal-600 font-black text-white hover:bg-teal-500">
+              Попробовать снова
+            </Button>
+          </div>
+        </div>
+      </FullScreen>
     )
   }
 
-  // ── Экран заведения лягушки ────────────────────────────────────────────────
+  // ── Экран заведения лягушки / экран смерти ─────────────────────────────────
   if (phase === 'new' || phase === 'dead') {
     const dead = phase === 'dead'
+    const nextEvoAt = dead && state ? frogEvolutionProgress(state.totalWords).nextAt : null
+    const evoLeft = dead && state && nextEvoAt ? nextEvoAt - state.totalWords : 0
     return (
-      <div className="mx-auto max-w-xl px-4 py-6">
-        <div className="overflow-hidden rounded-3xl border border-slate-800 bg-slate-950 text-white shadow-2xl">
-          <div className="relative h-52 overflow-hidden sm:h-64">
-            { }
-            <img
-              src={dead ? '/frog/stage-1.jpg' : '/frog/stage-0.jpg'}
-              alt={dead ? 'Лягушка не сбежала от Оли' : 'Головастик на кувшинке'}
-              className={`h-full w-full object-cover ${dead ? 'grayscale' : ''}`}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/30 to-transparent" />
-            <div className="absolute inset-x-0 bottom-0 p-4">
-              <h1 className="flex items-center gap-2 text-2xl font-black">
-                {dead ? <Skull className="h-6 w-6 text-red-400" /> : <PartyPopper className="h-6 w-6 text-amber-400" />}
-                {dead ? 'Лягушка погибла от кринжа!' : 'Заведи лягушку'}
-              </h1>
-            </div>
-          </div>
-          <div className="space-y-4 p-5">
-            {dead && state && (
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl bg-slate-900 p-3">
-                  <div className="text-xl font-black text-amber-400">{state.totalWords}</div>
-                  <div className="text-[11px] text-slate-400">слов съедено</div>
+      <FullScreen
+        scene={
+          dead ? (
+            <>
+              <FrogDeathScene className="absolute inset-0 h-full w-full" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#02110f] via-[#02110f]/35 to-transparent" />
+            </>
+          ) : (
+            <>
+              <FrogScene stageIndex={0} />
+              <div className="pointer-events-none absolute inset-0 bg-[#02110f]/45" />
+            </>
+          )
+        }
+      >
+        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-3 sm:p-4">
+          <div className={`frog-panel-in w-full max-w-md rounded-2xl border-slate-400/30 p-4 sm:p-5 ${PANEL}`}>
+            {dead && state ? (
+              <>
+                <h1 className="frog-timer-glow text-center text-3xl font-black tracking-wide text-cyan-300 sm:text-4xl">
+                  ИГРА ОКОНЧЕНА!
+                </h1>
+                <p className="mt-2 text-center text-sm font-bold text-amber-200 sm:text-base">
+                  Оля настигла и съела лягушку! Она погибла от кринжа…
+                </p>
+                <div className="mt-4 space-y-1.5 rounded-xl border border-slate-400/20 bg-slate-800/60 p-3.5 text-sm">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-slate-300">Прожито дней:</span>
+                    <span className="font-black text-amber-300">{state.dayNumber}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-slate-300">Скормлено слов:</span>
+                    <span className="font-black text-amber-300">{state.totalWords}</span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-slate-300">До эволюции оставалось:</span>
+                    <span className="font-black text-amber-300">
+                      {evoLeft} {pluralRu(evoLeft, ['слово', 'слова', 'слов'])}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 border-t border-slate-400/20 pt-1.5">
+                    <span className="text-slate-300">Рекорд слов за забег:</span>
+                    <span className="font-black text-amber-300">{state.bestTotalWords}</span>
+                  </div>
                 </div>
-                <div className="rounded-xl bg-slate-900 p-3">
-                  <div className="text-xl font-black text-amber-400">{state.dayNumber}</div>
-                  <div className="text-[11px] text-slate-400">{pluralRu(state.dayNumber, ['день', 'дня', 'дней'])} в забеге</div>
-                </div>
-                <div className="rounded-xl bg-slate-900 p-3">
-                  <div className="text-xl font-black text-amber-400">{state.bestTotalWords}</div>
-                  <div className="text-[11px] text-slate-400">рекорд слов</div>
-                </div>
-              </div>
+                <p className="mt-3 text-center text-xs text-slate-400">
+                  Весь прогресс забега сброшен — новый питомец ждёт имени!
+                </p>
+              </>
+            ) : (
+              <>
+                <h1 className="text-center text-2xl font-black text-amber-300 sm:text-3xl">🐸 Заведи лягушку</h1>
+                <ul className="mt-3 space-y-1.5 text-[13px] leading-relaxed text-slate-300">
+                  <li>🐸 Ты сам вспоминаешь пару: слово на русском и его перевод на английский.</li>
+                  <li>⏰ Один таймер — до прихода Оли (полночь по твоим часам). Думай в своём темпе.</li>
+                  <li>📈 Норма 1-го дня: {frogNormForDay(1)} слов, каждый следующий день — на 1 больше.</li>
+                  <li>💀 Не успеешь до прихода Оли — лягушка погибнет от кринжа, и всё начнётся заново.</li>
+                  <li>✨ За каждое слово: +{FROG_XP_PER_WORD} XP. На брейкпоинтах лягушка эволюционирует.</li>
+                </ul>
+              </>
             )}
-            {dead && (
-              <p className="text-sm text-slate-300">
-                Оля пришла, а дневная норма слов так и не была выполнена. Весь прогресс забега сброшен —
-                новый питомец ждёт имени!
-              </p>
-            )}
-            {!dead && (
-              <ul className="space-y-1.5 text-sm text-slate-300">
-                <li>🐸 Ты сам вспоминаешь пару: слово на русском и его перевод на английский.</li>
-                <li>⏰ Один таймер — до прихода Оли (полночь по твоим часам). Думай в своём темпе.</li>
-                <li>📈 Норма 1-го дня: {frogNormForDay(1)} слов, каждый следующий день — на 1 больше.</li>
-                <li>💀 Не успеешь до прихода Оли — лягушка погибнет от кринжа, и всё начнётся заново.</li>
-                <li>✨ За каждое слово: +{FROG_XP_PER_WORD} XP. На брейкпоинтах лягушка эволюционирует.</li>
-              </ul>
-            )}
-            <div>
+
+            <div className="mt-4">
               <label htmlFor="frog-name" className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-400">
                 Имя лягушки
               </label>
@@ -343,7 +453,7 @@ export function FrogView() {
                   onChange={(e) => setNewName(e.target.value)}
                   maxLength={24}
                   placeholder="Например, Ква"
-                  className="h-11 border-slate-700 bg-slate-900 text-white placeholder:text-slate-500"
+                  className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !busy) void startRun()
                   }}
@@ -352,7 +462,7 @@ export function FrogView() {
                   type="button"
                   variant="outline"
                   onClick={() => setNewName(pickName())}
-                  className="h-11 shrink-0 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800"
+                  className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
                   aria-label="Случайное имя"
                   title="Случайное имя"
                 >
@@ -363,243 +473,235 @@ export function FrogView() {
             <Button
               onClick={() => void startRun()}
               disabled={busy || !newName.trim()}
-              className="h-12 w-full bg-amber-400 text-lg font-black text-slate-950 hover:bg-amber-300"
+              className="mt-4 h-12 w-full bg-gradient-to-b from-sky-400 to-cyan-600 text-lg font-black tracking-wide text-white shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:from-sky-300 hover:to-cyan-500"
             >
-              {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : dead ? 'Начать новый забег' : 'Начать забег'}
+              {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : dead ? 'НАЧАТЬ ЗАНОВО' : 'Начать забег'}
             </Button>
+            {runError && <p className="mt-2 text-center text-sm font-bold text-red-300">{runError}</p>}
+            {dead && onExitMenu && (
+              <Button
+                variant="outline"
+                onClick={onExitMenu}
+                className="mt-2 h-11 w-full border-slate-500/50 bg-slate-800/60 font-bold text-slate-200 hover:bg-slate-700/70"
+              >
+                В меню
+              </Button>
+            )}
           </div>
         </div>
-      </div>
+      </FullScreen>
     )
   }
 
-  // ── Игровая сцена ──────────────────────────────────────────────────────────
+  // ── Игровая сцена (fullscreen) ─────────────────────────────────────────────
   if (!state || !stageInfo || !evo) return null
   const rationDone = state.rationDone
 
+  const bubbleTone =
+    bubble?.tone === 'good'
+      ? 'border-emerald-400/50 bg-[#06231b]/92 text-emerald-100'
+      : bubble?.tone === 'warn'
+        ? 'border-red-400/60 bg-[#260c0c]/92 text-red-100'
+        : 'border-amber-300/50 bg-[#1d1505]/92 text-amber-100'
+
   return (
-    <div className="mx-auto max-w-5xl px-3 pb-6 pt-1 sm:px-4">
-      {/* Шапка вкладки */}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="text-xl font-black text-slate-800">🐸 Побег от Оли</h1>
-        <div className="flex items-center gap-1.5 text-xs font-bold">
-          <span className="rounded-full bg-slate-900 px-2.5 py-1 text-white">День {state.dayNumber}</span>
-          <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-white">{stageInfo.stage.title}</span>
-          <span className="rounded-full bg-amber-400 px-2.5 py-1 text-slate-950">+{FROG_XP_PER_WORD} XP за слово</span>
+    <FullScreen scene={<FrogScene stageIndex={stageInfo.index} />}>
+      {/* Оля подсматривает из-за панели словаря (на мобиле — из правого края) */}
+      <OlyaPeek className="pointer-events-none absolute bottom-[34%] right-0 z-10 hidden h-[36%] w-auto sm:block lg:bottom-[24%] lg:h-[48%] lg:right-[302px]" />
+
+      {/* ── Верхние панели: таймер + прогресс ── */}
+      <div className="absolute left-0 right-0 top-0 z-20 flex flex-wrap items-start gap-2 p-3 sm:gap-3 sm:p-4 lg:right-[324px]">
+        {/* Таймер до прихода Оли */}
+        <div
+          className={`shrink-0 rounded-xl border-sky-400/40 px-3 py-1.5 sm:px-4 sm:py-2 ${PANEL}`}
+          style={{ boxShadow: 'inset 0 0 0 2px rgba(56,189,248,0.14), 0 8px 24px rgba(0,0,0,0.5)' }}
+        >
+          <div className="flex items-center gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-sky-200/90 sm:text-[11px]">До прихода Оли</span>
+            <span className="rounded-full bg-sky-500/25 px-2 py-0.5 text-[10px] font-black text-sky-100">День {state.dayNumber}</span>
+          </div>
+          <div className="frog-timer-glow font-mono text-2xl font-black tabular-nums text-cyan-300 sm:text-3xl">
+            {countdown === null ? '--:--:--' : formatCountdown(countdown)}
+          </div>
+        </div>
+
+        {/* Кнопка словаря (мобильная): в одной строке с таймером, на sm+ — в конце ряда */}
+        <button
+          type="button"
+          onClick={() => setDictOpen(true)}
+          aria-label="Открыть словарный запас"
+          className={`relative ml-auto grid h-12 w-12 shrink-0 place-items-center rounded-xl border-slate-400/30 text-slate-200 hover:bg-slate-700/50 sm:order-last sm:ml-0 ${PANEL} lg:hidden`}
+        >
+          <BookOpen className="h-5 w-5" />
+          <span className="absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full bg-emerald-500 px-1 text-[10px] font-black text-white">
+            {vocab.length}
+          </span>
+        </button>
+
+        {/* Прогресс дня + эволюция. На узких экранах уходит второй строкой на всю ширину */}
+        <div className={`relative w-full min-w-0 rounded-xl border-slate-400/30 px-3 py-2 sm:w-auto sm:max-w-xl sm:flex-1 sm:px-4 sm:py-2.5 ${PANEL}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-sm font-black text-white sm:text-base">
+              Покормлено: <span className="text-emerald-400">{state.fedToday}</span> / {state.dailyNorm}{' '}
+              {pluralRu(state.dailyNorm, ['слово', 'слова', 'слов'])}
+            </span>
+            <span className="hidden shrink-0 rounded-full bg-amber-400/90 px-2 py-0.5 text-[10px] font-black text-slate-950 sm:inline">
+              +{FROG_XP_PER_WORD} XP за слово
+            </span>
+            {xpFloat > 0 && (
+              <span key={xpFloat} className="frog-xp-float pointer-events-none absolute right-3 top-1 text-sm font-black text-amber-300">
+                +{FROG_XP_PER_WORD} XP
+              </span>
+            )}
+          </div>
+          {/* Шкала эволюции с брейкпоинтами */}
+          <div className="relative mt-1.5 pb-4">
+            <div className="h-2.5 overflow-hidden rounded-full border border-slate-600/60 bg-slate-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 transition-[width] duration-500"
+                style={{ width: `${Math.round(evo.progress * 100)}%` }}
+              />
+            </div>
+            {FROG_EVOLUTION_STEPS.map((step) => {
+              const reached = state.totalWords >= step
+              const left = (step / maxStep) * 100
+              return (
+                <div key={step} className="absolute top-0 -translate-x-1/2" style={{ left: `${left}%` }}>
+                  <span
+                    className={`mx-auto -mt-0.5 block h-3.5 w-3.5 rounded-full ring-2 ring-[#0a1523] ${reached ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]' : 'bg-slate-500'}`}
+                  />
+                  <span className={`mt-0.5 hidden text-center text-[9px] font-bold sm:block ${reached ? 'text-amber-300' : 'text-slate-400'}`}>
+                    {step}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+          <div className="text-[10px] font-bold text-slate-300 sm:text-[11px]">
+            {evo.nextAt === null
+              ? 'Максимальная стадия — легенда болот!'
+              : `Эволюция: ${stageInfo.stage.title} → следующая на ${evo.nextAt} словах`}
+          </div>
         </div>
       </div>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_300px]">
-        {/* ── Сцена ── На мобиле панели идут в потоке вокруг картинки (сцена 16/10
-            слишком низкая для всех оверлеев), на lg — всё поверх сцены как в концепте */}
-        <div className="relative flex flex-col overflow-hidden rounded-3xl border-4 border-slate-900 bg-slate-950 shadow-2xl">
-          {/* Затемнение снизу — читаемость реплики и ввода поверх картинки */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent" />
+      {/* ── Словарный запас: сайдбар (lg) ── */}
+      <aside
+        aria-label="Словарный запас"
+        className={`absolute bottom-4 right-4 top-4 z-20 hidden w-[300px] flex-col overflow-hidden rounded-2xl border-slate-400/30 lg:flex ${PANEL}`}
+      >
+        <VocabPanel vocab={vocab} totalWords={state.totalWords} bestTotalWords={state.bestTotalWords} escapes={state.escapes} />
+      </aside>
 
-          {/* Оля подсматривает справа */}
-          <img
-            src="/frog/olga.jpg"
-            alt="Оля подсматривает из кустов"
-            className="pointer-events-none absolute bottom-28 right-0 h-[38%] w-auto max-w-[45%] opacity-90 lg:bottom-0 lg:h-[55%]"
-            style={{
-              maskImage: 'radial-gradient(ellipse 90% 90% at 60% 55%, black 52%, transparent 76%)',
-              WebkitMaskImage: 'radial-gradient(ellipse 90% 90% at 60% 55%, black 52%, transparent 76%)',
-            }}
-          />
-
-          {/* Верхние панели: таймер + прогресс дня. Флекс-строка — панели
-              не перекрываются и аккуратно переносятся на узких экранах */}
-          <div className="pointer-events-none relative z-20 flex flex-wrap items-start gap-2 p-3 lg:absolute lg:inset-x-4 lg:top-4 lg:p-0">
-            <div className="pointer-events-auto rounded-2xl border-2 border-amber-500/80 bg-slate-950/90 px-4 py-2 shadow-lg backdrop-blur">
-              <div className="mb-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-200/90">До прихода Оли:</div>
-              <div
-                className="font-mono text-2xl font-black tabular-nums text-cyan-300 sm:text-3xl"
-                style={{ textShadow: '0 0 12px rgba(103,232,249,0.55)' }}
-              >
-                {countdown === null ? '--:--:--' : formatCountdown(countdown)}
-              </div>
-            </div>
-
-            <div className="pointer-events-auto min-w-[260px] flex-1 rounded-2xl border-2 border-slate-900/70 bg-slate-950/85 px-4 py-2.5 shadow-lg backdrop-blur sm:max-w-[540px]">
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-sm font-black text-white sm:text-base">
-                  Покормлено: <span className="text-emerald-400">{state.fedToday}</span> / {state.dailyNorm}{' '}
-                  {pluralRu(state.dailyNorm, ['слово', 'слова', 'слов'])}
-                </span>
-                {xpFloat > 0 && (
-                  <span key={xpFloat} className="frog-xp-float text-sm font-black text-amber-300">
-                    +{FROG_XP_PER_WORD} XP
-                  </span>
-                )}
-              </div>
-              {/* Шкала эволюции с брейкпоинтами */}
-              <div className="relative pb-4">
-                <div className="h-3 overflow-hidden rounded-full border border-slate-700 bg-slate-900">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 transition-[width] duration-500"
-                    style={{ width: `${Math.round(evo.progress * 100)}%` }}
-                  />
-                </div>
-                {FROG_EVOLUTION_STEPS.map((step) => {
-                  const reached = state.totalWords >= step
-                  const left = (step / maxStep) * 100
-                  return (
-                    <div key={step} className="absolute top-0 -translate-x-1/2" style={{ left: `${left}%` }}>
-                      <span
-                        className={`mx-auto block h-3 w-3 -translate-y-0 rounded-full ring-2 ring-slate-950 ${
-                          reached ? 'bg-amber-400' : 'bg-slate-600'
-                        }`}
-                      />
-                      <span className={`mt-0.5 block text-center text-[10px] font-bold ${reached ? 'text-amber-300' : 'text-slate-400'}`}>
-                        {step}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="text-[11px] font-bold text-slate-300">
-                {evo.nextAt === null
-                  ? 'Максимальная стадия — легенда болот!'
-                  : `Эволюция: ${stageInfo.stage.title} → следующая на ${evo.nextAt} словах`}
-              </div>
-            </div>
-          </div>
-
-          {/* Картинка сцены: на мобиле — после панелей, на lg — под оверлеями */}
-          <img
-            src={stageInfo.stage.img}
-            alt={`${state.frogName} — стадия «${stageInfo.stage.title}»`}
-            className="aspect-[16/10] w-full object-cover"
-          />
-
-          {/* Реплика лягушки */}
-          <div aria-live="polite" className="relative z-20 px-3 pb-1 lg:absolute lg:inset-x-4 lg:bottom-28 lg:px-0 lg:pb-0">
-            {bubble && (
-              <div
-                className={`inline-block max-w-lg rounded-2xl border px-4 py-2 text-sm font-bold shadow-xl ${
-                  bubble.tone === 'good'
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                    : bubble.tone === 'warn'
-                      ? 'border-red-200 bg-red-50 text-red-900'
-                      : 'border-amber-200 bg-amber-50 text-slate-900'
-                }`}
-              >
-                {bubble.text}
-              </div>
-            )}
-          </div>
-
-          {/* Ввод пары слов */}
-          <div className="relative z-20 mt-2 px-3 pb-3 lg:absolute lg:inset-x-4 lg:bottom-4 lg:mt-0 lg:px-0 lg:pb-0">
-            <div className="rounded-2xl border border-slate-800 bg-slate-950/85 p-3 shadow-2xl backdrop-blur">
-              <div className="grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center">
-                <div>
-                  <label htmlFor="frog-ru" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                    Слово на русском
-                  </label>
-                  <Input
-                    id="frog-ru"
-                    ref={ruRef}
-                    value={ru}
-                    disabled={busy || rationDone}
-                    onChange={(e) => setRu(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        if (en.trim()) void feed()
-                        else enRef.current?.focus()
-                      }
-                    }}
-                    placeholder="книга"
-                    className="h-11 border-slate-700 bg-slate-900 text-white placeholder:text-slate-500"
-                  />
-                </div>
-                <Button
-                  onClick={() => void feed()}
-                  disabled={busy || rationDone}
-                  className="h-11 bg-amber-50 px-6 font-black text-slate-950 hover:bg-white disabled:opacity-50 sm:mt-5"
-                >
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Скормить'}
-                </Button>
-                <div>
-                  <label htmlFor="frog-en" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-400">
-                    Слово на английском
-                  </label>
-                  <Input
-                    id="frog-en"
-                    ref={enRef}
-                    value={en}
-                    disabled={busy || rationDone}
-                    onChange={(e) => setEn(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void feed()
-                    }}
-                    placeholder="book"
-                    className="h-11 border-slate-700 bg-slate-900 text-white placeholder:text-slate-500"
-                  />
-                </div>
-              </div>
-              {rationDone && (
-                <p className="mt-2 text-center text-xs font-bold text-emerald-300">
-                  🍽️ Дневной рацион выполнен — {state.frogName} ждёт прихода Оли. Новая норма откроется после полуночи!
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Оверлей празднования побега */}
-          {celebrate && (
-            <div className="absolute inset-0 z-20 grid place-items-center bg-slate-950/75 p-4 backdrop-blur-sm">
-              <div className="w-full max-w-sm rounded-3xl border-2 border-amber-400/70 bg-slate-950 p-6 text-center shadow-2xl">
-                <div className="mb-2 text-5xl">🎉🐸</div>
-                <h2 className="mb-1.5 text-xl font-black text-amber-300">{celebrate.title}</h2>
-                <p className="mb-4 text-sm text-slate-300">{celebrate.text}</p>
-                <Button
-                  onClick={() => setCelebrate(null)}
-                  className="h-11 w-full bg-amber-400 font-black text-slate-950 hover:bg-amber-300"
-                >
-                  Отлично!
-                </Button>
-              </div>
+      {/* ── Низ: реплика лягушки + ввод пары ── */}
+      <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-3 pb-[calc(64px+env(safe-area-inset-bottom))] sm:px-4 lg:right-[324px]">
+        <div aria-live="polite" className="w-full max-w-2xl">
+          {bubble && (
+            <div className={`inline-block max-w-full rounded-xl border px-4 py-2 text-sm font-bold shadow-xl ${bubbleTone}`}>
+              {bubble.text}
             </div>
           )}
         </div>
 
-        {/* ── Словарный запас ──────────────────────────────────────────────── */}
-        <aside className="overflow-hidden rounded-3xl border-4 border-slate-900 bg-slate-950 shadow-2xl">
-          <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
-            <h2 className="font-black text-white">Словарный запас</h2>
-            <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">{vocab.length}</span>
+        <div className={`w-full max-w-2xl rounded-2xl border-slate-400/30 p-3 ${PANEL}`}>
+          {/* Сначала оба поля, потом кнопка */}
+          <div className="grid gap-2.5 sm:grid-cols-2 sm:gap-3">
+            <div>
+              <label htmlFor="frog-ru" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+                Слово на русском
+              </label>
+              <Input
+                id="frog-ru"
+                ref={ruRef}
+                value={ru}
+                disabled={busy || rationDone}
+                onChange={(e) => setRu(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    if (en.trim()) void feed()
+                    else enRef.current?.focus()
+                  }
+                }}
+                placeholder="книга"
+                className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+              />
+            </div>
+            <div>
+              <label htmlFor="frog-en" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+                Слово на английском
+              </label>
+              <Input
+                id="frog-en"
+                ref={enRef}
+                value={en}
+                disabled={busy || rationDone}
+                onChange={(e) => setEn(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void feed()
+                }}
+                placeholder="book"
+                className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+              />
+            </div>
           </div>
-          <div className="nice-scroll max-h-64 overflow-y-auto p-2 lg:max-h-[420px]" role="list" aria-label="Съеденные слова">
-            {vocabNewestFirst.length === 0 ? (
-              <p className="px-3 py-8 text-center text-sm text-slate-500">
-                Лягушка пока не попробовала ни одного слова. Скорми первую пару!
-              </p>
-            ) : (
-              vocabNewestFirst.map((w: FrogFedWord, i) => (
-                <div
-                  key={`${w.ru}-${w.en}`}
-                  role="listitem"
-                  className="flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-sm odd:bg-slate-900/70"
-                >
-                  <span aria-hidden className="text-base">{iconForWord(vocabNewestFirst.length - 1 - i)}</span>
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-bold text-slate-100">{w.ru}</span>
-                    <span className="text-slate-500"> — </span>
-                    <span className="text-slate-300">{w.en}</span>
-                  </span>
-                  <span className="text-[10px] font-bold text-slate-500">д.{w.day}</span>
-                </div>
-              ))
-            )}
+          <div className="mt-2.5 flex justify-center">
+            <Button
+              onClick={() => void feed()}
+              disabled={busy || rationDone}
+              className="h-11 w-full bg-amber-400 text-base font-black tracking-wide text-slate-950 shadow-[0_6px_20px_rgba(251,191,36,0.3)] hover:bg-amber-300 disabled:opacity-50 sm:w-64"
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Покормить'}
+            </Button>
           </div>
-          <div className="border-t border-slate-800 px-4 py-2.5 text-[11px] leading-relaxed text-slate-400">
-            Съедено за забег: <span className="font-bold text-slate-200">{state.totalWords}</span> · Рекорд:{' '}
-            <span className="font-bold text-slate-200">{state.bestTotalWords}</span> · Побегов:{' '}
-            <span className="font-bold text-slate-200">{state.escapes}</span>
-          </div>
-        </aside>
+          {rationDone && (
+            <p className="mt-2 text-center text-xs font-bold text-emerald-300">
+              🍽️ Рацион выполнен — {state.frogName} ждёт прихода Оли. Новая норма откроется после полуночи!
+            </p>
+          )}
+        </div>
       </div>
-    </div>
+
+      {/* ── Словарный запас: дровер (мобильный) ── */}
+      {dictOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <button
+            type="button"
+            aria-label="Закрыть словарный запас"
+            className="absolute inset-0 h-full w-full cursor-default bg-black/60"
+            onClick={() => setDictOpen(false)}
+          />
+          <aside
+            role="dialog"
+            aria-label="Словарный запас"
+            className={`frog-panel-in absolute inset-y-0 right-0 flex w-[86%] max-w-[340px] flex-col overflow-hidden rounded-l-2xl border-slate-400/30 ${PANEL}`}
+          >
+            <VocabPanel
+              vocab={vocab}
+              totalWords={state.totalWords}
+              bestTotalWords={state.bestTotalWords}
+              escapes={state.escapes}
+              onClose={() => setDictOpen(false)}
+            />
+          </aside>
+        </div>
+      )}
+
+      {/* ── Оверлей празднования побега ── */}
+      {celebrate && (
+        <div className="absolute inset-0 z-40 grid place-items-center bg-[#02110f]/75 p-4 backdrop-blur-sm">
+          <div className={`frog-panel-in w-full max-w-sm rounded-2xl border-slate-400/30 p-6 text-center ${PANEL}`}>
+            <div className="mb-2 text-5xl" aria-hidden>🎉🐸</div>
+            <h2 className="mb-1.5 text-xl font-black text-amber-300">{celebrate.title}</h2>
+            <p className="mb-4 text-sm text-slate-300">{celebrate.text}</p>
+            <Button
+              onClick={() => setCelebrate(null)}
+              className="h-11 w-full bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
+            >
+              Отлично!
+            </Button>
+          </div>
+        </div>
+      )}
+    </FullScreen>
   )
 }

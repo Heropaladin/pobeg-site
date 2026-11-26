@@ -233,6 +233,9 @@ export default function App() {
     setAuthDialog({ open: true, mode })
   }, [])
 
+  // «В меню» с экрана смерти «Побега от Оли» — возврат на вкладку «Обучение»
+  const exitFrogToMenu = useCallback(() => handleTabChange('study'), [handleTabChange])
+
   // Во время матча/лобби мини-игры прячем нижнюю навигацию: игровое окно крупнее,
   // а случайные тапы по вкладкам всё равно заблокированы гейтом
   const hideNav = duelBusy || broccoliBusy
@@ -269,7 +272,7 @@ export default function App() {
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
             {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}
-            {tab === 'frog' && <FrogView />}
+            {tab === 'frog' && <FrogView onExitMenu={exitFrogToMenu} />}
             {tab === 'profile' && <ProfileView onOpenAuth={openAuthDialog} />}
             {tab === 'top' && <LeaderboardView />}
             {tab === 'settings' && <SettingsView />}

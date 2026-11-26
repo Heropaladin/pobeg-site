@@ -308,14 +308,13 @@ export function normalizePair(rawRu: string, rawEn: string): NormalizedInput {
 export type PairVerdict =
   | { verdict: 'valid' }
   | { verdict: 'not_word'; message: string }
-  | { verdict: 'bad_pair'; message: string; hint?: string }
+  | { verdict: 'bad_pair'; message: string }
   | { verdict: 'down'; message: string }
 
 interface LlmPairAnswer {
   ruExists: boolean
   enExists: boolean
   isPair: boolean
-  hint?: string
 }
 
 const LLM_TIMEOUT_MS = 20_000
@@ -330,7 +329,6 @@ function parseLlmJson(text: string): LlmPairAnswer | null {
       ruExists: bool(raw.ruExists),
       enExists: bool(raw.enExists),
       isPair: bool(raw.isPair),
-      hint: typeof raw.hint === 'string' ? raw.hint.slice(0, 160) : undefined,
     }
   } catch {
     return null
@@ -349,8 +347,9 @@ async function askLlm(ru: string, en: string): Promise<LlmPairAnswer | null> {
     '1. ruExists: is this a real Russian word (any dictionary form: noun, verb, adjective, etc.)? Slang and proper nouns of common things are allowed. Made-up strings are not.',
     '2. enExists: is this a real English word (any dictionary form)?',
     '3. isPair: is the English word a correct translation of the Russian word in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.',
+    'Never reveal or suggest the correct translation — the player must recall it themselves.',
     'Reply with ONLY a JSON object, no extra text:',
-    '{"ruExists":boolean,"enExists":boolean,"isPair":boolean,"hint":"if isPair=false give the correct English translation, otherwise empty string"}',
+    '{"ruExists":boolean,"enExists":boolean,"isPair":boolean}',
   ].join('\n')
   const completion = (await Promise.race([
     zai.chat.completions.create({
@@ -371,8 +370,9 @@ export async function validatePair(ru: string, en: string): Promise<PairVerdict>
   }).catch(() => null)
   if (cached) {
     if (cached.valid) return { verdict: 'valid' }
-    if (cached.note.includes('перевод') || cached.note.startsWith('перевод:')) {
-      return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.', hint: cached.note.replace(/^перевод:\s*/, '') }
+    if (cached.note.includes('перевод')) {
+      // Подсказывать перевод нельзя — игрок должен вспомнить его сам
+      return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
     }
     return { verdict: 'not_word', message: 'Такого слова не существует!' }
   }
@@ -397,20 +397,11 @@ export async function validatePair(ru: string, en: string): Promise<PairVerdict>
     return { verdict: 'valid' }
   }
 
-  let verdict: PairVerdict
-  if (!answer.ruExists || !answer.enExists) {
-    verdict = { verdict: 'not_word', message: 'Такого слова не существует!' }
-  } else {
-    verdict = {
-      verdict: 'bad_pair',
-      message: 'Перевод не подходит. Исправь пару и попробуй снова.',
-      hint: answer.hint || undefined,
-    }
-  }
-  const note =
-    verdict.verdict === 'bad_pair'
-      ? `перевод: ${answer.hint || ''}`.slice(0, 160)
-      : 'слово не найдено'
+  const verdict: PairVerdict =
+    !answer.ruExists || !answer.enExists
+      ? { verdict: 'not_word', message: 'Такого слова не существует!' }
+      : { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+  const note = verdict.verdict === 'bad_pair' ? 'перевод не подходит' : 'слово не найдено'
   await db.frogWordPair
     .create({ data: { ru, en, valid: false, note } })
     .catch(() => undefined)
@@ -429,7 +420,6 @@ export async function feedFrog(params: {
 }): Promise<{
   status: import('@/lib/frog').FrogFeedStatus
   message: string
-  hint?: string
   state: FrogStateDto | null
   stats: PlayerStatsDto | null
 }> {
@@ -495,7 +485,6 @@ export async function feedFrog(params: {
     return {
       status: verdict.verdict === 'down' ? 'VALIDATION_DOWN' : verdict.verdict === 'not_word' ? 'INVALID_WORD' : 'BAD_PAIR',
       message: verdict.message,
-      hint: verdict.verdict === 'bad_pair' ? verdict.hint : undefined,
       state: frogStateDto(current),
       stats: dtoStats,
     }

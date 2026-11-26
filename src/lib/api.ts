@@ -470,9 +470,10 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  // Скормить пару слов: сервер проверяет существование (LLM+кэш) и начисляет +2 XP
+  // Скормить пару слов: сервер проверяет существование (LLM+кэш) и начисляет +2 XP.
+  // Подсказка перевода не выдаётся — игрок вспоминает его сам.
   feedFrog: (data: { playerId: string; ru: string; en: string; tzOffset: number; name?: string; avatar?: string }) =>
-    json<{ status: FrogFeedStatus; message: string; hint?: string; state: FrogStateDto | null; stats: ServerStats | null }>(
+    json<{ status: FrogFeedStatus; message: string; state: FrogStateDto | null; stats: ServerStats | null }>(
       '/api/frog/feed',
       { method: 'POST', body: JSON.stringify(data) },
     ),
