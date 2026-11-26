@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { avatarGenFromReq, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
+import { avatarGenFromReq, ensurePlayer, toPublicPlayerDto, tzFromReq } from '@/lib/server/players'
 
 // GET /api/player/state?playerId=... — состояние кошелька/рейтинга игрока
 export async function GET(req: NextRequest) {
@@ -14,7 +14,7 @@ export async function GET(req: NextRequest) {
       where: { id: playerId },
       select: { lastSeen: true },
     })
-    const { stats, promoted } = await ensurePlayer({ id: playerId, name, avatar, avatarGen: avatarGenFromReq(req) })
+    const { stats, promoted } = await ensurePlayer({ id: playerId, name, avatar, avatarGen: avatarGenFromReq(req), tzOffset: tzFromReq(req) })
     return NextResponse.json({
       stats: {
         ...toPublicPlayerDto(stats),
@@ -46,6 +46,7 @@ export async function POST(req: NextRequest) {
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       avatarGen: avatarGenFromReq(req),
+      tzOffset: tzFromReq(req),
     })
     return NextResponse.json({
       stats: {

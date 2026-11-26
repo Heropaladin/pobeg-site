@@ -14,7 +14,7 @@ import type {
 import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
 import type { RivalrySummary } from './server/rivalry'
 import type { FrogFeedStatus, FrogStateDto } from './frog'
-import { usePlayer } from './player'
+import { usePlayer, localTzOffset } from './player'
 import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
 // ─── Хук «контент изменился»: после правок курса/юнитов/слов снимаем снапшот ───
@@ -37,6 +37,10 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
       // Ген аватара: сервер принимает пуш аватара только со свежим геном —
       // иначе god-правка аватара другого игрока перетёрлась бы при его синке
       'x-avatar-gen': String(usePlayer.getState().profile.avatarGen ?? 0),
+      // Часовой пояс ученика на каждом запросе: сервер держит его в БД,
+      // чтобы эффективный стрик бипок считал «сегодня/вчера» по календарю
+      // ученика, а не по устаревшему поясу последней бипки
+      'x-tz-offset': String(localTzOffset()),
     },
     cache: 'no-store',
     ...init,

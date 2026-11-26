@@ -178,6 +178,7 @@ export async function getFrogState(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    tzOffset: params.tzOffset,
   })
   const tz = clampTz(params.tzOffset)
   const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
@@ -214,6 +215,7 @@ export async function createFrogRun(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    tzOffset: params.tzOffset,
   })
   const tz = clampTz(params.tzOffset)
   const cleanName = cleanFrogName(params.frogName)
@@ -270,8 +272,19 @@ function cleanFrogName(raw: string): string {
 
 // ─── Нормализация ввода ──────────────────────────────────────────────────────
 
-const CYRILLIC_RE = /^[а-яё]+(?:-[а-яё]+)?$/
-const LATIN_RE = /^[a-z]+(?:-[a-z]+)?(?:'[a-z]+)?$/
+// Пробелы СОХРАНЯЕМ: словосочетания («морской котик», «interim committee») —
+// легитимные словарные пары. Раньше пробелы вычищались, из-за чего «морской
+// котик» превращался в несуществующее «морскойкотик»: валидатор честно отвечал
+// «такого слова нет», а в словарном запасе пара писалась без пробела.
+
+const CYRILLIC_RE = /^[а-яё]+(?:[ -][а-яё]+){0,2}$/
+const LATIN_RE = /^[a-z]+(?:[' -][a-z']+){0,2}$/
+
+// Ключ для сравнения повторов: без пробелов и дефисов — «морской котик» и
+// «морскойкотик» (старые записи до правки) считаются одним и тем же словом
+function squashKey(s: string): string {
+  return s.replace(/[\s-]+/g, '')
+}
 
 export interface NormalizedInput {
   ok: boolean
@@ -286,12 +299,12 @@ export function normalizePair(rawRu: string, rawEn: string): NormalizedInput {
     .replaceAll('ё', 'е')
     .replace(/[«»"'.,!?;:()]+/g, '')
     .replace(/ё/g, 'е')
-    .replace(/\s+/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
   const en = String(rawEn ?? '')
     .toLowerCase()
     .replace(/[«»".,!?;:()]+/g, '')
-    .replace(/\s+/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
 
   if (!ru || !en) return { ok: false, reason: 'empty', ru, en }
@@ -317,7 +330,56 @@ interface LlmPairAnswer {
   isPair: boolean
 }
 
-const LLM_TIMEOUT_MS = 20_000
+// Сколько часов действует негативный вердикт кэша. LLM ошибается редко, но
+// метко: однажды признанная «несуществующей» пара (например, редкое, но
+// реальное словосочетание) блокировалась навсегда. Даём слову шанс быть
+// перепроверенным через сутки.
+const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+
+const LLM_TIMEOUT_MS = 15_000
+const LLM_RETRY_TIMEOUT_MS = 10_000
+
+// SDK инициализируем один раз на процесс: ZAI.create() при каждом кормлении
+// добавлял лишние секунды и точки отказа («проверка недоступна» на простых
+// словах вроде «иметь — have»).
+let zaiPromise: Promise<{ chat: { completions: { create: (args: unknown) => Promise<unknown> } } }> | null = null
+async function getZai() {
+  if (!zaiPromise) {
+    zaiPromise = (async () => {
+      const { default: ZAI } = await import('z-ai-web-dev-sdk')
+      return (await ZAI.create()) as { chat: { completions: { create: (args: unknown) => Promise<unknown> } } }
+    })().catch((e) => {
+      zaiPromise = null // упало — дадим следующему вызову создать заново
+      throw e
+    })
+  }
+  return zaiPromise
+}
+
+// Сбросить закэшированный инстанс: ретрай после ошибки сети/401 должен
+// инициализировать SDK с нуля — «отравленный» инстанс сам не полечится
+function resetZai() {
+  zaiPromise = null
+}
+
+function buildLlmPrompt(ru: string, en: string, strictJson: boolean): string {
+  return [
+    'You are a strict bilingual dictionary validator for an English-learning game.',
+    'A player claims this vocabulary pair: RUSSIAN word/phrase -> ENGLISH word/phrase.',
+    `RUSSIAN: "${ru}"`,
+    `ENGLISH: "${en}"`,
+    'The input is usually a single word, but it can also be a legitimate multi-word expression (e.g. collocations, set phrases like "морской котик" -> "seal", "временный комитет" -> "interim committee", "morning star"). Judge the expression as a whole, not word by word.',
+    'Any standard dictionary form counts: nouns (including plurals and inflected forms), verbs (including "have", "has", "went"), adjectives, short idioms.',
+    'Decide:',
+    '1. ruExists: is this a real Russian word or set phrase (any dictionary form)? Slang and common-noun phrases are allowed. Made-up strings are not.',
+    '2. enExists: is this a real English word or set phrase (any dictionary form)?',
+    '3. isPair: is the English entry a correct translation of the Russian entry in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.',
+    'Never reveal or suggest the correct translation — the player must recall it themselves.',
+    strictJson
+      ? 'Reply with ONLY a JSON object and nothing else: {"ruExists":boolean,"enExists":boolean,"isPair":boolean}'
+      : 'Answer with a tiny JSON object: {"ruExists":boolean,"enExists":boolean,"isPair":boolean} — no prose, no markdown fences.',
+  ].join('\n')
+}
 
 function parseLlmJson(text: string): LlmPairAnswer | null {
   const match = text.match(/\{[\s\S]*\}/)
@@ -335,32 +397,38 @@ function parseLlmJson(text: string): LlmPairAnswer | null {
   }
 }
 
-async function askLlm(ru: string, en: string): Promise<LlmPairAnswer | null> {
-  const { default: ZAI } = await import('z-ai-web-dev-sdk')
-  const zai = await ZAI.create()
-  const prompt = [
-    'You are a strict bilingual dictionary validator for an English-learning game.',
-    'A player claims this word pair: RUSSIAN word -> ENGLISH word.',
-    `RUSSIAN: "${ru}"`,
-    `ENGLISH: "${en}"`,
-    'Decide:',
-    '1. ruExists: is this a real Russian word (any dictionary form: noun, verb, adjective, etc.)? Slang and proper nouns of common things are allowed. Made-up strings are not.',
-    '2. enExists: is this a real English word (any dictionary form)?',
-    '3. isPair: is the English word a correct translation of the Russian word in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.',
-    'Never reveal or suggest the correct translation — the player must recall it themselves.',
-    'Reply with ONLY a JSON object, no extra text:',
-    '{"ruExists":boolean,"enExists":boolean,"isPair":boolean}',
-  ].join('\n')
+// Один запрос к LLM с таймаутом. Возвращает null при сбое сети/таймауте/мусорном ответе.
+async function askLlmOnce(prompt: string, timeoutMs: number): Promise<LlmPairAnswer | null> {
+  const zai = await getZai()
   const completion = (await Promise.race([
     zai.chat.completions.create({
       messages: [{ role: 'user', content: prompt }],
       thinking: { type: 'disabled' },
     }),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), LLM_TIMEOUT_MS)),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
   ])) as { choices?: { message?: { content?: string } }[] } | null
   if (!completion) return null
   const text = completion.choices?.[0]?.message?.content ?? ''
   return parseLlmJson(text)
+}
+
+// Две попытки: первая со строгой инструкцией, вторая — на случай сбоя сети или
+// нечестного JSON. Так простые пары («иметь — have») больше не отваливаются с
+// «проверка недоступна» из-за разового сбоя.
+async function askLlm(ru: string, en: string): Promise<LlmPairAnswer | null> {
+  try {
+    const first = await askLlmOnce(buildLlmPrompt(ru, en, true), LLM_TIMEOUT_MS)
+    if (first) return first
+  } catch {
+    // сеть/SDK упали — сбрасываем инстанс и пробуем ещё раз с чистого листа
+    resetZai()
+  }
+  try {
+    return await askLlmOnce(buildLlmPrompt(ru, en, false), LLM_RETRY_TIMEOUT_MS)
+  } catch {
+    resetZai()
+    return null
+  }
 }
 
 // Проверка пары: кэш → LLM → кэширование результата
@@ -370,11 +438,16 @@ export async function validatePair(ru: string, en: string): Promise<PairVerdict>
   }).catch(() => null)
   if (cached) {
     if (cached.valid) return { verdict: 'valid' }
-    if (cached.note.includes('перевод')) {
+    // Негативный вердикт не вечный: через сутки перепроверяем у LLM.
+    const age = Date.now() - cached.createdAt.getTime()
+    if (age > NEGATIVE_CACHE_TTL_MS) {
+      await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
+    } else if (cached.note.includes('перевод')) {
       // Подсказывать перевод нельзя — игрок должен вспомнить его сам
       return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+    } else {
+      return { verdict: 'not_word', message: 'Такого слова не существует!' }
     }
-    return { verdict: 'not_word', message: 'Такого слова не существует!' }
   }
 
   let answer: LlmPairAnswer | null = null
@@ -427,6 +500,7 @@ export async function feedFrog(params: {
     id: params.playerId,
     name: params.name,
     avatar: params.avatar,
+    tzOffset: params.tzOffset,
   })
   const dtoStats = toPublicPlayerDto(stats)
   const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
@@ -467,11 +541,13 @@ export async function feedFrog(params: {
     }
   }
 
-  // Запрет повторов: слово (рус или англ) уже встречалось в этом забеге
+  // Запрет повторов: слово (рус или англ) уже встречалось в этом забеге.
+  // Сравнение без пробелов/дефисов — см. squashKey (старые записи без пробелов
+  // тоже считаются повтором).
   const eaten = fedWordsOf(current)
   const ruKey = norm.ru
   const enKey = norm.en
-  if (eaten.some((w) => w.ru === ruKey || w.en === enKey)) {
+  if (eaten.some((w) => squashKey(w.ru) === squashKey(ruKey) || squashKey(w.en) === squashKey(enKey))) {
     return {
       status: 'REPEAT',
       message: 'Лягушка сыта по горло этим словом! Предложи другое.',

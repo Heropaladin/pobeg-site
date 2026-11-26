@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { avatarGenFromReq, reportDuel } from '@/lib/server/players'
+import { avatarGenFromReq, reportDuel, tzFromReq } from '@/lib/server/players'
 
 // POST /api/player/duel — отчёт duel-service об итогах дуэли:
 // статистика, рейтинг, серии, недельные очки, расчёт ставки (победитель забирает банк).
@@ -14,6 +14,7 @@ export async function POST(req: NextRequest) {
     const result = await reportDuel({
       p1: { id: String(p1.id), name: String(p1.name ?? 'Игрок'), avatar: String(p1.avatar ?? '🦙'), avatarGen: avatarGenFromReq(req) },
       p2: { id: String(p2.id), name: String(p2.name ?? 'Игрок'), avatar: String(p2.avatar ?? '🦙'), avatarGen: avatarGenFromReq(req) },
+      tzOffset: tzFromReq(req),
       winnerSlot: body.winnerSlot === 'p1' || body.winnerSlot === 'p2' || body.winnerSlot === 'tie'
         ? body.winnerSlot
         : 'tie',

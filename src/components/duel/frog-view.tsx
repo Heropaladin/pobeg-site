@@ -201,7 +201,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           })
           setBubble(null)
         } else if (res.state.rationDone) {
-          setBubble({ text: 'Дневной рацион выполнен! Я набралась сил и готова сбежать от Оли.', tone: 'good' })
+          // Без реплики: в панели ввода и так есть зелёная пометка «Рацион выполнен…» —
+          // две одинаковые надписи друг над другом выглядели как перекрытие/мусор
+          setBubble(null)
         } else {
           setBubble((b) =>
             b ?? {
@@ -554,15 +556,16 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
               </span>
             )}
           </div>
-          {/* Шкала эволюции с брейкпоинтами */}
-          <div className="relative mt-1.5 pb-4">
+          {/* Шкала эволюции с брейкпоинтами. Метки разнесены по двум рядам:
+              соседние точки (10 и 50) на узкой панели сливаются в одно пятно */}
+          <div className="relative mt-1.5 pb-6">
             <div className="h-2.5 overflow-hidden rounded-full border border-slate-600/60 bg-slate-800">
               <div
                 className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 transition-[width] duration-500"
                 style={{ width: `${Math.round(evo.progress * 100)}%` }}
               />
             </div>
-            {FROG_EVOLUTION_STEPS.map((step) => {
+            {FROG_EVOLUTION_STEPS.map((step, i) => {
               const reached = state.totalWords >= step
               const left = (step / maxStep) * 100
               return (
@@ -570,7 +573,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                   <span
                     className={`mx-auto -mt-0.5 block h-3.5 w-3.5 rounded-full ring-2 ring-[#0a1523] ${reached ? 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.7)]' : 'bg-slate-500'}`}
                   />
-                  <span className={`mt-0.5 hidden text-center text-[9px] font-bold sm:block ${reached ? 'text-amber-300' : 'text-slate-400'}`}>
+                  <span
+                    className={`hidden text-center text-[9px] font-bold sm:block ${i % 2 === 1 ? 'sm:mt-3.5' : 'mt-0.5'} ${reached ? 'text-amber-300' : 'text-slate-400'}`}
+                  >
                     {step}
                   </span>
                 </div>

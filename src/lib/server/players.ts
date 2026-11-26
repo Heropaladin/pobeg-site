@@ -319,7 +319,23 @@ export function avatarGenFromReq(req: NextRequest): number | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined
 }
 
-type EnsureInput = { id: string; name?: string; avatar?: string; avatarGen?: number }
+// Часовой пояс ученика с каждого запроса (клиент шлёт его в заголовке
+// x-tz-offset на ВСЕ обращения к API). Нужен, чтобы «эффективный» стрик бипок
+// считал «сегодня/вчера» по актуальному календарю ученика: раньше пояс
+// обновлялся только при отметке учебного дня, и утренний заход (до 07:00 при
+// UTC+7) видел вчерашний UTC-день — серия не сбрасывалась после пропуска.
+export function tzFromReq(req: NextRequest): number | undefined {
+  const raw = req.headers.get('x-tz-offset')
+  if (raw === null || raw.trim() === '') return undefined
+  const n = Math.floor(Number(raw))
+  return Number.isFinite(n) ? Math.max(-840, Math.min(840, n)) : undefined
+}
+
+function clampTzOffset(v: number): number {
+  return Math.max(-840, Math.min(840, Math.floor(v)))
+}
+
+type EnsureInput = { id: string; name?: string; avatar?: string; avatarGen?: number; tzOffset?: number }
 
 export async function ensurePlayer(input: EnsureInput) {
   const id = String(input.id || '').trim()
@@ -336,6 +352,12 @@ export async function ensurePlayer(input: EnsureInput) {
     if (pushAccepted && input.avatar) {
       patch.avatar = input.avatar.slice(0, 64)
       patch.avatarGen = rowGen + 1 // каждая принятая смена аватара — новый ген
+    }
+    // Актуализируем пояс ученика при каждом синке: эффективный стрик и будущие
+    // бипки считаются по нему (см. tzFromReq).
+    if (input.tzOffset !== undefined && Number.isFinite(input.tzOffset)) {
+      const tz = clampTzOffset(input.tzOffset)
+      if ((Number(existing.tzOffsetMinutes) || 0) !== tz) patch.tzOffsetMinutes = tz
     }
     // ВНИМАНИЕ: просроченную серию (studyStreak/lastStudyDay) в БД НЕ трогаем.
     // На показе стрик и так обнуляется эффективным расчётом (effectiveStudyStreak:
@@ -364,6 +386,7 @@ export async function earnXp(params: {
   name?: string
   avatar?: string
   avatarGen?: number
+  tzOffset?: number
   xp: number
   speedrunScore?: number
 }): Promise<{ stats: PlayerStatsDto; promoted: boolean }> {
@@ -373,6 +396,7 @@ export async function earnXp(params: {
     name: params.name,
     avatar: params.avatar,
     avatarGen: params.avatarGen,
+    tzOffset: params.tzOffset,
   })
   const speedrun = Math.max(0, Math.floor(Number(params.speedrunScore) || 0))
   const updated = await db.playerStats.update({
@@ -392,6 +416,7 @@ export async function spendXp(params: {
   name?: string
   avatar?: string
   avatarGen?: number
+  tzOffset?: number
   itemId: string
   cost: number
 }): Promise<{ stats: PlayerStatsDto; promoted: boolean }> {
@@ -402,6 +427,7 @@ export async function spendXp(params: {
     name: params.name,
     avatar: params.avatar,
     avatarGen: params.avatarGen,
+    tzOffset: params.tzOffset,
   })
   const owned = Array.isArray(stats.owned) ? (stats.owned as string[]) : []
   if (owned.includes(itemId)) {
@@ -431,13 +457,14 @@ export async function canWager(params: { playerId: string; amount: number }) {
 export async function reportDuel(params: {
   p1: { id: string; name: string; avatar: string; avatarGen?: number }
   p2: { id: string; name: string; avatar: string; avatarGen?: number }
+  tzOffset?: number
   winnerSlot: 'p1' | 'p2' | 'tie'
   forfeit?: boolean
   wager: number
 }): Promise<{ p1: PlayerStatsDto; p2: PlayerStatsDto }> {
   const wager = Math.max(0, Math.min(MAX_WAGER, Math.floor(Number(params.wager) || 0)))
-  const a = await ensurePlayer({ id: params.p1.id, name: params.p1.name, avatar: params.p1.avatar, avatarGen: params.p1.avatarGen })
-  const b = await ensurePlayer({ id: params.p2.id, name: params.p2.name, avatar: params.p2.avatar, avatarGen: params.p2.avatarGen })
+  const a = await ensurePlayer({ id: params.p1.id, name: params.p1.name, avatar: params.p1.avatar, avatarGen: params.p1.avatarGen, tzOffset: params.tzOffset })
+  const b = await ensurePlayer({ id: params.p2.id, name: params.p2.name, avatar: params.p2.avatar, avatarGen: params.p2.avatarGen, tzOffset: params.tzOffset })
 
   const s1 = a.stats
   const s2 = b.stats
@@ -544,6 +571,7 @@ export async function recordStudyDay(params: {
     name: params.name,
     avatar: params.avatar,
     avatarGen: params.avatarGen,
+    tzOffset: params.tzOffset,
   })
   const tzRaw = Math.floor(Number(params.tzOffset))
   const tzOffset = Number.isFinite(tzRaw) ? Math.max(-840, Math.min(840, tzRaw)) : Number(ensured.tzOffsetMinutes) || 0
