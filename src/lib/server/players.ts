@@ -337,13 +337,12 @@ export async function ensurePlayer(input: EnsureInput) {
       patch.avatar = input.avatar.slice(0, 64)
       patch.avatarGen = rowGen + 1 // каждая принятая смена аватара — новый ген
     }
-    // Стрик учёбы слетает после пропуска дня: при любом обращении к профилю
-    // обнуляем просроченную серию в БД (рекорд и всего бипок не трогаем),
-    // чтобы «человек не заходил, а бипки сброшены» было верно и в БД.
-    if ((Number(existing.studyStreak) || 0) > 0 && effectiveStudyStreak(existing) === 0) {
-      patch.studyStreak = 0
-      patch.lastStudyDay = ''
-    }
+    // ВНИМАНИЕ: просроченную серию (studyStreak/lastStudyDay) в БД НЕ трогаем.
+    // На показе стрик и так обнуляется эффективным расчётом (effectiveStudyStreak:
+    // последний учебный день — сегодня или вчера по календарю ученика). Раньше мы
+    // затирали поля в БД — и догруженная «задним числом» бипка (очередь недоставленных
+    // отметок) не могла продолжить серию: continued сравнивал lastStudyDay с вчерашним
+    // днём, а поле уже было пустым → стрик падал в 1, хотя серия не сорвана.
     const updated = await db.playerStats.update({ where: { id }, data: patch })
     return { stats: updated, promoted: false }
   }

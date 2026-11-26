@@ -13,6 +13,8 @@ import {
   BUN_SLOTS,
   BUN_STREAK_AT,
   bunKind,
+  bunSlotProgress,
+  daysToNextBun,
   levelFromXp,
   usePlayer,
   type BunDto,
@@ -35,8 +37,10 @@ import { Check, Crown, Eye, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'luci
 function fillPercent(bun: BunDto, studyStreak: number, currentIdx: number | null): number {
   if (bun.unlocked) return 100
   if (bun.index !== currentIdx) return 0
-  // Прогресс текущей булочки: бипки внутри цикла из 30 дней
-  return Math.min(100, ((studyStreak % BUN_STREAK_AT) / BUN_STREAK_AT) * 100)
+  // Прогресс текущей булочки: бипки сверх порога предыдущих слотов. Не «стрик % 30» —
+  // при стрике ровно 30 (булочка разблокируется, но слот ещё не помечен) мод давал 0/30
+  const inSlot = Math.max(0, Math.min(BUN_STREAK_AT, studyStreak - (bun.index - 1) * BUN_STREAK_AT))
+  return (inSlot / BUN_STREAK_AT) * 100
 }
 
 // Диалог только для просмотра (чужой профиль): текст желания целиком, без редактирования.
@@ -681,13 +685,13 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
                 <div className="flex items-center justify-between text-xs font-black text-orange-600">
                   <span className="inline-flex items-center gap-1">
                     <Flame className="h-3.5 w-3.5" /> До следующей булочки:{' '}
-                    {BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT)} {pluralDays(BUN_STREAK_AT - (p.studyStreak % BUN_STREAK_AT))}
+                    {daysToNextBun(p.studyStreak, p.bunsEarned)} {pluralDays(daysToNextBun(p.studyStreak, p.bunsEarned))}
                   </span>
                   <span>
-                    {p.studyStreak}/{BUN_STREAK_AT}
+                    {bunSlotProgress(p.studyStreak, p.bunsEarned)}/{BUN_STREAK_AT}
                   </span>
                 </div>
-                <Progress value={((p.studyStreak % BUN_STREAK_AT) / BUN_STREAK_AT) * 100} className="mt-2 h-2 bg-orange-100 [&>div]:bg-orange-400" />
+                <Progress value={(bunSlotProgress(p.studyStreak, p.bunsEarned) / BUN_STREAK_AT) * 100} className="mt-2 h-2 bg-orange-100 [&>div]:bg-orange-400" />
               </div>
             )}
 

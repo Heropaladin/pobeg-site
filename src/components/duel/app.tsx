@@ -14,9 +14,11 @@ import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
 import { maybePlayDailyIntro } from '@/lib/intro-sound'
 import { useMounted } from '@/lib/use-mounted'
-import { usePlayer } from '@/lib/player'
+import { usePlayer, applyServerStats } from '@/lib/player'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { restoreContent } from '@/lib/content-backup'
+import { flushStudyDayQueue } from '@/lib/study-day-queue'
+import { api } from '@/lib/api'
 import {
   dismissAuthGate,
   isAuthGateDismissed,
@@ -90,11 +92,67 @@ export default function App() {
           setAccountReady(true)
         }
       }
+      // Бипки, не долетевшие до сервера в прошлые сессии (сбой сети/деплоя):
+      // дОтправляем сразу после входа — стрик и «бипок всего» не теряются
+      if (!alive) return
+      const res = await flushStudyDayQueue((streak) => {
+        if (!alive) return
+        toast({
+          title: '⚡ Бипка догружена',
+          description: `Отметка учебного дня сохранена на сервере. Стрик: ${streak}.`,
+        })
+      })
+      if (alive && res.left > 0) {
+        toast({
+          title: '⚡ Бипки ждут отправки',
+          description: `Сервер недоступен: ${res.left} отметок сохранены и догрузятся автоматически.`,
+        })
+      }
     })()
     return () => {
       alive = false
     }
   }, [mounted, toast])
+
+  // ── Живой синк статистики ──
+  // Пока вкладка открыта, раз в 2 минуты: обновляем профиль с сервера (XP,
+  // бипки, стрик, «заходил…» в ладдере) и дОтправляем накопленные бипки.
+  // Только при видимой вкладке и вне активной дуэли/броуГалли — чтобы не
+  // мешать игре; сбои тихие (следующий тик повторит).
+  useEffect(() => {
+    if (!mounted || !accountReady) return
+    let alive = true
+    const syncOnce = async () => {
+      if (!alive) return
+      if (document.visibilityState !== 'visible') return
+      try {
+        const p = usePlayer.getState().profile
+        const res = await api.playerState({ id: p.id, name: p.name, avatar: p.avatar })
+        if (!alive) return
+        applyServerStats(res.stats)
+      } catch {
+        // сеть моргнула — повторим на следующем тике
+      }
+      await flushStudyDayQueue((streak) => {
+        if (!alive) return
+        toast({
+          title: '⚡ Бипка догружена',
+          description: `Отметка учебного дня сохранена на сервере. Стрик: ${streak}.`,
+        })
+      })
+    }
+    void syncOnce()
+    const timer = window.setInterval(() => void syncOnce(), 120_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncOnce()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [mounted, accountReady, toast])
 
   // Защита контента курсов от сброса базы при деплое: при запуске проверяем
   // «эпоху» базы и, если файл БД пересоздавался, поднимаем правки юнитов

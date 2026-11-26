@@ -395,6 +395,18 @@ export interface PublicProfile {
 export const BUN_STREAK_AT = 30 // каждые 30 бипок подряд — булочка Галлины
 export const BUN_SLOTS = 4 // сколько булочек на складе
 
+// ─── Прогресс к следующей булочке ────────────────────────────────────────────
+// Бипки текущего слота: стрик минус порог уже заработанных булочек. Не «стрик % 30»:
+// при стрике ровно 30 (булочка ещё не отмечена заработанной) мод давал 0/30.
+export function bunSlotProgress(studyStreak: number, bunsEarned: number): number {
+  return Math.max(0, Math.min(BUN_STREAK_AT, (Number(studyStreak) || 0) - (Number(bunsEarned) || 0) * BUN_STREAK_AT))
+}
+
+// Сколько бипок осталось до следующей булочки (минимум 1 — для подписей)
+export function daysToNextBun(studyStreak: number, bunsEarned: number): number {
+  return Math.max(1, BUN_STREAK_AT - bunSlotProgress(studyStreak, bunsEarned))
+}
+
 // ─── Локальный календарь ученика ────────────────────────────────────────────
 // Стрик считается по календарю устройства ученика, а не по UTC сервера: иначе
 // занятие утром до 07:00 (при UTC+7) попадает на вчерашний UTC-день — бипка

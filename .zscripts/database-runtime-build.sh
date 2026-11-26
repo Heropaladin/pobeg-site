@@ -13,7 +13,8 @@ mkdir -p "$TARGET_DB_DIR"
 
 if [ -f "$SOURCE_DB_PATH" ]; then
     echo "🗄️  复制 Preview 数据库到构建产物..."
-    cp -a "$SOURCE_DB_DIR/." "$TARGET_DB_DIR/"
+    mkdir -p "$TARGET_DB_DIR"
+    cp -a "$SOURCE_DB_PATH" "$TARGET_DB_PATH"
 else
     echo "ℹ️  未找到 Preview 数据库 db/custom.db，将初始化空的生产数据库"
 fi

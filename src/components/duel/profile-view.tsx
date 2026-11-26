@@ -19,7 +19,7 @@ import {
 import { api } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
 import { useGodMode } from '@/lib/god-mode'
-import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
+import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
@@ -451,7 +451,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           </h2>
           {profile.studyStreak > 0 && (
             <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
-              ⚡ стрик: {profile.studyStreak} · до булочки: {BUN_STREAK_AT - (profile.studyStreak % BUN_STREAK_AT)}
+              ⚡ стрик: {profile.studyStreak} · до булочки: {daysToNextBun(profile.studyStreak, profile.bunsEarned)}
             </span>
           )}
         </div>

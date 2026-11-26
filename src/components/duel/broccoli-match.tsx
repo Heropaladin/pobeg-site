@@ -14,6 +14,7 @@ import {
 } from '@/lib/broccoli-client'
 import { api } from '@/lib/api'
 import { localDayKey, localTzOffset } from '@/lib/player'
+import { queueStudyDay } from '@/lib/study-day-queue'
 import { sfx } from '@/lib/sound'
 import { PlayerAvatar } from './player-avatar'
 import { useToast } from '@/hooks/use-toast'
@@ -274,14 +275,13 @@ export function BroccoliMatch({
       // Победа (все волны) — бипка для учебного стрика, раз в день, как за юнит
       if (f.outcome === 'victory' && !streakRequestedRef.current) {
         streakRequestedRef.current = true
+        const dayPayload = {
+          playerId: myPlayerId,
+          localDay: localDayKey(),
+          tzOffset: localTzOffset(),
+        }
         api
-          .recordStudyDay({
-            playerId: myPlayerId,
-            name: myName,
-            avatar: myAvatar,
-            localDay: localDayKey(),
-            tzOffset: localTzOffset(),
-          })
+          .recordStudyDay({ ...dayPayload, name: myName, avatar: myAvatar })
           .then((res) => {
             if (res.countedToday) {
               toast({
@@ -290,7 +290,10 @@ export function BroccoliMatch({
               })
             }
           })
-          .catch(() => undefined)
+          .catch(() => {
+            // Сервер недоступен — бипка уйдёт в очередь и дОтправится позже
+            queueStudyDay(dayPayload)
+          })
       }
     }
 
