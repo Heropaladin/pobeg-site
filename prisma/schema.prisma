@@ -174,6 +174,7 @@ model PlayerStats {
   // ── Тестовый профиль: помечается при ручном тестировании и чистится кнопкой ──
   isTest         Boolean  @default(false)
   buns           GalinasBun[]
+  frog           FrogEscape?
 
   @@index([rating])
   @@index([totalXp])
@@ -252,4 +253,43 @@ model DbMeta {
   id        String   @id
   value     String
   createdAt DateTime @default(now())
+}
+
+// Мини-игра «Побег от Оли»: лягушка игрока и её текущий забег.
+// Один забег = одна лягушка; смерть сбрасывает слова/день/имя (deaths и bestTotalWords живут вечно).
+// Дневной цикл считается по календарю устройства игрока (tzOffsetMinutes, как у бипок).
+model FrogEscape {
+  playerId        String   @id
+  player          PlayerStats @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  frogName        String   @default("Лягушка") // имя, выбранное игроком при старте забега
+  alive           Boolean  @default(true) // false — лягушка погибла от кринжа, ждёт нового забега
+  dayNumber       Int      @default(1) // день забега: 1-й день норма 10, 2-й — 11 и т.д.
+  dailyNorm       Int      @default(10) // норма слов текущего дня (BASE + dayNumber - 1)
+  fedToday        Int      @default(0) // скормлено слов сегодня
+  totalWords      Int      @default(0) // всего слов за забег (эволюция: 10/50/150/400/750/1000)
+  escapes         Int      @default(0) // успешных побегов в текущем забеге
+  deaths          Int      @default(0) // смертей за всё время (не сбрасывается)
+  bestTotalWords  Int      @default(0) // рекорд слов за один забег (не сбрасывается)
+  lastDayKey      String   @default("") // локальный день последней активности YYYY-MM-DD
+  tzOffsetMinutes Int      @default(0) // часовой пояс игрока (new Date().getTimezoneOffset())
+  fedWords        Json     @default("[]") // [{ ru, en, day }] — съеденные пары за забег (запрет повторов)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([updatedAt])
+}
+
+// Кэш проверенных LLM-словарных пар: повторная подача того же слова не тратит
+// запрос к модели. Валидные пары принимаются сразу, невалидные отклоняются с note.
+model FrogWordPair {
+  id        String   @id @default(cuid())
+  ru        String // нормализованное русское слово (lowercase, ё→е)
+  en        String // нормализованное английское слово (lowercase)
+  valid     Boolean // пара реальна и перевод корректен
+  note      String   @default("") // пояснение LLM (подсказка для игрока при отказе)
+  createdAt DateTime @default(now())
+
+  @@unique([ru, en])
+  @@index([ru])
+  @@index([en])
 }

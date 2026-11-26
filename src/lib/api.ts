@@ -13,6 +13,7 @@ import type {
 } from './types'
 import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
 import type { RivalrySummary } from './server/rivalry'
+import type { FrogFeedStatus, FrogStateDto } from './frog'
 import { usePlayer } from './player'
 import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
 
@@ -452,6 +453,29 @@ export const api = {
 
   deleteBroccoliList: (id: string) =>
     json<{ ok: boolean }>(`/api/broccoli-lists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  // ─── Мини-игра «Побег от Оли» ─────────────────────────────────────────────
+
+  // Состояние лягушки + закрытие вчерашнего дня (побег/смерть на сервере)
+  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number }) =>
+    json<{ state: FrogStateDto; rollover: { kind: 'none' | 'escaped' | 'died' }; stats: ServerStats }>('/api/frog/state', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Новый забег: выбор имени (после смерти — рестарт забега)
+  createFrogRun: (data: { playerId: string; frogName: string; tzOffset: number; name?: string; avatar?: string }) =>
+    json<{ state: FrogStateDto; stats: ServerStats }>('/api/frog/create', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Скормить пару слов: сервер проверяет существование (LLM+кэш) и начисляет +2 XP
+  feedFrog: (data: { playerId: string; ru: string; en: string; tzOffset: number; name?: string; avatar?: string }) =>
+    json<{ status: FrogFeedStatus; message: string; hint?: string; state: FrogStateDto | null; stats: ServerStats | null }>(
+      '/api/frog/feed',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
 }
 
 export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {

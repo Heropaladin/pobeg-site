@@ -1,12 +1,13 @@
 'use client'
 
-import { Carrot, GraduationCap, Settings, Swords, Trophy, UserRound, Zap } from 'lucide-react'
+import { Carrot, GraduationCap, Rabbit, Settings, Swords, Trophy, UserRound, Zap } from 'lucide-react'
 
-export type Tab = 'duels' | 'broccoli' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
+export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
 
 const ITEMS: { id: Tab; label: string; icon: typeof Swords }[] = [
   { id: 'duels', label: 'Дуэли', icon: Swords },
   { id: 'broccoli', label: 'броуГалли', icon: Carrot },
+  { id: 'frog', label: 'Побег', icon: Rabbit },
   { id: 'solo', label: 'Соло', icon: Zap },
   { id: 'study', label: 'Обучение', icon: GraduationCap },
   { id: 'top', label: 'Топ', icon: Trophy },
@@ -19,14 +20,14 @@ interface BottomNavProps {
   onTabChange: (tab: Tab) => void
 }
 
-// Нижняя навигация: Дуэли · броуГалли · Соло · Обучение · Топ · Профиль · Настройки
+// Нижняя навигация: Дуэли · броуГалли · Побег · Соло · Обучение · Топ · Профиль · Настройки
 export function BottomNav({ active, onTabChange }: BottomNavProps) {
   return (
     <nav
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
-      <div className="mx-auto grid max-w-3xl grid-cols-7">
+      <div className="mx-auto grid max-w-3xl grid-cols-8">
         {ITEMS.map(({ id, label, icon: Icon }) => {
           const isActive = active === id
           return (

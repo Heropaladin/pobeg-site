@@ -29,6 +29,11 @@ export NEXT_TELEMETRY_DISABLED=1
 
 BUILD_DIR="/tmp/build_fullstack_$BUILD_ID"
 echo "📁 清理并创建构建目录: $BUILD_DIR"
+# ВАЖНО: BUILD_DIR нужно именно удалять, а не только mkdir -p. Если каталог остался
+# от прошлой сборки (тот же BUILD_ID), то `cp -r .next/standalone "$BUILD_DIR/next-service-dist/"`
+# положит НОВЫЙ standalone ВНУТРЬ старого dist (next-service-dist/standalone/) —
+# пакет раздувается почти вдвое (52 МБ вместо 39) и деплой падает по размеру.
+rm -rf "$BUILD_DIR"
 mkdir -p "$BUILD_DIR"
 
 # 安装依赖

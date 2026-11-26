@@ -1,0 +1,117 @@
+// ─── «Побег от Оли»: общие константы и формулы (клиент + сервер) ─────────────
+// Лягушка ест слова (пару «русское — английское» игрок вспоминает сам), чтобы
+// набрать сил и сбежать от Оли до её прихода. Приход Оли — локальная полночь
+// игрока: один таймер на весь день, на каждое слово таймера нет.
+
+// Норма слов 1-го дня забега (каждый следующий день +1 слово)
+export const FROG_DAILY_BASE = 10
+
+// XP за одно скормленное слово
+export const FROG_XP_PER_WORD = 2
+
+// Норма дня по номеру дня забега: день 1 → 10, день 2 → 11, день N → 9 + N
+export function frogNormForDay(dayNumber: number): number {
+  return FROG_DAILY_BASE + Math.max(1, Math.floor(dayNumber)) - 1
+}
+
+// Брейкпоинты эволюции: суммарное количество съеденных слов за забег,
+// при котором лягушка переходит на следующую стадию
+export const FROG_EVOLUTION_STEPS = [10, 50, 150, 400, 750, 1000]
+
+// Стадии эволюции: изображение и титул. Стадия 0 — до первого брейкпоинта.
+export interface FrogStage {
+  min: number // сколько слов нужно съесть, чтобы попасть на стадию
+  title: string // титул стадии
+  img: string // артик сцены (public/frog/)
+  desc: string // подпись эволюции
+}
+
+export const FROG_STAGES: FrogStage[] = [
+  { min: 0, title: 'Головастик', img: '/frog/stage-0.jpg', desc: 'Малыш только начал путь' },
+  { min: 10, title: 'Лягушонок', img: '/frog/stage-1.jpg', desc: 'Первые прыжки к свободе' },
+  { min: 50, title: 'Прыгун', img: '/frog/stage-2.jpg', desc: 'Сильные лапки, дерзкий взгляд' },
+  { min: 150, title: 'Болотный беглец', img: '/frog/stage-3.jpg', desc: 'В шляпе не-от-сыщешь' },
+  { min: 400, title: 'Жаба-спринтер', img: '/frog/stage-4.jpg', desc: 'Мышцы, скорость, выносливость' },
+  { min: 750, title: 'Великий квакун', img: '/frog/stage-5.jpg', desc: 'Болота трепещут' },
+  { min: 1000, title: 'Легенда болот', img: '/frog/stage-6.jpg', desc: 'Корона — заслуженно' },
+]
+
+// Текущая стадия по количеству съеденных слов за забег
+export function frogStageOf(totalWords: number): { index: number; stage: FrogStage } {
+  let idx = 0
+  for (let i = 0; i < FROG_STAGES.length; i++) {
+    if (totalWords >= FROG_STAGES[i].min) idx = i
+  }
+  return { index: idx, stage: FROG_STAGES[idx] }
+}
+
+// Прогресс к следующему брейкпоинту эволюции (0..1); 1 — максимальная стадия
+export function frogEvolutionProgress(totalWords: number): {
+  from: number
+  to: number
+  progress: number
+  nextAt: number | null
+} {
+  const idx = frogStageOf(totalWords).index
+  if (idx >= FROG_STAGES.length - 1) {
+    return { from: FROG_STAGES[idx].min, to: FROG_STAGES[idx].min, progress: 1, nextAt: null }
+  }
+  const from = FROG_STAGES[idx].min
+  const to = FROG_EVOLUTION_STEPS[idx] // следующий брейкпоинт
+  return { from, to, progress: Math.max(0, Math.min(1, (totalWords - from) / (to - from))), nextAt: to }
+}
+
+// ─── Локальные дни игрока (совпадает с логикой бипок) ────────────────────────
+// Календарный день устройства игрока YYYY-MM-DD по смещению часового пояса.
+// tzOffset = new Date().getTimezoneOffset() (UTC+7 = -420).
+export function frogLocalDayKey(now: number, tzOffsetMinutes: number): string {
+  const local = new Date(now - tzOffsetMinutes * 60_000)
+  const y = local.getUTCFullYear()
+  const m = String(local.getUTCMonth() + 1).padStart(2, '0')
+  const d = String(local.getUTCDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+// Съеденное слово в списке «Словарный запас»
+export interface FrogFedWord {
+  ru: string
+  en: string
+  day: number // день забега, когда скормлено
+}
+
+// DTO состояния лягушки (сервер → клиент)
+export interface FrogStateDto {
+  exists: boolean
+  frogName: string
+  alive: boolean
+  dayNumber: number
+  dailyNorm: number
+  fedToday: number
+  rationDone: boolean
+  totalWords: number
+  escapes: number
+  deaths: number
+  bestTotalWords: number
+  fedWords: FrogFedWord[]
+  lastDayKey: string
+  serverNowMs: number
+}
+
+// Результат кормления (сервер → клиент)
+export type FrogFeedStatus =
+  | 'FED' // слово скормлено
+  | 'REPEAT' // это слово уже ели
+  | 'INVALID_WORD' // слова не существует
+  | 'BAD_PAIR' // перевод не подходит
+  | 'JUNK' // ввод не похож на слово
+  | 'VALIDATION_DOWN' // проверка недоступна, можно повторить
+  | 'RATION_DONE' // дневная норма выполнена — больше не кормим
+  | 'DEAD' // лягушка погибла — кормить нельзя
+  | 'NOT_FOUND' // у игрока ещё нет лягушки
+
+export interface FrogFeedResult {
+  status: FrogFeedStatus
+  message: string // готовый текст для реплики лягушки
+  state: FrogStateDto | null
+  stats: import('./player').ServerStats | null // обновлённый профиль (XP +2) при FED
+}

@@ -7,6 +7,7 @@ import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
 import { DuelView } from './duel-view'
 import { BroccoliView } from './broccoli-view'
+import { FrogView } from './frog-view'
 import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
@@ -39,6 +40,7 @@ export default function App() {
   const [tab, setTab] = useState<Tab>(() => {
     if (searchParams.get('duel')) return 'duels'
     if (searchParams.get('broccoli')) return 'broccoli'
+    if (searchParams.get('frog')) return 'frog'
     return 'study'
   })
   const [courseId, setCourseId] = useState<string | null>(null)
@@ -267,6 +269,7 @@ export default function App() {
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
             {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}
+            {tab === 'frog' && <FrogView />}
             {tab === 'profile' && <ProfileView onOpenAuth={openAuthDialog} />}
             {tab === 'top' && <LeaderboardView />}
             {tab === 'settings' && <SettingsView />}
