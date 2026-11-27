@@ -332,6 +332,7 @@ export interface ServerStats {
   // ── Детект сброса базы (деплой с перезаливкой) ──
   serverNowMs?: number // серверное время ответа — часы бэкапа без перекоса клиентских часов
   rowLastSeenMs?: number // серверный lastSeen строки ДО этого запроса; сильно старше бэкапа — база откатилась
+  dbEpoch?: string // «эпоха» базы (DbMeta): сменилась — файл БД перезалили (деплой); только у state/restore
 }
 
 // Прогресс по курсам: сколько юнитов пройдено в каждом (графы профиля)
@@ -487,7 +488,12 @@ export function applyServerStats(stats: ServerStats) {
   const savedServerMs = Math.floor(Number(backup?.savedServerMs) || 0)
   const rowSeenMs = Math.floor(Number(stats.rowLastSeenMs) || 0)
   const staleByLastSeen = savedServerMs > 0 && rowSeenMs > 0 && rowSeenMs < savedServerMs - 90_000
-  if (!staleByCreated && !staleByLastSeen) captureStatsBackup(stats)
+  // Чужая эпоха базы: ответ пришёл с перезалитого файла БД (деплой) — такие данные
+  // могут быть мусорными (дев-копия), бэкап игрока затирать ими нельзя. Пока
+  // бэкап не восстановится на сервере, свежими ответами его не трогаем.
+  const staleByEpoch =
+    backup !== null && !!backup.dbEpoch && !!stats.dbEpoch && backup.dbEpoch !== stats.dbEpoch
+  if (!staleByCreated && !staleByLastSeen && !staleByEpoch) captureStatsBackup(stats)
 }
 
 export function levelFromXp(totalXp: number) {

@@ -26,7 +26,7 @@ export interface PlayerStatsDto {
   owned: string[]
   studyStreak: number // бипки подряд (дни учёбы без пропусков; сбрасывается при пропуске дня)
   bestStudyStreak: number
-  bips: number // всего бипок за всё время (не сбрасывается)
+  bips: number // бипки текущей серии (сбрасываются при пропуске дня учёбы)
   bunsEarned: number // сколько булочек Галлины заработано (не сбрасывается)
   unitsCompleted: number // сколько уникальных юнитов пройдено полностью
   wordsLearned: number // сколько слов выучено (сумма слов пройденных юнитов)
@@ -65,27 +65,48 @@ export function effectiveBunsEarned(p: { bunsEarned?: number | null; studyStreak
   return Math.max(Number(p.bunsEarned) || 0, Math.floor((Number(p.studyStreak) || 0) / BUN_STREAK_AT))
 }
 
-// ─── Эффективный стрик учёбы ─────────────────────────────────────────────────
-// Стрик жив, пока последний учебный день — сегодня или вчера ПО КАЛЕНДАРЮ УЧЕНИКА
+// ─── Жива ли серия учёбы ─────────────────────────────────────────────────────
+// Серия жива, пока последний учебный день — сегодня или вчера ПО КАЛЕНДАРЮ УЧЕНИКА
 // (tzOffsetMinutes присылает клиент: new Date().getTimezoneOffset(), UTC+7 = -420).
+// Смещение в минутах может меняться (перелёт, летнее/зимнее время) — храним последнее.
+function studySeriesAlive(p: {
+  lastStudyDay?: string | null
+  tzOffsetMinutes?: number | null
+}): boolean {
+  const last = String(p.lastStudyDay ?? '')
+  if (!last) return false
+  const tz = Number.isFinite(Number(p.tzOffsetMinutes))
+    ? Math.max(-840, Math.min(840, Math.floor(Number(p.tzOffsetMinutes) || 0)))
+    : 0
+  const playerNow = new Date(Date.now() - tz * 60_000) // локальная дата ученика
+  return last === dayKey(playerNow) || last === shiftDayKey(dayKey(playerNow), -1)
+}
+
+// ─── Эффективные бипки ────────────────────────────────────────────────────────
+// Бипки живут только пока серия учёбы не сорвана: пропустил день — на показе 0
+// (как и эффективный стрик). В БД значение хранится «сырым», чтобы дозасчитанная
+// задним числом бипка могла продолжить серию; при следующей отметке после
+// пропуска счётчик стартует заново с 1 (см. recordStudyDay).
+export function effectiveBips(p: {
+  bips?: number | null
+  lastStudyDay?: string | null
+  tzOffsetMinutes?: number | null
+}): number {
+  return studySeriesAlive(p) ? Number(p.bips) || 0 : 0
+}
+
+// ─── Эффективный стрик учёбы ─────────────────────────────────────────────────
+// Стрик жив, пока последний учебный день — сегодня или вчера (studySeriesAlive).
 // Пропустил день (последняя отметка старше вчерашней) — серия слетела: на показе и
 // в ладдере возвращаем 0, не дожидаясь следующей отметки (которая может не случиться
-// никогда) — «человек не заходит, но бипки сброшены». Всего бипок (bips), рекорд
-// (bestStudyStreak) и булочки это не касается.
-// Смещение в минутах может меняться (перелёт, летнее/зимнее время) — храним последнее.
+// никогда) — «человек не заходит, но серия уже сброшена». Булочки и рекорд
+// (bestStudyStreak) это не касается — они не сбрасываются.
 export function effectiveStudyStreak(p: {
   studyStreak?: number | null
   lastStudyDay?: string | null
   tzOffsetMinutes?: number | null
 }): number {
-  const streak = Number(p.studyStreak) || 0
-  const last = String(p.lastStudyDay ?? '')
-  if (!streak || !last) return 0
-  const tz = Number.isFinite(Number(p.tzOffsetMinutes))
-    ? Math.max(-840, Math.min(840, Math.floor(Number(p.tzOffsetMinutes) || 0)))
-    : 0
-  const playerNow = new Date(Date.now() - tz * 60_000) // локальная дата ученика
-  return last === dayKey(playerNow) || last === shiftDayKey(dayKey(playerNow), -1) ? streak : 0
+  return studySeriesAlive(p) ? Number(p.studyStreak) || 0 : 0
 }
 
 // ─── Пересчёт учебного прогресса из списка пройденных юнитов ─────────────────
@@ -143,6 +164,7 @@ function toDto(p: {
   promoWins?: number
   promoLosses?: number
   lastStudyDay?: string
+  tzOffsetMinutes?: number
   createdAt?: Date
 }): PlayerStatsDto {
   const promoBestOf = Number(p.promoBestOf) || 0
@@ -161,12 +183,12 @@ function toDto(p: {
     bestStreak: p.bestStreak,
     bestSpeedrun: p.bestSpeedrun,
     owned: Array.isArray(p.owned) ? (p.owned as string[]) : [],
-    // Стрик показываем «эффективный»: пропущенный день обнуляет серию,
-    // даже если в БД значение ещё хранится
+    // Стрик и бипки показываем «эффективные»: пропущенный день обнуляет серию,
+    // даже если в БД значения ещё хранятся
     studyStreak: effectiveStudyStreak(p),
     studyStreakRaw: p.studyStreak ?? 0,
     bestStudyStreak: p.bestStudyStreak ?? 0,
-    bips: p.bips ?? 0,
+    bips: effectiveBips(p),
     bunsEarned: p.bunsEarned ?? 0,
     unitsCompleted: p.unitsCompleted ?? 0,
     wordsLearned: p.wordsLearned ?? 0,
@@ -581,6 +603,8 @@ export async function recordStudyDay(params: {
   const countBip = params.bip !== false // по умолчанию бипка выдаётся
 
   // ── Бипка за день ──
+  // Бипки сбрасываются при пропуске учёбы: серия оборвалась (последняя отметка
+  // не вчера) — счётчик стартует заново с 1, продолжается — растёт дальше.
   let streak = Number(ensured.studyStreak) || 0
   const data: Record<string, unknown> = { lastSeen: new Date(), tzOffsetMinutes: tzOffset }
   if (!countedToday && countBip) {
@@ -588,7 +612,7 @@ export async function recordStudyDay(params: {
     streak = continued ? streak + 1 : 1
     data.studyStreak = streak
     data.bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)
-    data.bips = (Number(ensured.bips) || 0) + 1
+    data.bips = continued ? (Number(ensured.bips) || 0) + 1 : 1
     data.lastStudyDay = today
   }
 
@@ -676,10 +700,10 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       streak: p.streak,
       bestStreak: p.bestStreak,
       bestSpeedrun: p.bestSpeedrun,
-      // эффективный стрик: пропуск дня обнуляет серию на показе
+      // эффективные стрик и бипки: пропуск дня обнуляет серию на показе
       studyStreak: effectiveStudyStreak(p),
       bestStudyStreak: p.bestStudyStreak,
-      bips: p.bips,
+      bips: effectiveBips(p),
       bunsEarned,
       unitsCompleted: p.unitsCompleted,
       wordsLearned: p.wordsLearned,

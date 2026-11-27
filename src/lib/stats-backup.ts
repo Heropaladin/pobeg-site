@@ -4,13 +4,19 @@
 // При деплое серверная база пересоздаётся: XP-кошелёк, бипки, стрики, ранг,
 // булочки Галлины и их желания пропадают. Снапшот серверной статистики хранится
 // в localStorage и заливается обратно на сервер (/api/player/restore), если
-// серверная строка профиля пересоздана ПОСЛЕ последнего бэкапа — это верный
-// признак того, что база была сброшена.
+// серверная строка профиля пересоздана ПОСЛЕ последнего бэкапа или сменилась
+// «эпоха» базы — верные признаки того, что база была сброшена.
 
 import type { ServerStats } from './player'
 
 const STATS_KEY = 'galina:player-stats-v1'
-const BUNS_KEY = 'galina:player-buns-v1'
+// Бэкап желаний булочек хранится ПО ИГРОКУ (карта): на одном устройстве могут
+// по очереди входить разные аккаунты — желания нельзя смешивать.
+const BUNS_KEY = 'galina:player-buns-v2'
+const LEGACY_BUNS_KEY = 'galina:player-buns-v1'
+// Копии купленных аватарок магазина (с картинками) — для восстановления товара
+// и файла картинки после сброса базы (файлы public/ уезжают с деплоем).
+const SHOP_AVATARS_KEY = 'galina:shop-avatars-v1'
 
 export interface BunBackup {
   index: number
@@ -22,8 +28,19 @@ interface StatsBackup {
   v: 1
   savedAt: string
   savedServerMs?: number // серверное время снятия бэкапа (stats.serverNowMs) — не зависит от часов устройства
+  dbEpoch?: string // «эпоха» базы на момент бэкапа: сменилась — база пересоздавалась
   lastStudyDay: string
   stats: ServerStats
+}
+
+// Товар магазина с копией картинки: восстанавливается после сброса базы,
+// чтобы купленная аватарка снова и отображалась, и была доступна другим.
+export interface ShopAvatarBackup {
+  id: string
+  url: string
+  name: string
+  price: number
+  imageData: string // data URL картинки (base64) — пустая строка, если копии нет
 }
 
 function readJson<T>(key: string): T | null {
@@ -40,7 +57,7 @@ function writeJson(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value))
   } catch {
-    // localStorage недоступен — работаем без бэкапа
+    // localStorage недоступен (или переполнен копиями картинок) — работаем без бэкапа
   }
 }
 
@@ -49,16 +66,22 @@ function writeJson(key: string, value: unknown): void {
 export function captureStatsBackup(stats: ServerStats): void {
   if (!stats || typeof stats.id !== 'string' || !stats.id) return
   const serverNowMs = Math.floor(Number(stats.serverNowMs) || 0)
+  const prev = readJson<StatsBackup>(STATS_KEY)
   // Серверные часы надёжнее клиентских. Если ответ без serverNowMs (spend/earn и
   // другие старые эндпоинты) — наследуем штамп предыдущего бэкапа: иначе покупка,
   // сделанная между двумя playerState, «обезглавит» бэкап и не переживёт деплой.
-  const prev = readJson<StatsBackup>(STATS_KEY)
   const carried = Math.floor(Number(prev?.savedServerMs) || 0)
   const stamp = serverNowMs > 0 ? serverNowMs : carried > 0 ? carried : undefined
+  // Эпоху базы наследуем так же: только /api/player/state отдаёт dbEpoch, а
+  // earn/spend/duel-ответы снимают бэкап без него — эпоха базы за это время
+  // смениться не могла (она меняется только при перезаливке файла БД).
+  const prevEpoch = String(prev?.dbEpoch ?? '')
+  const epoch = String(stats.dbEpoch ?? '') || prevEpoch
   const backup: StatsBackup = {
     v: 1,
     savedAt: new Date().toISOString(),
     savedServerMs: stamp,
+    dbEpoch: epoch,
     lastStudyDay: String(stats.lastStudyDay ?? ''),
     stats,
   }
@@ -71,49 +94,25 @@ export function readStatsBackup(): StatsBackup | null {
   return backup
 }
 
-// Запомнить склад булочек (с желаниями) — вызывается после ответа /api/player/buns.
-// Защита от «самоуничтожения» бэкапа: если сервер только что потерял данные
-// (деплой) и отдал пустые желания, прежний бэкап желаний НЕ затираем —
-// объединяем по номеру слота, предпочитая непустые тексты.
-export function captureBunsBackup(buns: { index: number; giftText: string; giftState: string }[]): void {
-  if (!Array.isArray(buns)) return
-  const slim = buns
-    .filter((b) => b && Number.isFinite(b.index))
-    .map((b) => ({ index: Math.floor(b.index), giftText: String(b.giftText ?? ''), giftState: String(b.giftState ?? 'WISH') }))
-  const prev = readBunsBackup()
-  if (prev.length > 0 && slim.length > 0) {
-    const merged = new Map(prev.map((b) => [b.index, { ...b }]))
-    for (const b of slim) {
-      const old = merged.get(b.index)
-      if (!old) {
-        merged.set(b.index, b)
-        continue
-      }
-      // берём более «богатый» вариант: серверный, если он не пустее прежнего
-      if (b.giftText.trim().length >= old.giftText.trim().length) merged.set(b.index, b)
-    }
-    writeJson(BUNS_KEY, [...merged.values()].sort((a, b) => a.index - b.index))
-    return
-  }
-  writeJson(BUNS_KEY, slim)
-}
-
-export function readBunsBackup(): BunBackup[] {
-  const buns = readJson<BunBackup[]>(BUNS_KEY)
-  return Array.isArray(buns) ? buns : []
-}
-
-// Признак сброса базы. Два независимых сигнала:
+// Признак сброса базы. Три независимых сигнала:
 // 1) серверная строка создана ПОЗЖЕ бэкапа — база пересоздавалась с нуля
 //    (классический деплой с пустой базой);
 // 2) серверная строка «застыла»: её lastSeen сильно старше бэкапа — база
 //    откатилась к старой копии (деплой перезаливает проект вместе с db-файлом,
-//    и createdAt остаётся старым — первый сигнал не срабатывает).
+//    и createdAt остаётся старым — первый сигнал не срабатывает);
+// 3) сменилась «эпоха» базы (DbMeta) — самый надёжный: деплой перезаливает
+//    файл БД целиком, и в заехавшей копии могут оказаться строки, обманывающие
+//    оба штампа (свежий lastSeen дев-строки, старый createdAt).
 // Запас 90 с — на задержки запросов и разницу часов клиент/сервер (сравниваем
 // только серверные штампы, клиентские часы в расчёт не идут).
 export function shouldRestoreStats(stats: ServerStats): boolean {
   const backup = readStatsBackup()
   if (!backup) return false
+
+  // Сигнал 3: эпоха базы сменилась с момента бэкапа
+  const backupEpoch = String(backup.dbEpoch ?? '')
+  const statsEpoch = String(stats.dbEpoch ?? '')
+  if (backupEpoch && statsEpoch && backupEpoch !== statsEpoch) return true
 
   // Сигнал 2: серверная строка старше бэкапа по серверным часам
   const savedServerMs = Math.floor(Number(backup.savedServerMs) || 0)
@@ -126,4 +125,104 @@ export function shouldRestoreStats(stats: ServerStats): boolean {
   const savedMs = Date.parse(backup.savedAt)
   if (!Number.isFinite(createdMs) || !Number.isFinite(savedMs)) return false
   return createdMs > savedMs + 2000
+}
+
+// ─── Бэкап желаний булочек (по игроку) ───────────────────────────────────────
+
+interface BunsBackupMap {
+  v: 2
+  players: Record<string, BunBackup[]>
+}
+
+function readBunsMap(): Record<string, BunBackup[]> {
+  const map = readJson<BunsBackupMap>(BUNS_KEY)
+  if (map && map.v === 2 && map.players && typeof map.players === 'object') return map.players
+  // Миграция старого общего бэкапа: он принадлежал тому игроку, чей
+  // статистический бэкап лежит рядом (раньше ключ был один на устройство).
+  const legacy = readJson<BunBackup[]>(LEGACY_BUNS_KEY)
+  if (Array.isArray(legacy) && legacy.length > 0) {
+    const owner = readStatsBackup()?.stats?.id
+    if (owner) {
+      const players = { [owner]: legacy }
+      writeJson(BUNS_KEY, { v: 2, players } satisfies BunsBackupMap)
+      return players
+    }
+  }
+  return {}
+}
+
+function writeBunsMap(playerId: string, buns: BunBackup[]): void {
+  const players = readBunsMap()
+  players[playerId] = buns
+  writeJson(BUNS_KEY, { v: 2, players } satisfies BunsBackupMap)
+}
+
+// Запомнить склад булочек (с желаниями) — вызывается после ответов /api/player/buns
+// (слоты 1–4) и /api/player/rivalry (булочки за соперничество, 1000+), а также
+// сразу после правки желания. Защита от «самоуничтожения» бэкапа: если сервер
+// только что потерял данные (деплой) и отдал пустые желания, прежний бэкап
+// желаний НЕ затираем — объединяем по номеру слота, предпочитая непустые тексты.
+export function captureBunsBackup(playerId: string, buns: { index: number; giftText: string; giftState: string }[]): void {
+  if (!playerId || !Array.isArray(buns)) return
+  const slim = buns
+    .filter((b) => b && Number.isFinite(b.index))
+    .map((b) => ({ index: Math.floor(b.index), giftText: String(b.giftText ?? ''), giftState: String(b.giftState ?? 'WISH') }))
+  const prev = readBunsBackup(playerId)
+  if (prev.length > 0 && slim.length > 0) {
+    const merged = new Map(prev.map((b) => [b.index, { ...b }]))
+    for (const b of slim) {
+      const old = merged.get(b.index)
+      if (!old) {
+        merged.set(b.index, b)
+        continue
+      }
+      // берём более «богатый» вариант: серверный, если он не пустее прежнего
+      if (b.giftText.trim().length >= old.giftText.trim().length) merged.set(b.index, b)
+    }
+    writeBunsMap(playerId, [...merged.values()].sort((a, b) => a.index - b.index))
+    return
+  }
+  writeBunsMap(playerId, slim.sort((a, b) => a.index - b.index))
+}
+
+export function readBunsBackup(playerId: string): BunBackup[] {
+  if (!playerId) return []
+  const players = readBunsMap()
+  return Array.isArray(players[playerId]) ? players[playerId] : []
+}
+
+// Дописать одну булочку в бэкап (сразу после успешной правки желания): правка,
+// сделанная прямо перед деплоем, больше не потеряется до следующего GET.
+export function captureBunBackupOne(playerId: string, bun: { index: number; giftText: string; giftState: string }): void {
+  if (!playerId || !bun || !Number.isFinite(bun.index)) return
+  const current = readBunsBackup(playerId)
+  captureBunsBackup(playerId, [...current, bun])
+}
+
+// ─── Бэкап купленных аватарок магазина (с картинками) ────────────────────────
+
+// Запомнить товары с копиями картинок (объединяем по id, предпочитая варианты
+// с непустой картинкой). Вызывается после загрузки каталога магазина.
+export function captureShopAvatarsBackup(items: ShopAvatarBackup[]): void {
+  if (!Array.isArray(items)) return
+  const slim = items.filter((i) => i && typeof i.id === 'string' && i.id && typeof i.url === 'string' && i.url)
+  if (slim.length === 0) return
+  const prev = readJson<ShopAvatarBackup[]>(SHOP_AVATARS_KEY)
+  const merged = new Map<string, ShopAvatarBackup>()
+  for (const item of Array.isArray(prev) ? prev : []) {
+    if (item && typeof item.id === 'string') merged.set(item.id, item)
+  }
+  for (const item of slim) {
+    const old = merged.get(item.id)
+    // старый вариант с картинкой ценнее новый без неё (в localStorage экономим)
+    if (!old || (item.imageData && (!old.imageData || item.imageData.length > old.imageData.length))) {
+      merged.set(item.id, { ...item, imageData: item.imageData || old?.imageData || '' })
+    }
+  }
+  writeJson(SHOP_AVATARS_KEY, [...merged.values()])
+}
+
+export function readShopAvatarsBackup(): ShopAvatarBackup[] {
+  const items = readJson<ShopAvatarBackup[]>(SHOP_AVATARS_KEY)
+  return Array.isArray(items) ? items.filter((i) => i && typeof i.id === 'string' && i.id) : []
 }

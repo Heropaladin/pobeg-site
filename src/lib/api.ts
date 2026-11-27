@@ -15,7 +15,15 @@ import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player
 import type { RivalrySummary } from './server/rivalry'
 import type { FrogFeedStatus, FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
-import { captureStatsBackup, captureBunsBackup, readStatsBackup, readBunsBackup, shouldRestoreStats } from './stats-backup'
+import {
+  captureStatsBackup,
+  captureBunsBackup,
+  captureBunBackupOne,
+  readStatsBackup,
+  readBunsBackup,
+  readShopAvatarsBackup,
+  shouldRestoreStats,
+} from './stats-backup'
 
 // ─── Хук «контент изменился»: после правок курса/юнитов/слов снимаем снапшот ───
 // Регистрируется из content-backup.ts (обратный импорт из api.ts создал бы цикл).
@@ -240,13 +248,17 @@ export const api = {
             avatar: player.avatar,
             savedAt: prevBackup.savedAt,
             savedServerMs: prevBackup.savedServerMs,
+            // Эпоха базы на момент бэкапа: сервер сравнит с текущей — смена
+            // эпохи однозначно доказывает сброс базы (перезаливку файла БД).
+            savedEpoch: prevBackup.dbEpoch ?? '',
             // Свидетельство сброса: каким был серверный lastSeen в ответе state.
             // Сам вызов state уже обновил lastSeen, поэтому сервер обязан доверять
             // этому значению, а не перечитывать строку (она уже «освежена»).
             rowLastSeenMs: res.stats.rowLastSeenMs,
             stats: prevBackup.stats,
             lastStudyDay: prevBackup.lastStudyDay,
-            buns: readBunsBackup(),
+            buns: readBunsBackup(player.id),
+            shopAvatars: readShopAvatarsBackup(),
           }),
         })
         captureStatsBackup(restored.stats)
@@ -320,17 +332,35 @@ export const api = {
   // Булочки Галлины игрока (заодно обновляем бэкап желаний — защита от сброса базы)
   getBuns: async (playerId: string) => {
     const res = await json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`)
-    captureBunsBackup(res.buns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
+    captureBunsBackup(playerId, res.buns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
     return res
   },
 
-  // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил»
-  updateBun: (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) =>
-    json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) }),
+  // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил».
+  // Успешная правка сразу попадает в бэкап желаний — правка, сделанная прямо перед
+  // деплоем, не потеряется до ближайшего GET /api/player/buns.
+  updateBun: async (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) => {
+    const res = await json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) })
+    try {
+      captureBunBackupOne(data.playerId, { index: res.bun.index, giftText: res.bun.giftText, giftState: res.bun.giftState })
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
-  // Соперничество в дуэлях: дневной счёт с каждым соперником, желанные бипки, булочки
-  getRivalry: (playerId: string) =>
-    json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`),
+  // Соперничество в дуэлях: дневной счёт с каждым соперником, желанные бипки, булочки.
+  // Булочки за соперничество (индексы 1000+) тоже попадают в бэкап желаний:
+  // раньше их желания при деплое терялись навсегда.
+  getRivalry: async (playerId: string) => {
+    const res = await json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`)
+    try {
+      captureBunsBackup(playerId, res.rivalryBuns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
   // ─── God-режим (тестирование): правка профилей и уборка тестовых ─────────
 
@@ -410,6 +440,10 @@ export const api = {
   // Список опубликованных кастомных аватарок (для вкладки «Аватары»)
   listShopAvatars: () =>
     json<{ items: CustomShopAvatar[] }>('/api/shop/custom'),
+
+  // base64-копия картинки аватарки из БД (для защитного бэкапа купленных аватарок)
+  getShopAvatarImage: (id: string) =>
+    json<{ dataUrl: string }>(`/api/shop/custom/image?id=${encodeURIComponent(id)}`),
 
   // Опубликовать свою аватарку в магазине: { url, name?, price? } (url из «Своих аватарок»)
   publishShopAvatar: (data: { url: string; name?: string; price?: number }) =>

@@ -672,9 +672,8 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <ProfileStat emoji="⚔️" label="дуэлей" value={p.duels} />
               <ProfileStat emoji="🏆" label="побед" value={p.wins} />
               <ProfileStat emoji="⏱" label="спринт" value={p.bestSpeedrun} />
-              {/* «всего»: bips — счётчик за всё время, не сбрасывается; текущая серия — соседняя карточка «стрик учёбы» */}
-              <ProfileStat emoji="⚡" label="бипок всего" value={p.bips} />
-              <ProfileStat emoji="📅" label="стрик учёбы" value={p.studyStreak} />
+              {/* «бипки» — счётчик текущей серии: сбрасывается при пропуске дня учёбы */}
+              <ProfileStat emoji="⚡" label="бипки" value={p.bips} />
               <ProfileStat emoji="🏆" label="рекорд бипок" value={p.bestStudyStreak} />
               <ProfileStat emoji="🥐" label="булочек" value={p.bunsCount} />
               <ProfileStat emoji="📗" label="юнитов" value={p.unitsCompleted} />

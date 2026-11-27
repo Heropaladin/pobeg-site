@@ -1,12 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { mkdir, writeFile } from 'fs/promises'
+import path from 'path'
 import { db } from '@/lib/db'
-import { ensurePlayer, ensureBuns, toPublicPlayerDto, recountUnitsProgress, avatarGenFromReq, tzFromReq } from '@/lib/server/players'
+import { ensureDbEpoch } from '@/lib/server/db-epoch'
+import { RIVALRY_BUN_INDEX_BASE } from '@/lib/server/rivalry'
+import {
+  ensurePlayer,
+  ensureBuns,
+  toPublicPlayerDto,
+  recountUnitsProgress,
+  avatarGenFromReq,
+  tzFromReq,
+} from '@/lib/server/players'
 
 // POST /api/player/restore — восстановление профиля после сброса серверной базы.
 // Клиент хранит снапшот статистики в localStorage и присылает его, если серверная
-// строка профиля пересоздана позже бэкапа (верный признак деплоя с перезаливкой БД).
-// Правило безопасности: восстанавливаем только если строка моложе бэкапа —
+// строка профиля пересоздана позже бэкапа или сменилась «эпоха» базы (верные
+// признаки деплоя с перезаливкой БД).
+// Правило безопасности: восстанавливаем только при одном из признаков сброса —
 // живую (старую) серверную статистику не трогаем.
+
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const CUSTOM_PREFIX = '/avatars/custom/'
 
 function clampInt(v: unknown, min: number, max: number): number {
   const n = Math.floor(Number(v) || 0)
@@ -18,6 +33,28 @@ function dayKeyLike(v: unknown): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''
 }
 
+// Записать картинку аватарки обратно в public/avatars/custom/ из base64-копии.
+// Имя берём из url с защитой от path traversal (как в /api/avatar/upload).
+async function writeAvatarFileFromDataUrl(url: string, imageData: string): Promise<boolean> {
+  try {
+    if (!url.startsWith(CUSTOM_PREFIX)) return false
+    const filename = path.basename(url)
+    if (!filename || !IMAGE_EXT.has(path.extname(filename).toLowerCase())) return false
+    const dir = path.join(process.cwd(), 'public', 'avatars', 'custom')
+    const filePath = path.join(dir, filename)
+    if (!path.resolve(filePath).startsWith(path.resolve(dir) + path.sep)) return false
+    const m = /^data:([^;,]+);base64,(.+)$/.exec(String(imageData ?? '').trim())
+    if (!m) return false
+    const bytes = Buffer.from(m[2], 'base64')
+    if (bytes.length === 0 || bytes.length > 10 * 1024 * 1024) return false
+    await mkdir(dir, { recursive: true })
+    await writeFile(filePath, bytes)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
@@ -27,6 +64,7 @@ export async function POST(req: NextRequest) {
     }
     const savedServerMs = Math.floor(Number(body.savedServerMs) || 0)
     const rowLastSeenMs = Math.floor(Number(body.rowLastSeenMs) || 0)
+    const savedEpoch = String(body.savedEpoch ?? '').trim()
 
     const { stats: row } = await ensurePlayer({
       id: String(body.playerId ?? ''),
@@ -36,17 +74,22 @@ export async function POST(req: NextRequest) {
       tzOffset: tzFromReq(req),
     })
 
-    // База сброшена, если строка моложе бэкапа (пересоздана с нуля) ИЛИ её
+    // База сброшена, если строка моложе бэкапа (пересоздана с нуля), ИЛИ её
     // lastSeen на момент запроса state был сильно старше бэкапа (базу откатили
     // к старой копии проекта вместе с db-файлом — createdAt при этом старый и
-    // первый признак не срабатывает). Свидетельство lastSeen присылает клиент:
-    // сам вызов state уже «освежил» lastSeen, перечитывать строку бессмысленно.
+    // первый признак не срабатывает), ИЛИ сменилась «эпоха» базы — самый
+    // надёжный признак: деплой перезаливает файл БД целиком, маркер выживших
+    // строк (например, из дев-базы) может обмануть оба штампа, а эпоху — нет.
+    // Свидетельство lastSeen присылает клиент: сам вызов state уже «освежил»
+    // lastSeen, перечитывать строку бессмысленно.
     const freshRow = row.createdAt.getTime() > savedAtMs + 2000
     const frozenRow = savedServerMs > 0 && rowLastSeenMs > 0 && rowLastSeenMs < savedServerMs - 90_000
-    if (!freshRow && !frozenRow) {
+    const currentEpoch = await ensureDbEpoch()
+    const epochChanged = savedEpoch.length > 0 && savedEpoch !== currentEpoch
+    if (!freshRow && !frozenRow && !epochChanged) {
       return NextResponse.json({
         restored: false,
-        stats: { ...toPublicPlayerDto(row), serverNowMs: Date.now() },
+        stats: { ...toPublicPlayerDto(row), serverNowMs: Date.now(), dbEpoch: currentEpoch },
       })
     }
 
@@ -93,30 +136,76 @@ export async function POST(req: NextRequest) {
       },
     })
 
-    // Склад булочек: пересоздаём слоты и возвращаем желания из бэкапа
+    // Склад булочек: пересоздаём слоты и возвращаем желания из бэкапа.
+    // Восстанавливаем и булочки за соперничество (индексы 1000+): их желания
+    // иначе исчезли бы при деплое навсегда.
     try {
       const buns = await ensureBuns(row.id)
       const backupBuns = Array.isArray(body.buns) ? (body.buns as Record<string, unknown>[]) : []
       const byIndex = new Map(buns.map((b) => [b.index, b]))
       for (const bb of backupBuns) {
-        const target = byIndex.get(clampInt(bb.index, 1, 4))
-        if (!target) continue
+        const index = clampInt(bb.index, 1, 100_000)
         const giftText = String(bb.giftText ?? '').slice(0, 300)
         const giftState = String(bb.giftState ?? '') === 'RECEIVED' ? 'RECEIVED' : 'WISH'
-        if (target.giftText === giftText && target.giftState === giftState) continue
-        await db.galinasBun.update({
-          where: { id: target.id },
-          data: { giftText, giftState, giftUpdatedAt: new Date() },
-        })
+        const target = byIndex.get(index)
+        if (target) {
+          if (target.giftText === giftText && target.giftState === giftState) continue
+          await db.galinasBun.update({
+            where: { id: target.id },
+            data: { giftText, giftState, giftUpdatedAt: new Date() },
+          })
+          continue
+        }
+        // Слот не существует: для rivalry-булочек пересоздаём строку целиком
+        // (ensureBuns создаёт только слоты 1–4). Слоты 1–4 вне диапазона склада
+        // не восстанавливаем — мусорные индексы из бэкапа отбрасываем.
+        if (index < RIVALRY_BUN_INDEX_BASE) continue
+        await db.galinasBun.create({
+          data: { playerId: row.id, index, source: 'rivalry', giftText, giftState },
+        }).catch(() => undefined)
       }
     } catch {
       // булочки не критичны — профиль уже восстановлен
     }
 
+    // Кастомные аватарки магазина: возвращаем товары и файлы картинок из бэкапа.
+    // После сброса базы пропадают и строки ShopAvatar, и файлы в public/ —
+    // без этого купленная аватарка не отобразилась бы даже при восстановленном
+    // инвентаре. Восстанавливаем только те товары, что есть в бэкапе устройства.
+    try {
+      const backupAvatars = Array.isArray(body.shopAvatars) ? (body.shopAvatars as Record<string, unknown>[]) : []
+      for (const item of backupAvatars) {
+        const url = String(item.url ?? '')
+        if (!url.startsWith(CUSTOM_PREFIX)) continue
+        const name = String(item.name ?? 'Кастомный аватар')
+          .replace(/[\r\n\t]+/g, ' ')
+          .trim()
+          .slice(0, 40) || 'Кастомный аватар'
+        const price = clampInt(item.price, 1, 1_000_000)
+        const imageData = String(item.imageData ?? '').slice(0, 8_000_000)
+        const existing = await db.shopAvatar.findUnique({ where: { url } })
+        const row2 = existing
+          ? await db.shopAvatar.update({
+              where: { url },
+              data: { name, price, ...(imageData ? { imageData } : {}) },
+            })
+          : await db.shopAvatar.create({
+              data: { url, name, price, ...(imageData ? { imageData } : {}) },
+            })
+        // Файл пропал при деплое (папка public уезжает с пакетом) — пишем обратно
+        // из base64-копии, иначе аватар не отобразится по своему url.
+        if (imageData) {
+          await writeAvatarFileFromDataUrl(row2.url, imageData)
+        }
+      }
+    } catch {
+      // аватарки не критичны — профиль и булочки уже восстановлены
+    }
+
     const fresh = await db.playerStats.findUnique({ where: { id: row.id } })
     return NextResponse.json({
       restored: true,
-      stats: { ...toPublicPlayerDto(fresh ?? updated), serverNowMs: Date.now() },
+      stats: { ...toPublicPlayerDto(fresh ?? updated), serverNowMs: Date.now(), dbEpoch: currentEpoch },
     })
   } catch (e) {
     console.error('[player/restore] failed:', e)

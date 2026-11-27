@@ -82,6 +82,15 @@ export async function POST(req: NextRequest) {
       data.bips = clampInt(body.bips, 0, 100_000)
       // Рекорд бипок не может быть меньше текущего количества бипок — подтягиваем
       data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.bips)
+      // Бипки показываются только при живой серии учёбы (эффективный расчёт).
+      // God прописывает бипки без стрика — обновляем lastStudyDay на «сегодня»
+      // ученика, иначе поставленное значение сразу показалось бы нулём.
+      if (data.bips > 0) {
+        const tz = Number.isFinite(Number(row.tzOffsetMinutes))
+          ? Math.max(-840, Math.min(840, Math.floor(Number(row.tzOffsetMinutes) || 0)))
+          : 0
+        data.lastStudyDay = dayKey(new Date(Date.now() - tz * 60_000))
+      }
     }
     if (body.studyStreak !== undefined) {
       data.studyStreak = clampInt(body.studyStreak, 0, 100_000)

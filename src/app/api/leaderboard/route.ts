@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { effectiveBunsEarned, effectiveStudyStreak } from '@/lib/server/players'
+import { effectiveBips, effectiveBunsEarned, effectiveStudyStreak } from '@/lib/server/players'
 
 // GET /api/leaderboard?mode=ranked|rating|xp|bips|bipsBest|units|words — таблица лидеров
 const MODES = ['ranked', 'rating', 'xp', 'bips', 'bipsBest', 'units', 'words'] as const
@@ -50,8 +50,9 @@ export async function GET(req: NextRequest) {
   // старше вчерашнего) отфильтровываются и сортируются по effectiveStudyStreak
   // ниже. В БД их НЕ затираем: догруженная «задним числом» бипка (очередь
   // недоставленных отметок при сбое сети) должна уметь продолжить серию —
-  // для этого серверу нужен настоящий lastStudyDay. bips/bestStudyStreak/
-  // bunsEarned по правилам не сбрасываются вовсе.
+  // для этого серверу нужен настоящий lastStudyDay. Рекорд (bestStudyStreak)
+  // и булочки по правилам не сбрасываются вовсе; бипки на показе считаются
+  // по живой серии (effectiveBips).
 
   // Вкладка «Бипки» (текущая серия): оставляем только живые стрики — у кого серия
   // слетела из-за пропущенного дня, место в списке не занимают (их рекорд виден
@@ -93,10 +94,10 @@ export async function GET(req: NextRequest) {
         mmr: p.mmr,
         demotionShield: p.demotionShield,
         promo: promoBestOf === 3 || promoBestOf === 5 ? { bestOf: promoBestOf, wins: p.promoWins, losses: p.promoLosses } : null,
-        // эффективный стрик: пропущенный день обнуляет серию даже без захода игрока
+        // эффективные стрик и бипки: пропущенный день обнуляет серию даже без захода игрока
         studyStreak: effectiveStudyStreak(p),
         bestStudyStreak: p.bestStudyStreak,
-        bips: p.bips,
+        bips: effectiveBips(p),
         unitsCompleted: p.unitsCompleted,
         wordsLearned: p.wordsLearned,
         bunsCount: bunsById.get(p.id) ?? 0,

@@ -1326,15 +1326,15 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
         if (res.bun) {
           const awarded = bunKind(res.bun.index)
           setBunAwarded(res.bun)
-          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Стрик: ${res.streak} дней подряд`)
+          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Бипок: ${res.streak} подряд`)
           toast({
             title: `${awarded.emoji} ${awarded.name} — ваша!`,
             description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
           })
         } else if (res.countedToday) {
-          setStudyNote(`⚡ Бипка за сегодня! Стрик: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
+          setStudyNote(`⚡ Бипка за сегодня! Бипок: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
         } else {
-          setStudyNote(`⚡ Бипка за сегодня уже получена · стрик: ${res.streak}`)
+          setStudyNote(`⚡ Бипка за сегодня уже получена · бипок: ${res.streak}`)
         }
       })
       .catch(() => {

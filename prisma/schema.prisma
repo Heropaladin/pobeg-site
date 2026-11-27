@@ -242,6 +242,9 @@ model ShopAvatar {
   url       String   @unique // публичный путь «/avatars/custom/<файл>»
   name      String   @default("Кастомный аватар")
   price     Int      @default(500) // цена в XP
+  imageData String   @default("") // копия картинки в base64 (data URL): после сброса базы
+  // (деплой) файлы public/avatars/custom/ пропадают — аватарку восстанавливаем
+  // из клиентского бэкапа вместе с этой копией, и файл пишется обратно на диск.
   createdAt DateTime @default(now())
 }
 

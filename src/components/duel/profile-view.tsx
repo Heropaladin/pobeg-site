@@ -22,6 +22,7 @@ import { useGodMode } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
+import { captureShopAvatarsBackup } from '@/lib/stats-backup'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView, CatRing } from './player-avatar'
@@ -118,11 +119,33 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   useEffect(() => {
     if (!mounted) return
     let alive = true
+    // Купленные аватарки магазина — в защитный бэкап (с копиями картинок):
+    // после сброса базы (деплой) файлы и строки товаров пропадают, и восстановить
+    // покупку можно только из этого localStorage-бэкапа.
+    const backupOwnedShopAvatars = (items: CustomShopAvatar[]) => {
+      const owned = new Set(usePlayer.getState().profile.ownedItems)
+      const targets = items.filter((i) => owned.has(`custom-${i.id}`)).slice(0, 8)
+      if (targets.length === 0) return
+      Promise.all(
+        targets.map(async (i) => {
+          let imageData = ''
+          try {
+            imageData = (await api.getShopAvatarImage(i.id)).dataUrl
+          } catch {
+            imageData = ''
+          }
+          return { id: i.id, url: i.url, name: i.name, price: i.price, imageData }
+        }),
+      )
+        .then((items2) => captureShopAvatarsBackup(items2))
+        .catch(() => undefined)
+    }
     const loadCustomShop = () => {
       api
         .listShopAvatars()
         .then((res) => {
           if (alive) setCustomShop(res.items)
+          backupOwnedShopAvatars(res.items)
         })
         .catch(() => undefined)
     }
@@ -131,13 +154,14 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       .then((res) => applyServerStats(res.stats))
       .catch(() => undefined)
     loadCustomShop()
-    // God-панель могла опубликовать/убрать товар — перечитываем каталог без перезагрузки
+    // God-панель могла опубликовать/убрать товар, покупка могла добавиться в инвентарь —
+    // перечитываем каталог без перезагрузки (и заодно обновляем бэкап)
     window.addEventListener('shop-avatars-changed', loadCustomShop)
     return () => {
       alive = false
       window.removeEventListener('shop-avatars-changed', loadCustomShop)
     }
-    
+
   }, [mounted])
 
   // Весь каталог: кастомные аватарки (свежие первыми) + статичные товары
@@ -171,6 +195,10 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         if (item?.type === 'frame') updateProfile({ frame: itemId })
         if (item?.type === 'fx') updateProfile({ victoryFx: itemId })
         if (item?.type === 'avatar') updateProfile({ avatar: item.data })
+        // Покупка — сразу в бэкап аватарок (инвентарь мог обновиться прямо перед деплоем)
+        if (item?.type === 'avatar' && itemId.startsWith('custom-')) {
+          window.dispatchEvent(new Event('shop-avatars-changed'))
+        }
         toast({ title: 'Покупка совершена!', description: `${item?.name} — теперь доступно` })
       } catch (e) {
         toast({
@@ -395,8 +423,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Побед" value={profile.duelsWon} emoji="🏆" />
         <StatCard label="Спринт-рекорд" value={profile.bestSpeedrun} emoji="⏱" />
         <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
-        <StatCard label="Бипок всего" value={profile.bips} emoji="⚡" />
-        <StatCard label="Стрик учёбы" value={profile.studyStreak} emoji="📅" />
+        <StatCard label="Бипки" value={profile.bips} emoji="⚡" />
         <StatCard label="Рекорд бипок" value={profile.bestStudyStreak} emoji="🏆" />
         <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
@@ -449,17 +476,17 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
             <span aria-hidden>🥐</span> Склад булочек Галлины{' '}
             <span className="text-sm font-bold text-gray-400">({buns?.filter((b) => b.unlocked).length ?? 0}/{BUN_SLOTS})</span>
           </h2>
-          {profile.studyStreak > 0 && (
+          {profile.bips > 0 && (
             <span className="rounded-full bg-orange-100 px-3 py-1 text-sm font-black text-orange-600">
-              ⚡ стрик: {profile.studyStreak} · до булочки: {daysToNextBun(profile.studyStreak, profile.bunsEarned)}
+              ⚡ бипки: {profile.bips} · до булочки: {daysToNextBun(profile.studyStreak, profile.bunsEarned)}
             </span>
           )}
         </div>
         <p className="mb-2 text-xs font-semibold text-gray-500">
-          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡. Каждые {BUN_STREAK_AT} бипок подряд на склад
-          попадает новая булочка: Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури. Пока булочка серая — она ещё не
-          открыта, а по мере стрика картинка заполняется цветом. Награду (подарок) можно выбрать сразу для любой булочки — и
-          менять выбор, когда захотите.
+          Проходите юнит каждый день: за каждый день без пропусков — одна бипка ⚡ (пропустите день — бипки сбросятся).
+          Каждые {BUN_STREAK_AT} бипок подряд на склад попадает новая булочка: Пышка-упружка, Сердечная, Подтянутая плюшка,
+          Персик в глазури. Пока булочка серая — она ещё не открыта, а по мере серии картинка заполняется цветом. Награду
+          (подарок) можно выбрать сразу для любой булочки — и менять выбор, когда захотите.
         </p>
         {buns === null ? (
           <div className="rounded-2xl border border-orange-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
