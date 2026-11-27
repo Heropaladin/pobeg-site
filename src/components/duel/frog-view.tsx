@@ -17,8 +17,18 @@ import {
   type FrogStateDto,
 } from '@/lib/frog'
 import { FrogDeathScene, FrogScene, OlyaPeek } from './frog-scene'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { sfx } from '@/lib/sound'
-import { BookOpen, Dices, Loader2, X } from 'lucide-react'
+import { BookOpen, Dices, Egg, Loader2, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары «русское — английское» и кормит ими лягушку, чтобы
@@ -168,6 +178,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const [countdown, setCountdown] = useState<number | null>(null)
   const [dictOpen, setDictOpen] = useState(false)
   const [runError, setRunError] = useState('') // ошибка старта забега (экран new/dead)
+  // Диалог «новая лягушка»: бросить живую лягушку и завести новую (force-рестарт)
+  const [newFrogOpen, setNewFrogOpen] = useState(false)
+  const [newFrogName, setNewFrogName] = useState(() => pickName())
   const enRef = useRef<HTMLInputElement | null>(null)
   const ruRef = useRef<HTMLInputElement | null>(null)
 
@@ -265,19 +278,34 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   }, [loadState, phase])
 
   // ── Создание забега (новая лягушка или рестарт после смерти) ───────────────
-  const startRun = useCallback(async () => {
+  // opts.force — бросить живую лягушку и завести новую: сервер завершит забег
+  // как смерть (+1), дни и словарь сбросятся, рекорды останутся.
+  const startRun = useCallback(async (opts?: { force?: boolean; frogName?: string }) => {
     setBusy(true)
     setRunError('')
     try {
-      const res = await api.createFrogRun({ playerId: profile.id, frogName: newName, tzOffset, name: profile.name, avatar: profile.avatar })
+      const res = await api.createFrogRun({
+        playerId: profile.id,
+        frogName: opts?.frogName ?? newName,
+        force: opts?.force === true ? true : undefined,
+        tzOffset,
+        name: profile.name,
+        avatar: profile.avatar,
+      })
       if (!mountedRef.current) return
       applyServerStats(res.stats)
       setState(res.state)
       captureFrogBackup(profile.id, res.state)
       setPhase('game')
       setCelebrate(null)
+      setNewFrogOpen(false)
       sfx.start()
-      setBubble({ text: 'Привет! Я — ' + res.state.frogName + '. Покормите меня словами, и я сбегу от Оли!', tone: 'info' })
+      setBubble({
+        text: opts?.force
+          ? `Привет! Я — ${res.state.frogName}. Новый забег — новые слова! Покормите меня, и я сбегу от Оли.`
+          : `Привет! Я — ${res.state.frogName}. Покормите меня словами, и я сбегу от Оли!`,
+        tone: 'info',
+      })
     } catch (e) {
       if (mountedRef.current) {
         setRunError(e instanceof Error ? e.message : 'Не удалось начать забег')
@@ -554,6 +582,20 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           </span>
         </button>
 
+        {/* Новая лягушка: бросить текущий забег и завести нового питомца (на всех экранах) */}
+        <button
+          type="button"
+          onClick={() => {
+            setNewFrogName(pickName())
+            setNewFrogOpen(true)
+          }}
+          aria-label="Завести новую лягушку"
+          title="Завести новую лягушку"
+          className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl border-slate-400/30 text-slate-200 hover:bg-slate-700/50 sm:order-last ${PANEL}`}
+        >
+          <Egg className="h-5 w-5" />
+        </button>
+
         {/* Прогресс дня + эволюция. На узких экранах уходит второй строкой на всю ширину */}
         <div className={`relative w-full min-w-0 rounded-xl border-slate-400/30 px-3 py-2 sm:w-auto sm:max-w-xl sm:flex-1 sm:px-4 sm:py-2.5 ${PANEL}`}>
           <div className="flex items-center justify-between gap-2">
@@ -704,6 +746,62 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           </aside>
         </div>
       )}
+
+      {/* ── Диалог «новая лягушка»: подтверждение бросить текущий забег ── */}
+      <AlertDialog open={newFrogOpen} onOpenChange={setNewFrogOpen}>
+        <AlertDialogContent className="max-w-md rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-amber-300">Завести новую лягушку?</AlertDialogTitle>
+            <AlertDialogDescription className="text-slate-300">
+              {state.frogName} останется у Оли: забег завершится (смерть +1), дни и словарный запас сбросятся. Рекорд слов
+              и побеги останутся.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <label htmlFor="new-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+              Имя новой лягушки
+            </label>
+            <div className="flex gap-2">
+              <Input
+                id="new-frog-name"
+                value={newFrogName}
+                onChange={(e) => setNewFrogName(e.target.value)}
+                maxLength={60}
+                placeholder="Например, Ква"
+                className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && newFrogName.trim() && !busy) void startRun({ force: true, frogName: newFrogName })
+                }}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setNewFrogName(pickName())}
+                className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+                aria-label="Случайное имя"
+                title="Случайное имя"
+              >
+                <Dices className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={busy}
+              className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
+            >
+              Оставить {state.frogName}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => void startRun({ force: true, frogName: newFrogName })}
+              disabled={busy || !newFrogName.trim()}
+              className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
+            >
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Завести новую'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* ── Оверлей празднования побега ── */}
       {celebrate && (

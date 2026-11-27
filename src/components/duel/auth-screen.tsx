@@ -5,10 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { authenticate } from '@/lib/account'
+import { authenticate, startFreshProfile } from '@/lib/account'
 import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2, LogIn, ShieldCheck, UserPlus } from 'lucide-react'
+import { Loader2, LogIn, RotateCcw, ShieldCheck, UserPlus } from 'lucide-react'
 import { GameLogo } from './game-logo'
 
 type AuthMode = 'create' | 'login'
@@ -33,6 +33,11 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // Ошибка «профиль уже привязан к аккаунту …»: показываем аварийный выход —
+  // «Начать с чистого профиля» (устройство отвязывается от серверной строки,
+  // старый аккаунт остаётся на сервере, и можно завести новый).
+  const [boundBlocked, setBoundBlocked] = useState(false)
+  const [cleanBusy, setCleanBusy] = useState(false)
 
   // При каждом открытии диалога подставляем желаемый режим (Регистрация / Войти)
   useEffect(() => {
@@ -45,11 +50,26 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
   const switchMode = (next: AuthMode) => {
     setMode(next)
     setError('')
+    setBoundBlocked(false)
+  }
+
+  // Чистый профиль: новый пустой playerId на этом устройстве + выход из аккаунта.
+  // Перезагружаем страницу — это самый надёжный способ пересобрать все сторы
+  // и бэкапы вокруг нового профиля.
+  const runFreshProfile = () => {
+    setCleanBusy(true)
+    try {
+      startFreshProfile()
+    } catch {
+      // localStorage недоступен — всё равно перезагрузимся
+    }
+    window.setTimeout(() => window.location.reload(), 400)
   }
 
   const submit = async () => {
     setBusy(true)
     setError('')
+    setBoundBlocked(false)
     const beforeId = usePlayer.getState().profile.id
     try {
       const res = await authenticate({ username, password, mode: mode === 'create' ? 'link' : 'login' })
@@ -64,7 +84,9 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
       setPassword('')
       if (variant === 'dialog') onOpenChange?.(false)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось выполнить вход')
+      const msg = e instanceof Error ? e.message : 'Не удалось выполнить вход'
+      setError(msg)
+      if (msg.includes('привязан')) setBoundBlocked(true)
     } finally {
       setBusy(false)
     }
@@ -125,6 +147,17 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
         />
       </div>
       {error && <div className="text-xs font-bold text-red-500">{error}</div>}
+      {boundBlocked && (
+        <Button
+          variant="outline"
+          onClick={runFreshProfile}
+          disabled={cleanBusy}
+          className="h-11 w-full rounded-2xl border-orange-300 bg-orange-50 font-black text-orange-600 hover:bg-orange-100"
+        >
+          {cleanBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <RotateCcw className="mr-1 h-4 w-4" />}
+          Начать с чистого профиля
+        </Button>
+      )}
       <Button
         onClick={() => void submit()}
         disabled={busy || username.trim().length < 2 || password.length < 4}

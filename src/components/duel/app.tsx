@@ -77,6 +77,12 @@ export default function App() {
             description: `Профиль «${sync.username}» снова закреплён за устройством, прогресс возвращён.`,
           })
         }
+        if (alive && sync?.deleted) {
+          toast({
+            title: 'Аккаунт удалён',
+            description: `Профиль «${sync.username}» удалён с сервера — играем без аккаунта. Новый можно создать в Профиле или Настройках.`,
+          })
+        }
       } catch {
         // авто-вход не критичен — работаем как гость
       } finally {

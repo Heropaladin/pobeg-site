@@ -22,9 +22,9 @@ import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { usePlayer } from '@/lib/player'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
-import { authenticate, logoutAccount, saveAuth, useAuthState } from '@/lib/account'
+import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, CloudCog, Download, FlaskConical, KeyRound, Loader2, LogOut, LogIn, ShieldCheck, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
+import { BadgeCheck, CloudCog, Download, FlaskConical, KeyRound, Loader2, LogOut, LogIn, RotateCcw, ShieldCheck, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
 
 // Тестовый профиль из GET /api/player/god
 interface TestPlayerInfo {
@@ -58,6 +58,21 @@ export function SettingsView() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [changeBusy, setChangeBusy] = useState(false)
   const [changeError, setChangeError] = useState('')
+  // «Начать с чистого профиля»: устройство отвязывается от серверной строки
+  // (профиль остаётся на сервере, вход по имени и паролю) и получает новый
+  // пустой профиль — иначе сервер не даёт создать новый аккаунт на профиле,
+  // уже привязанном к другому логину.
+  const [freshBusy, setFreshBusy] = useState(false)
+
+  const runFreshProfile = () => {
+    setFreshBusy(true)
+    try {
+      startFreshProfile()
+    } catch {
+      // localStorage недоступен — всё равно перезагрузимся
+    }
+    window.setTimeout(() => window.location.reload(), 400)
+  }
   // ── God-режим + уборка тестовых профилей ──
   // Доступен ТОЛЬКО аккаунту Li: у остальных игроков карточка не отображается,
   // а сервер отклоняет god-запросы без его учётных данных (403).
@@ -345,6 +360,39 @@ export function SettingsView() {
                     ? 'Аккаунт закрепляется за текущим профилем этого устройства: весь заработанный прогресс сохраняется. Запишите имя и пароль — они понадобятся на другом телефоне или компьютере.'
                     : 'Прогресс этого устройства заменится на сохранённый прогресс аккаунта (XP, бипки, булочки, ранг). История дуэлей остаётся на устройстве.'}
                 </div>
+                {accountMode === 'create' && (
+                  <AlertDialog>
+                    <AlertDialogTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        disabled={freshBusy}
+                        className="h-9 w-full rounded-2xl text-xs font-bold text-gray-400 hover:bg-orange-50 hover:text-orange-600"
+                      >
+                        {freshBusy ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="mr-1 h-3.5 w-3.5" />}
+                        Профиль привязан к другому аккаунту? Начать с чистого
+                      </Button>
+                    </AlertDialogTrigger>
+                    <AlertDialogContent className="max-w-md rounded-3xl">
+                      <AlertDialogHeader>
+                        <AlertDialogTitle>Начать с чистого профиля?</AlertDialogTitle>
+                        <AlertDialogDescription>
+                          Устройство отвяжется от серверного профиля и получит новый пустой: XP, бипки, булочки и пройденные
+                          юниты на этом устройстве обнулятся. Старый профиль и его аккаунт останутся на сервере — войти в них
+                          можно по имени и паролю. После перезагрузки сможете создать новый аккаунт с любым именем.
+                        </AlertDialogDescription>
+                      </AlertDialogHeader>
+                      <AlertDialogFooter>
+                        <AlertDialogCancel className="rounded-2xl font-bold">Отмена</AlertDialogCancel>
+                        <AlertDialogAction
+                          onClick={runFreshProfile}
+                          className="rounded-2xl bg-orange-500 font-black text-white hover:bg-orange-600"
+                        >
+                          Начать заново
+                        </AlertDialogAction>
+                      </AlertDialogFooter>
+                    </AlertDialogContent>
+                  </AlertDialog>
+                )}
               </div>
             </div>
           )}

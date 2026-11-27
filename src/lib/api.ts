@@ -522,8 +522,9 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  // Новый забег: выбор имени (после смерти — рестарт забега)
-  createFrogRun: (data: { playerId: string; frogName: string; tzOffset: number; name?: string; avatar?: string }) =>
+  // Новый забег: выбор имени (после смерти — рестарт забега).
+  // force: true — бросить живую лягушку и завести новую (забег завершится как смерть).
+  createFrogRun: (data: { playerId: string; frogName: string; tzOffset: number; name?: string; avatar?: string; force?: boolean }) =>
     json<{ state: FrogStateDto; stats: ServerStats }>('/api/frog/create', {
       method: 'POST',
       body: JSON.stringify(data),

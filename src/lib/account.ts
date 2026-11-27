@@ -14,6 +14,7 @@
 import { create } from 'zustand'
 import { api } from './api'
 import { applyServerStats, usePlayer } from './player'
+import { readStatsBackup } from './stats-backup'
 
 export interface StoredAuth {
   username: string
@@ -127,6 +128,10 @@ export interface AuthResult {
  * из Профиля, форма в Настройках). mode 'link' — закрепить аккаунт за текущим
  * профилем (регистрация), mode 'login' — вход по паре имя+пароль.
  * После успеха сохраняет пару в localStorage и обновляет реактивный стор.
+ *
+ * После выхода из удалённого аккаунта (syncAccountOnLaunch) бэкап статистики
+ * старого профиля остаётся в localStorage, но принадлежит другому id —
+ * восстановиться им новый профиль не может (api.playerState сверяет id бэкапа).
  */
 export async function authenticate(params: {
   username: string
@@ -154,11 +159,24 @@ export function logoutAccount(): void {
   useAuthState.getState().setAuth(null)
 }
 
+/**
+ * «Начать с чистого профиля»: устройство отвязывается от серверной строки и
+ * получает новый пустой профиль. Нужна, когда профиль на сервере привязан к
+ * чужому/старому аккаунту, а владелец устройства хочет завести СВОЙ новый
+ * аккаунт: без этого сервер отвечал «профиль уже привязан к «…»» и заблокировал
+ * регистрацию. Старый аккаунт остаётся на сервере — вход по имени и паролю.
+ */
+export function startFreshProfile(): void {
+  logoutAccount()
+  usePlayer.getState().resetProfileFresh()
+}
+
 export interface AccountSyncResult {
   username: string
   playerId: string
   recovered: boolean // true — аккаунт пересоздан после сброса серверной базы
   switched: boolean // true — устройство переключилось на другой профиль (вход с нового устройства)
+  deleted?: boolean // true — аккаунт удалён с сервера (не воскрешаем): устройство вышло в гости
 }
 
 /**
@@ -166,6 +184,15 @@ export interface AccountSyncResult {
  * - Есть сохранённый аккаунт → логиним; если база пересоздавалась и аккаунт
  *   исчез — пересоздаём его под текущий профиль этого устройства.
  * - Аккаунта нет → ничего не делаем (гостевой режим, как раньше).
+ *
+ * ВАЖНО про «аккаунт не найден»: это происходит в двух разных ситуациях —
+ * 1) деплой с перезаливкой базы (аккаунты исчезли у ВСЕХ) — тогда аккаунт
+ *    воскрешаем (самовосстановление, эпоха базы сменилась);
+ * 2) аккаунт удалён намеренно (god-режим) — тогда воскрешать НЕЛЬЗЯ: игрок
+ *    удалил аккаунт, чтобы начать заново, а он возвращался при каждом запуске,
+ *    и новый аккаунт на этом профиле создать было невозможно («профиль уже
+ *    привязан к «…»»). Различаем по «эпохе» базы: сменилась — деплой,
+ *    та же — удаление. После удаления устройство выходит в гостевой режим.
  */
 export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
   if (typeof window === 'undefined') return null
@@ -190,7 +217,28 @@ export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
       // неверный пароль и т.п. — не выходим из аккаунта, просто пропускаем авто-вход
       return null
     }
-    // Аккаунт исчез (база пересоздавалась) — пересоздаём под текущий playerId.
+    // Аккаунт исчез. Почему: деплой с перезаливкой базы или намеренное удаление?
+    // Сравниваем «эпоху» базы из localStorage-бэкапа с текущей серверной: сменилась —
+    // база пересоздавалась (деплой), та же — аккаунт удалили намеренно.
+    const savedEpoch = readStatsBackup()?.dbEpoch ?? ''
+    let wiped = false
+    if (savedEpoch) {
+      try {
+        const { epoch } = await api.getDbEpoch()
+        wiped = Boolean(epoch) && epoch !== savedEpoch
+      } catch {
+        // сервер недоступен — считаем удалением и не воскрешаем (безопаснее:
+        // при деплое статистику всё равно вернёт restore из бэкапа)
+      }
+    }
+    if (!wiped) {
+      // Аккаунт удалён намеренно — не воскрешаем: выходим на этом устройстве.
+      // Серверная строка профиля пересоздастся чистой (без username), и на ней
+      // можно создать новый аккаунт с любым именем — включая прежнее.
+      logoutAccount()
+      return { username: auth.username, playerId: before, recovered: false, switched: false, deleted: true }
+    }
+    // База пересоздавалась (деплой) — пересоздаём аккаунт под текущий playerId.
     // Статистику серверу вернёт restore из localStorage-бэкапа при первом playerState.
     const profile = usePlayer.getState().profile
     const res = await api.authAccount({

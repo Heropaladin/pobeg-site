@@ -164,6 +164,7 @@ interface PlayerState {
   mistakes: MistakeEntry[]
   updateProfile: (patch: Partial<Profile>) => void
   updateSettings: (patch: Partial<Settings>) => void
+  resetProfileFresh: () => void
   addXp: (n: number) => void
   registerSolo: (correct: number, total: number) => void
   registerDuel: (won: boolean) => void
@@ -261,6 +262,18 @@ export const usePlayer = create<PlayerState>()(
             frame: s.profile.frame,
             victoryFx: s.profile.victoryFx,
           },
+        })),
+      // «Начать с чистого профиля»: НОВЫЙ playerId + пустая статистика. Старый
+      // профиль остаётся на сервере (вход по имени и паролю), а устройство
+      // отвязывается от него — иначе сервер не даст создать новый аккаунт на
+      // профиле, уже привязанном к другому логину. Настройки устройства
+      // (звук, таймеры) сохраняем — они к аккаунту не привязаны.
+      resetProfileFresh: () =>
+        set((s) => ({
+          profile: { ...DEFAULT_PROFILE, id: makeId() },
+          history: [],
+          mistakes: [],
+          settings: s.settings,
         })),
       addHistory: (entry) =>
         set((s) => ({ history: [entry, ...s.history.filter((h) => h.id !== entry.id)].slice(0, 20) })),

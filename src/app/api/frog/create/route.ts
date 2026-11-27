@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createFrogRun } from '@/lib/server/frog'
 
 // POST /api/frog/create — новый забег: выбор имени лягушки.
-// Если лягушка жива, новый забег не заводится (возвращается текущая).
+// Если лягушка жива, новый забег не заводится (возвращается текущая) —
+// кроме случая force: игрок бросает живую лягушку ради новой (забег
+// завершается как смерть, рекорды остаются).
 // После смерти этот же вызов рестартует забег: слова/день/норма сбрасываются,
 // рекорды (deaths, bestTotalWords) остаются.
 export async function POST(req: NextRequest) {
@@ -16,6 +18,7 @@ export async function POST(req: NextRequest) {
       avatar: body.avatar ? String(body.avatar) : undefined,
       frogName: String(body.frogName ?? ''),
       tzOffset: Number(body.tzOffset ?? 0),
+      force: body.force === true,
     })
     return NextResponse.json(result)
   } catch (e) {

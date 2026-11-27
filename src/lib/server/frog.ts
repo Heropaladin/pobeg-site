@@ -120,6 +120,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
           dayNumber: { increment: 1 },
           dailyNorm: nextNorm,
           fedToday: 0,
+          escapes: { increment: 1 }, // успешный побег: счётчик растёт каждый выполненный день
           lastDayKey: today,
         },
       })
@@ -216,6 +217,7 @@ export async function createFrogRun(params: {
   avatar?: string
   frogName: string
   tzOffset: number
+  force?: boolean // завести новую лягушку, даже если текущая жива (забег завершится как смерть)
 }): Promise<{ state: FrogStateDto; stats: PlayerStatsDto }> {
   const { stats } = await ensurePlayer({
     id: params.playerId,
@@ -226,9 +228,14 @@ export async function createFrogRun(params: {
   const tz = clampTz(params.tzOffset)
   const cleanName = cleanFrogName(params.frogName)
   const today = frogLocalDayKey(Date.now(), tz)
-  const existing = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  let existing = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  if (existing) {
+    // Сначала закрываем «висящий» вчерашний день (побег/смерть на сервере):
+    // судьба забега решается здесь, а не в момент нажатия кнопки.
+    existing = (await resolveDay(existing, Date.now())).row
+  }
 
-  if (existing && existing.alive && existing.lastDayKey) {
+  if (existing && existing.alive && existing.lastDayKey && !params.force) {
     // Живая лягушка есть — новый забег не заводим, возвращаем её
     return { state: frogStateDto(existing), stats: toPublicPlayerDto(stats) }
   }
@@ -252,7 +259,13 @@ export async function createFrogRun(params: {
     return { state: frogStateDto(created), stats: toPublicPlayerDto(stats) }
   }
 
-  // Рестарт после смерти: слова, день и имя сбрасываются; рекорды остаются
+  // Рестарт забега. Два пути:
+  // 1) лягушка погибла — обычный рестарт после смерти;
+  // 2) force: игрок бросает ЖИВУЮ лягушку ради новой — брошенный забег
+  //    завершаем как смерть (Оля настигла оставленную лягушку), иначе кнопкой
+  //    «новая лягушка» можно было бы обнулять любой неудачный день без потерь.
+  // Слова, день и имя сбрасываются; рекорды остаются честными.
+  const wasAlive = Boolean(existing.alive)
   const restarted = await db.frogEscape.update({
     where: { playerId: params.playerId },
     data: {
@@ -263,6 +276,12 @@ export async function createFrogRun(params: {
       fedToday: 0,
       totalWords: 0,
       escapes: 0,
+      ...(wasAlive
+        ? {
+            deaths: { increment: 1 },
+            bestTotalWords: Math.max(existing.bestTotalWords, existing.totalWords),
+          }
+        : {}),
       fedWords: [],
       lastDayKey: today,
       tzOffsetMinutes: tz,
