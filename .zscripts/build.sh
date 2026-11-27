@@ -150,6 +150,10 @@ PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
 PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
     bash "$SCRIPT_DIR/database-runtime-build.sh"
 
+# Скрипт аддитивной синхронизации схемы: постоянная база прода достраивается
+# до свежей схемы пакета при каждом запуске (start.sh), без потери данных.
+cp "$SCRIPT_DIR/db-schema-sync.mjs" "$BUILD_DIR/db-schema-sync.mjs"
+
 # 复制 Caddyfile（如果存在）
 if [ -f "Caddyfile" ]; then
     echo "  - 复制 Caddyfile"

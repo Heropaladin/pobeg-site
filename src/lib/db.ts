@@ -22,10 +22,15 @@ function resolveDatabaseUrl(): string {
 
   // Корень проекта, зашитый на этапе сборки (работает при любом cwd),
   // затем обычный cwd (bun run start всегда запускается из корня проекта).
+  // Постоянная база прода (/app/data/custom.db) — создаётся start.sh один раз
+  // и переживает деплои; seed.db — сид из пакета. Кандидаты проверяются по
+  // порядку, используется первый существующий файл.
   const projectRoot = process.env.NEXT_PROJECT_ROOT || process.cwd()
   const candidates = [
+    '/app/data/custom.db',
     path.join(projectRoot, 'db', 'custom.db'),
     path.join(process.cwd(), 'db', 'custom.db'),
+    path.join(process.cwd(), 'db', 'seed.db'),
     path.join(process.cwd(), '.next', 'standalone', 'db', 'custom.db'),
   ]
 

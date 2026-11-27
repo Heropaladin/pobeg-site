@@ -7,41 +7,84 @@ BUILD_DIR="${BUILD_DIR:?BUILD_DIR is required}"
 SOURCE_DB_DIR="$PROJECT_DIR/db"
 SOURCE_DB_PATH="$SOURCE_DB_DIR/custom.db"
 TARGET_DB_DIR="$BUILD_DIR/db"
-TARGET_DB_PATH="$TARGET_DB_DIR/custom.db"
+TARGET_DB_PATH="$TARGET_DB_DIR/seed.db"
 
 mkdir -p "$TARGET_DB_DIR"
+rm -f "$TARGET_DB_PATH" "$TARGET_DB_PATH-wal" "$TARGET_DB_PATH-shm"
+
+# ─── Сид базы для деплой-пакета ───────────────────────────────────────────────
+# Раньше из сида стирали всех игроков (DELETE FROM PlayerStats, GalinasBun, …):
+# после каждого деплоя на проде не оставалось НИ ОДНОГО аккаунта — игроки видели
+# «Аккаунт не найден», а их прогресс существовал только в бэкапе того же браузера.
+#
+# Теперь прод работает с ПОСТОЯННОЙ базой (start.sh: /app/data/custom.db), которую
+# деплой не перезаписывает вовсе. Сид нужен только при ПЕРВОМ запуске или при
+# полной утилизации контейнера платформой — и в этих случаях аккаунты должны
+# УЖЕ существовать (логин+пароль+прогресс из превью), чтобы игрок мог войти.
+#
+# «Эпоху» базы (DbMeta.id='epoch') оставляем БЕЗ значения: она генерируется при
+# первом старте постоянной базы. Клиенты увидят смену эпохи и вернут свои свежие
+# данные из localStorage-бэкапов поверх сид-строк (у клиента данные всегда
+# новее, чем в сиде из превью).
 
 if [ -f "$SOURCE_DB_PATH" ]; then
-    echo "🗄️  复制 Preview 数据库到构建产物..."
-    mkdir -p "$TARGET_DB_DIR"
-    cp -a "$SOURCE_DB_PATH" "$TARGET_DB_PATH"
+    echo "🗄️  Снимаем консистентный снапшот дев-базы (VACUUM INTO — безопасно при живом dev-сервере)..."
+    bun -e "
+const { Database } = require('bun:sqlite');
+const src = new Database('$SOURCE_DB_PATH');
+src.exec(\"VACUUM INTO '$TARGET_DB_PATH'\");
+src.close();
+console.log('снапшот готов: $TARGET_DB_PATH');
+"
 else
-    echo "ℹ️  未找到 Preview 数据库 db/custom.db，将初始化空的生产数据库"
+    echo "ℹ️  Дев-база db/custom.db не найдена — сид будет создан prisma db push (пустая схема)"
+    touch "$TARGET_DB_PATH"
 fi
 
-echo "🗄️  同步构建产物中的数据库结构..."
+echo "🗄️  Синхронизируем схему сида с prisma/schema.prisma..."
 (
     cd "$PROJECT_DIR"
     DATABASE_URL="file:$TARGET_DB_PATH" bun run db:push
 )
 
 if [ ! -f "$TARGET_DB_PATH" ]; then
-    echo "❌ 数据库初始化命令执行成功，但未生成 $TARGET_DB_PATH"
+    echo "❌ db push выполнился, но $TARGET_DB_PATH не создан"
     exit 1
 fi
 
-# Деплой-безопасный снапшот: база в пакете не должна содержать ни одной строки
-# игроков (PlayerStats/GalinasBun/FrogEscape/ShopAvatar/…) — иначе на прод уезжает
-# дев-мусор, а строки «выживших» игроков обманывают клиентский детект сброса базы
-# (свежий lastSeen + старый createdAt) и восстановление профиля не срабатывает —
-# именно поэтому у игроков «сбрасывались» желания и аватарки после деплоя.
-# Чистим игроков и маркер эпохи: на проде строки создаются заново при первом
-# заходе (createdAt свежий → /api/player/restore срабатывает), новый epoch
-# генерируется при старте, «Мои списки» и профиль каждый клиент тянет из своего
-# localStorage-бэкапа. Контент курсов (Course/Unit/Word/…) НЕ трогаем.
-cd "$PROJECT_DIR"
-echo "🧹 清理部署快照中的玩家数据与 DbMeta epoch（客户端会从本地备份恢复）..."
-bun -e "const { Database } = require('bun:sqlite'); const db = new Database('$TARGET_DB_PATH'); db.prepare('DELETE FROM DbMeta WHERE id = ?').run('epoch'); for (const t of ['GalinasBun','FrogEscape','FrogWordPair','DuelRivalDay','DuelRivalry','ShopAvatar','BroccoliWord','BroccoliList','PlayerStats']) { db.prepare('DELETE FROM ' + t).run(); } db.close(); console.log('deploy snapshot cleaned: no player rows, no epoch marker')"
+# Чистим из сида только явный дев-мусор: безымянные гостевые профили без прогресса.
+# Реальные аккаунты (логин+пароль) и весь прогресс НЕ трогаем — они уезжают в
+# пакет, чтобы аккаунт существовал даже после полной утилизации контейнера.
+echo "🧹 Чистим дев-мусор из сида (гости без имени и без прогресса)..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const db = new Database('$TARGET_DB_PATH');
+let n = 0;
+try {
+  const res = db.prepare(\"DELETE FROM PlayerStats WHERE (username IS NULL OR username = '') AND xp = 0 AND totalXp = 0 AND name = 'Игрок'\").run();
+  n = res.changes;
+} catch (e) { console.log('  пропуск гостевых: ' + String(e)); }
+try {
+  // осиротевшие строки без игрока (на всякий случай, обычно их нет)
+  db.prepare('DELETE FROM GalinasBun WHERE playerId NOT IN (SELECT id FROM PlayerStats)').run();
+  db.prepare('DELETE FROM FrogEscape WHERE playerId NOT IN (SELECT id FROM PlayerStats)').run();
+  db.prepare('DELETE FROM DuelRivalry WHERE aId NOT IN (SELECT id FROM PlayerStats) OR bId NOT IN (SELECT id FROM PlayerStats)').run();
+  db.prepare('DELETE FROM DuelRivalDay WHERE aId NOT IN (SELECT id FROM PlayerStats) OR bId NOT IN (SELECT id FROM PlayerStats)').run();
+} catch (e) { console.log('  пропуск осиротевших: ' + String(e)); }
+db.close();
+console.log('удалено дев-строк: ' + n);
+"
 
-echo "✅ 构建产物数据库已准备完成"
+# Сброс «эпохи»: постоянная база при первом старте получит НОВУЮ эпоху —
+# клиенты по смене эпохи вернут себе свежие данные из локальных бэкапов.
+echo "🧹 Сбрасываем маркер эпохи DbMeta (новая эпоха = клиент восстановит свежий бэкап)..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const db = new Database('$TARGET_DB_PATH');
+try { db.prepare('DELETE FROM DbMeta WHERE id = ?').run('epoch'); } catch (e) { console.log('  DbMeta: ' + String(e)); }
+db.close();
+console.log('эпоха сброшена');
+"
+
+echo "✅ Сид базы готов"
 ls -lah "$TARGET_DB_DIR"
