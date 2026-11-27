@@ -363,6 +363,21 @@ export const api = {
   },
 
   // ─── God-режим (тестирование): правка профилей и уборка тестовых ─────────
+  // Сервер разрешает god-операции ТОЛЬКО аккаунту Li: каждый запрос несёт
+  // учётные данные из тихого входа (galina:auth-v1), сервер сверяет пароль.
+  // Читаем localStorage напрямую — без импорта account.ts (там цикл: account → api).
+
+  godAuthHeaders(): Record<string, string> {
+    try {
+      const raw = window.localStorage.getItem('galina:auth-v1')
+      if (!raw) return {}
+      const parsed = JSON.parse(raw) as { username?: string; password?: string }
+      if (!parsed?.username || !parsed?.password) return {}
+      return { 'x-god-user': parsed.username, 'x-god-pass': parsed.password }
+    } catch {
+      return {}
+    }
+  },
 
   // Список тестовых профилей (для кнопки уборки в настройках)
   getGodInfo: () =>
@@ -378,7 +393,7 @@ export const api = {
         studyStreak: number
         lastSeen: string
       }[]
-    }>('/api/player/god'),
+    }>('/api/player/god', { headers: api.godAuthHeaders() }),
 
   // Прописать игроку значения: XP-кошелёк, весь XP, бипки, стрик учёбы, метка «тестовый»,
   // аватар (god смена чужого аватара: сервер инкрементирует ген, устройство игрока не перетрёт)
@@ -392,17 +407,21 @@ export const api = {
     isTest?: boolean
     removeItem?: string
     avatar?: string
-  }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', body: JSON.stringify(data) }),
+  }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', headers: api.godAuthHeaders(), body: JSON.stringify(data) }),
 
   // Удалить один профиль (god-панель в чужом профиле)
   godDeletePlayer: (playerId: string) =>
     json<{ ok: boolean; deleted: number }>(`/api/player/god?playerId=${encodeURIComponent(playerId)}`, {
       method: 'DELETE',
+      headers: api.godAuthHeaders(),
     }),
 
   // Удалить все тестовые профили разом
   godDeleteTestProfiles: () =>
-    json<{ ok: boolean; deleted: number }>('/api/player/god?allTests=1', { method: 'DELETE' }),
+    json<{ ok: boolean; deleted: number }>('/api/player/god?allTests=1', {
+      method: 'DELETE',
+      headers: api.godAuthHeaders(),
+    }),
 
   earnXp: (data: {
     playerId: string
@@ -494,8 +513,10 @@ export const api = {
 
   // ─── Мини-игра «Побег от Оли» ─────────────────────────────────────────────
 
-  // Состояние лягушки + закрытие вчерашнего дня (побег/смерть на сервере)
-  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number }) =>
+  // Состояние лягушки + закрытие вчерашнего дня (побег/смерть на сервере).
+  // backup — снапшот лягушки с устройства: при пересоздании базы сервер
+  // восстановит лягушку по нему (имя, словарь забега, рекорды).
+  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number; backup?: unknown }) =>
     json<{ state: FrogStateDto; rollover: { kind: 'none' | 'escaped' | 'died' }; stats: ServerStats }>('/api/frog/state', {
       method: 'POST',
       body: JSON.stringify(data),

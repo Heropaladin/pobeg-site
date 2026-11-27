@@ -18,11 +18,13 @@ import {
 } from '@/components/ui/alert-dialog'
 import { api } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
-import { useGodMode } from '@/lib/god-mode'
+import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { captureShopAvatarsBackup } from '@/lib/stats-backup'
+import { frogStageOf } from '@/lib/frog'
+import type { FrogSummary } from '@/lib/frog'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView, CatRing } from './player-avatar'
@@ -58,8 +60,10 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const clearHistory = usePlayer((s) => s.clearHistory)
   // Аккаунт: реактивное состояние (обновляется после входа/выхода из любого экрана)
   const auth = useAuthState((s) => s.auth)
-  // God-режим: панель правки XP/бипок/стриков видна только при включённом переключателе
+  // God-режим: панель правки XP/бипок видна только при включённом переключателе,
+  // и только у аккаунта Li (у остальных переключателя нет, сервер отвечает 403)
   const god = useGodMode((s) => s.enabled)
+  const godActive = god && isGodAccount(auth?.username)
   const [name, setName] = useState(profile.name)
   const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
   const [buying, setBuying] = useState<string | null>(null)
@@ -401,7 +405,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       </div>
 
       {/* God-режим: правка своих XP/бипок/стриков (только при включённом god-режиме) */}
-      {god && (
+      {godActive && (
         <div className="mb-3">
           <GodEditPanel
             playerId={profile.id}
@@ -427,6 +431,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
       </div>
+
+      {/* Прогресс по лягушке («Побег от Оли»): имя, сколько слов скормлено, стадия */}
+      {profile.frog ? <FrogProfileCard frog={profile.frog} /> : null}
 
       {/* Юниты по курсам: всего изучено + разбивка по каждому курсу (новый курс появится сразу) */}
       <section className="mt-5" aria-label="Юниты по курсам">
@@ -670,7 +677,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
                     ) : (
                       <span className="text-xs font-black text-teal-500">✓ есть</span>
                     )}
-                    {god && (
+                    {godActive && (
                       <Button
                         size="sm"
                         variant="outline"
@@ -896,6 +903,55 @@ function StatCard({ label, value, emoji }: { label: string; value: number | stri
       <div className="mt-1 text-2xl font-black text-gray-900">{value}</div>
       <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{label}</div>
     </div>
+  )
+}
+
+// Карточка прогресса лягушки («Побег от Оли»): как зовут, сколько слов скормлено,
+// стадия эволюции и статус. Показывается, если лягушка уже заведена.
+function FrogProfileCard({ frog }: { frog: FrogSummary }) {
+  const { stage } = frogStageOf(frog.totalWords)
+  return (
+    <section
+      className="mt-5 rounded-3xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-white p-4 shadow-sm"
+      aria-label="Прогресс по лягушке"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex min-w-0 items-center gap-1.5 text-lg font-black text-gray-900">
+          <span aria-hidden>🐸</span>
+          <span className="min-w-0 truncate">{frog.frogName}</span>
+        </h3>
+        <span
+          className={
+            frog.alive
+              ? 'rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700'
+              : 'rounded-full bg-gray-200 px-3 py-1 text-xs font-black text-gray-500'
+          }
+        >
+          {frog.alive ? 'в пути' : 'забег завершён'}
+        </span>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+          <div className="text-lg font-black text-emerald-700">{frog.totalWords}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">скормлено слов</div>
+        </div>
+        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+          <div className="text-lg font-black text-emerald-700">{frog.bestTotalWords}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">рекорд забега</div>
+        </div>
+        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+          <div className="text-lg font-black text-emerald-700">{frog.escapes}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">побегов</div>
+        </div>
+        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+          <div className="text-lg font-black text-emerald-700">день {frog.dayNumber}</div>
+          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{stage.title}</div>
+        </div>
+      </div>
+      <p className="mt-2 text-[11px] font-semibold text-gray-400">
+        Слова скармливаются во вкладке «Побег от Оли»: каждое слово — +2 XP и шаг к побегу.
+      </p>
+    </section>
   )
 }
 

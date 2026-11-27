@@ -63,11 +63,22 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Некорректный savedAt' }, { status: 400 })
     }
     const savedServerMs = Math.floor(Number(body.savedServerMs) || 0)
-    const rowLastSeenMs = Math.floor(Number(body.rowLastSeenMs) || 0)
     const savedEpoch = String(body.savedEpoch ?? '').trim()
+    const playerId = String(body.playerId ?? '')
+
+    // Читаем «сырой» lastSeen ДО ensurePlayer: тот обновляет lastSeen при каждом
+    // обращении, и перечитанная после него строка всегда «свежая».
+    // Сверка идёт по ЗНАЧЕНИЮ СЕРВЕРА, а не по клиентскому штампу: раньше клиент
+    // присылал rowLastSeenMs, снятый ДО своего запроса state — параллельная вкладка
+    // в этот интервал обновляла lastSeen, и проверка ложно срабатывала («база
+    // откатилась»), перезаписывая живую статистику устаревшим бэкапом.
+    const rawBefore = await db.playerStats
+      .findUnique({ where: { id: playerId }, select: { lastSeen: true } })
+      .catch(() => null)
+    const currentLastSeenMs = rawBefore?.lastSeen?.getTime() ?? 0
 
     const { stats: row } = await ensurePlayer({
-      id: String(body.playerId ?? ''),
+      id: playerId,
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       avatarGen: avatarGenFromReq(req),
@@ -75,15 +86,15 @@ export async function POST(req: NextRequest) {
     })
 
     // База сброшена, если строка моложе бэкапа (пересоздана с нуля), ИЛИ её
-    // lastSeen на момент запроса state был сильно старше бэкапа (базу откатили
+    // lastSeen ПЕРЕД этим запросом был сильно старше бэкапа (базу откатили
     // к старой копии проекта вместе с db-файлом — createdAt при этом старый и
     // первый признак не срабатывает), ИЛИ сменилась «эпоха» базы — самый
     // надёжный признак: деплой перезаливает файл БД целиком, маркер выживших
     // строк (например, из дев-базы) может обмануть оба штампа, а эпоху — нет.
-    // Свидетельство lastSeen присылает клиент: сам вызов state уже «освежил»
-    // lastSeen, перечитывать строку бессмысленно.
+    // lastSeen сверяем по серверному значению, снятому до ensurePlayer: активность
+    // параллельной вкладки держит его свежим, и ложных срабатываний нет.
     const freshRow = row.createdAt.getTime() > savedAtMs + 2000
-    const frozenRow = savedServerMs > 0 && rowLastSeenMs > 0 && rowLastSeenMs < savedServerMs - 90_000
+    const frozenRow = savedServerMs > 0 && currentLastSeenMs > 0 && currentLastSeenMs < savedServerMs - 90_000
     const currentEpoch = await ensureDbEpoch()
     const epochChanged = savedEpoch.length > 0 && savedEpoch !== currentEpoch
     if (!freshRow && !frozenRow && !epochChanged) {

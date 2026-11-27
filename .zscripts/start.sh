@@ -98,9 +98,15 @@ if [ -f "./next-service-dist/server.js" ]; then
     cd next-service-dist/ || exit 1
 
     # 设置环境变量
+    # ВАЖНО (причина прошлых падений деплоя): в контейнере FC переменная HOSTNAME
+    # ВСЕГДА задана (имя пода/контейнера). Фолбэк ${HOSTNAME:-0.0.0.0} никогда
+    # не срабатывал — Next пытался слушать АДРЕС КОНТЕЙНЕРА, которого нет на
+    # интерфейсах → EADDRNOTAVAIL → мгновенная смерть server.js → health-check
+    # падал. Аналогично PORT: платформа может задать свой порт, а Caddyfile
+    # проксирует строго на localhost:3000. Фиксируем оба значения жёстко.
     export NODE_ENV=production
-    export PORT="${PORT:-3000}"
-    export HOSTNAME="${HOSTNAME:-0.0.0.0}"
+    export PORT=3000
+    export HOSTNAME=0.0.0.0
 
     # ── Выбор базы данных ──
     DB_URL_PATH="${DATABASE_URL#file:}"
@@ -120,6 +126,13 @@ if [ -f "./next-service-dist/server.js" ]; then
 
     if [ "$DB_URL_OK" = "1" ]; then
         echo "🗄️  当前使用外部指定数据库: $DATABASE_URL"
+        # Схема пакета может быть свежее внешней базы (новые модели Prisma).
+        # Достраиваем недостающее и тут — иначе все API отдали бы 500
+        # («table does not exist») и health-check не прошёл бы.
+        if [ -f "$PACKAGED_SEED_DB_PATH" ]; then
+            bun "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$DB_URL_PATH" \
+                || echo "⚠️  schema-sync внешней базы завершился с ошибкой (не критично, продолжаем)"
+        fi
     else
         if [ -n "$DB_URL_PATH" ]; then
             echo "⚠️  DATABASE_URL указывает на нерабочий путь ($DATABASE_URL) — игнорируем, включаем постоянное хранилище."

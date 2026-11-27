@@ -1,16 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { avatarGenFromReq, dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
+import { normalizeUsername, verifyPassword } from '@/lib/server/auth'
 
 // ─── God-режим (инструмент тестирования) ─────────────────────────────────────
-// Включается в «Настройках» (переключатель на устройстве владельца). Позволяет:
-// 1) прописать игроку любые XP / бипки / стрик учёбы — себе или другому профилю;
+// ДОСТУП ТОЛЬКО У АККАУНТА Li: каждый запрос обязан нести учётные данные
+// аккаунта Li (заголовки x-god-user / x-god-pass из тихого входа клиента);
+// сервер сверяет пароль с хешем в БД. Остальным — 403.
+// Позволяет:
+// 1) прописать игроку любые XP / бипки — себе или другому профилю;
 // 2) пометить профиль тестовым (isTest) — такие профили удобно чистить;
 // 3) удалить тестовые профили (кнопка в настройках) или один конкретный профиль;
 // 4) вернуть купленный предмет в магазин (removeItem) — из инвентаря он исчезает,
 //    и его можно купить «по-честному» за накопленный XP;
 // 5) сменить аватар любому профилю (avatar) — правка пишется на сервер с
 //    инкрементом avatarGen, поэтому устройство этого игрока её не перетрёт.
+
+const GOD_USERNAME = 'li'
+
+async function isAuthorizedGod(req: NextRequest, bodyUsername?: unknown, bodyPassword?: unknown): Promise<boolean> {
+  const username = normalizeUsername(String(bodyUsername ?? req.headers.get('x-god-user') ?? ''))
+  const password = String(bodyPassword ?? req.headers.get('x-god-pass') ?? '')
+  if (username !== GOD_USERNAME || !password) return false
+  try {
+    const row = await db.playerStats.findUnique({
+      where: { username },
+      select: { passwordHash: true, passwordSalt: true },
+    })
+    if (!row?.passwordHash || !row?.passwordSalt) return false
+    return verifyPassword(password, row.passwordSalt, row.passwordHash)
+  } catch {
+    return false
+  }
+}
+
+function godForbidden() {
+  return NextResponse.json({ error: 'God-режим доступен только аккаунту Li' }, { status: 403 })
+}
 
 function clampInt(v: unknown, min: number, max: number): number {
   const n = Math.floor(Number(v) || 0)
@@ -27,7 +53,8 @@ async function deletePlayersWithRivalry(ids: string[]): Promise<number> {
 }
 
 // GET /api/player/god — список тестовых профилей (для кнопки уборки в настройках)
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!(await isAuthorizedGod(req))) return godForbidden()
   try {
     const testPlayers = await db.playerStats.findMany({
       where: { isTest: true },
@@ -59,6 +86,7 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
+    if (!(await isAuthorizedGod(req, body.godUser, body.godPass))) return godForbidden()
     const playerId = String(body.playerId ?? '')
     if (!playerId) return NextResponse.json({ error: 'playerId обязателен' }, { status: 400 })
 
@@ -132,6 +160,7 @@ export async function POST(req: NextRequest) {
 
 // DELETE /api/player/god — уборка: ?allTests=1 (все тестовые) или ?playerId=... (один профиль)
 export async function DELETE(req: NextRequest) {
+  if (!(await isAuthorizedGod(req))) return godForbidden()
   try {
     const allTests = req.nextUrl.searchParams.get('allTests') === '1'
     const playerId = req.nextUrl.searchParams.get('playerId') ?? ''

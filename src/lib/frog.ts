@@ -97,6 +97,17 @@ export interface FrogStateDto {
   serverNowMs: number
 }
 
+// Краткая сводка по лягушке для профиля игрока (сервер → клиент)
+export interface FrogSummary {
+  frogName: string
+  alive: boolean
+  dayNumber: number
+  totalWords: number // сколько слов скормлено в текущем забеге
+  bestTotalWords: number // рекорд забега (не сбрасывается)
+  escapes: number
+  deaths: number
+}
+
 // Результат кормления (сервер → клиент)
 export type FrogFeedStatus =
   | 'FED' // слово скормлено

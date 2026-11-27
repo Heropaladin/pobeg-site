@@ -1,6 +1,7 @@
 import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 import { reportRivalryDuel } from './rivalry'
+import { getFrogSummary } from './frog-summary'
 import type { NextRequest } from 'next/server'
 
 // Серверная работа с профилями игроков: XP-кошелёк, рейтинговая система лиг и дивизионов.
@@ -689,6 +690,8 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
   if (!p) return null
   const buns = await ensureBuns(playerId)
   const bunsEarned = effectiveBunsEarned(p)
+  // Прогресс по лягушке: имя и сколько слов скормлено (для карточки профиля)
+  const frog = await getFrogSummary(playerId)
   return {
     profile: {
       id: p.id,
@@ -720,6 +723,7 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       isTest: p.isTest,
       studyStreakRaw: p.studyStreak,
       promo: toDto(p).promo,
+      frog,
       lastSeen: p.lastSeen.toISOString(),
       createdAt: p.createdAt.toISOString(),
     },

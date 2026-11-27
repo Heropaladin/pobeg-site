@@ -270,7 +270,7 @@ export function GodEditPanel({
       onStatsApplied?.(res.stats)
       toast({
         title: '🧪 God-режим: применено',
-        description: `«${displayName}»: кошелёк ${toInt(xp)} XP, всего ${toInt(totalXp)} XP, бипок ${toInt(bips)}.`,
+        description: `«${displayName}»: кошелёк ${toInt(xp)} XP, всего ${toInt(totalXp)} XP, бипки: ${toInt(bips)}.`,
       })
     } catch (e) {
       toast({

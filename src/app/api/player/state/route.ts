@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { ensureDbEpoch } from '@/lib/server/db-epoch'
 import { avatarGenFromReq, ensurePlayer, toPublicPlayerDto, tzFromReq } from '@/lib/server/players'
+import { getFrogSummary } from '@/lib/server/frog-summary'
+import type { FrogSummary } from '@/lib/frog'
 
 // GET /api/player/state?playerId=... — состояние кошелька/рейтинга игрока.
 // Вместе со статистикой отдаём dbEpoch (маркер файла БД): клиент хранит его в
@@ -19,6 +21,7 @@ export async function GET(req: NextRequest) {
       select: { lastSeen: true },
     })
     const { stats, promoted } = await ensurePlayer({ id: playerId, name, avatar, avatarGen: avatarGenFromReq(req), tzOffset: tzFromReq(req) })
+    const frog: FrogSummary | null = await getFrogSummary(playerId)
     return NextResponse.json({
       stats: {
         ...toPublicPlayerDto(stats),
@@ -26,6 +29,7 @@ export async function GET(req: NextRequest) {
         serverNowMs: Date.now(),
         rowLastSeenMs: raw?.lastSeen.getTime(),
         dbEpoch: await ensureDbEpoch(),
+        frog,
       },
     })
   } catch (e) {
@@ -53,6 +57,7 @@ export async function POST(req: NextRequest) {
       avatarGen: avatarGenFromReq(req),
       tzOffset: tzFromReq(req),
     })
+    const frog: FrogSummary | null = await getFrogSummary(playerId)
     return NextResponse.json({
       stats: {
         ...toPublicPlayerDto(stats),
@@ -60,6 +65,7 @@ export async function POST(req: NextRequest) {
         serverNowMs: Date.now(),
         rowLastSeenMs: raw?.lastSeen.getTime(),
         dbEpoch: await ensureDbEpoch(),
+        frog,
       },
     })
   } catch (e) {

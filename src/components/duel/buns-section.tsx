@@ -8,7 +8,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
 import { Progress } from '@/components/ui/progress'
 import { api } from '@/lib/api'
-import { useGodMode } from '@/lib/god-mode'
+import { useGodMode, isGodAccount } from '@/lib/god-mode'
+import { useAuthState } from '@/lib/account'
 import {
   BUN_SLOTS,
   BUN_STREAK_AT,
@@ -21,6 +22,7 @@ import {
   type PublicProfile,
 } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
+import { frogStageOf } from '@/lib/frog'
 import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
 import { GodEditPanel } from './god-panel'
@@ -594,8 +596,11 @@ function ProfileStat({ emoji, label, value }: { emoji: string; label: string; va
 export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId: string | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const mounted = useMounted()
   const myId = usePlayer((s) => s.profile.id)
-  // God-режим: панель правки чужого профиля (XP/бипки/стрик, метка «тестовый», удаление)
+  // God-режим: панель правки чужого профиля (XP/бипки, метка «тестовый», удаление) —
+  // только у аккаунта Li: у остальных игроков кнопки нет и сервер отвечает 403
   const god = useGodMode((s) => s.enabled)
+  const auth = useAuthState((s) => s.auth)
+  const godActive = god && isGodAccount(auth?.username)
   // Результат привязан к id игрока: при смене playerId старые данные перестают показываться,
   // пока придут новые (без прямых setState внутри эффекта)
   const [result, setResult] = useState<{ id: string; data?: { profile: PublicProfile; buns: BunDto[] }; error?: string } | null>(null)
@@ -680,6 +685,20 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <ProfileStat emoji="🔤" label="слов" value={p.wordsLearned} />
             </div>
 
+            {/* Прогресс по лягушке: имя и сколько слов скормлено */}
+            {p.frog && (
+              <div className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3">
+                <div className="flex items-center justify-between gap-2 text-xs font-black text-emerald-700">
+                  <span className="flex min-w-0 items-center gap-1">
+                    <span aria-hidden>🐸</span>
+                    <span className="min-w-0 truncate">{p.frog.frogName}</span>
+                    <span className="font-semibold text-gray-400">· {frogStageOf(p.frog.totalWords).stage.title}</span>
+                  </span>
+                  <span className="shrink-0">скормлено слов: {p.frog.totalWords}</span>
+                </div>
+              </div>
+            )}
+
             {p.studyStreak > 0 && (
               <div className="rounded-2xl bg-orange-50/70 p-3">
                 <div className="flex items-center justify-between text-xs font-black text-orange-600">
@@ -703,7 +722,7 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
             </div>
 
             {/* God-режим: правка чужого профиля — XP, бипки, метка «тестовый», удаление */}
-            {god && !isMe && (
+            {godActive && !isMe && (
               <GodEditPanel
                 playerId={p.id}
                 displayName={p.name}

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { applyServerStats, pluralRu, usePlayer } from '@/lib/player'
+import { captureFrogBackup, readFrogBackup } from '@/lib/frog-backup'
 import {
   FROG_EVOLUTION_STEPS,
   FROG_XP_PER_WORD,
@@ -182,10 +183,19 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // ── Загрузка состояния ─────────────────────────────────────────────────────
   const loadState = useCallback(async (): Promise<'ok' | 'fail'> => {
     try {
-      const res = await api.getFrogState({ playerId: profile.id, name: profile.name, avatar: profile.avatar, tzOffset })
+      // Бэкап лягушки шлём с каждым запросом: если серверная база пересоздана
+      // (exists:false) — сервер восстановит лягушку со словарём и рекордами.
+      const res = await api.getFrogState({
+        playerId: profile.id,
+        name: profile.name,
+        avatar: profile.avatar,
+        tzOffset,
+        backup: readFrogBackup(profile.id) ?? undefined,
+      })
       if (!mountedRef.current) return 'ok'
       applyServerStats(res.stats)
       setState(res.state)
+      captureFrogBackup(profile.id, res.state)
       if (!res.state.exists) {
         setPhase('new')
         setBubble(null)
@@ -263,6 +273,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (!mountedRef.current) return
       applyServerStats(res.stats)
       setState(res.state)
+      captureFrogBackup(profile.id, res.state)
       setPhase('game')
       setCelebrate(null)
       sfx.start()
@@ -291,7 +302,10 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       const res = await api.feedFrog({ playerId: profile.id, ru: ruWord, en: enWord, tzOffset, name: profile.name, avatar: profile.avatar })
       if (!mountedRef.current) return
       if (res.stats) applyServerStats(res.stats)
-      if (res.state) setState(res.state)
+      if (res.state) {
+        setState(res.state)
+        captureFrogBackup(profile.id, res.state)
+      }
       applyFeedResult(res.status, res.message, res.state)
     } catch (e) {
       if (!mountedRef.current) return
@@ -453,7 +467,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                   id="frog-name"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  maxLength={24}
+                  maxLength={60}
                   placeholder="Например, Ква"
                   className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
                   onKeyDown={(e) => {

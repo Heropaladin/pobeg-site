@@ -21,7 +21,7 @@ import {
 import { api } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { usePlayer } from '@/lib/player'
-import { useGodMode } from '@/lib/god-mode'
+import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { authenticate, logoutAccount, saveAuth, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import { BadgeCheck, CloudCog, Download, FlaskConical, KeyRound, Loader2, LogOut, LogIn, ShieldCheck, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
@@ -59,8 +59,11 @@ export function SettingsView() {
   const [changeBusy, setChangeBusy] = useState(false)
   const [changeError, setChangeError] = useState('')
   // ── God-режим + уборка тестовых профилей ──
+  // Доступен ТОЛЬКО аккаунту Li: у остальных игроков карточка не отображается,
+  // а сервер отклоняет god-запросы без его учётных данных (403).
   const god = useGodMode((s) => s.enabled)
   const setGod = useGodMode((s) => s.setEnabled)
+  const isGodOwner = isGodAccount(auth?.username)
   const [testInfo, setTestInfo] = useState<{ testCount: number; testPlayers: TestPlayerInfo[] } | null>(null)
   const [deletingTests, setDeletingTests] = useState(false)
 
@@ -454,7 +457,8 @@ export function SettingsView() {
           </div>
         </div>
 
-        {/* God-режим и уборка тестовых профилей (инструменты владельца) */}
+        {/* God-режим и уборка тестовых профилей — только для аккаунта Li */}
+        {isGodOwner && (
         <div className="rounded-3xl border-2 border-dashed border-purple-300 bg-purple-50/50 p-4 shadow-sm">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
@@ -462,7 +466,7 @@ export function SettingsView() {
                 <FlaskConical className="h-4 w-4" aria-hidden /> God-режим
               </div>
               <div className="mt-0.5 text-xs text-gray-400">
-                Правка XP, бипок и стрика себе и другим игрокам — для тестирования
+                Правка XP и бипок себе и другим игрокам — для тестирования
               </div>
             </div>
             <Switch checked={god} onCheckedChange={setGod} aria-label="Включить god-режим" />
@@ -531,6 +535,7 @@ export function SettingsView() {
             </p>
           </div>
         </div>
+        )}
 
         {/* О приложении */}
         <div className="rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">

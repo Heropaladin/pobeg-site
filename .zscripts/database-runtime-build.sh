@@ -103,13 +103,45 @@ if (!row) {
   const hash = scryptSync('1234'.normalize('NFKC'), salt, 32).toString('hex');
   const id = globalThis.crypto.randomUUID();
   try {
-    db.prepare(\"INSERT INTO PlayerStats (id, username, passwordHash, passwordSalt, name, avatar, avatarGen, isTest, createdAt, lastSeen) VALUES (?, ?, ?, ?, ?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)\").run(id, username, hash, salt, 'Бубочки Галлины', '🐔');
+    db.prepare(\"INSERT INTO PlayerStats (id, username, passwordHash, passwordSalt, name, avatar, avatarGen, owned, unitsDone, isTest, createdAt, lastSeen) VALUES (?, ?, ?, ?, ?, ?, 1, '[]', '[]', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)\").run(id, username, hash, salt, 'Бубочки Галлины', '🐔');
     console.log('  аккаунт «' + username + '» создан в сиде (пароль 1234)');
   } catch (e) { console.log('  не удалось создать аккаунт: ' + String(e)); }
 } else {
   console.log('  аккаунт «' + username + '» уже есть в сиде');
 }
 db.close();
+"
+
+# ─── Автономность сида: чекпоинт WAL + rollback-журнал ────────────────────────
+# Все шаги выше пишут в сид через WAL: если последний -wal не дочекпоинтился
+# (задержавшийся handle prisma-движка от db:push), в артефакт уезжает НЕПОЛНЫЙ
+# файл — таблицы могут остаться только в -wal. Переводим сид в journal_mode=DELETE:
+# после этого seed.db гарантированно самодостаточен, -wal/-shm не нужны.
+echo "🔧 Чекпоинт WAL и перевод сида в автономный режим..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const db = new Database('$TARGET_DB_PATH');
+db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+db.exec('PRAGMA journal_mode=DELETE');
+db.close();
+console.log('  seed.db самодостаточен (journal_mode=DELETE)');
+"
+
+# ─── Хард-верификация сида ────────────────────────────────────────────────────
+# Аккаунт «бубочки галлины» обязан существовать с валидными JSON-колонками:
+# строки, созданные сырым INSERT, иначе ломают Prisma («Inconsistent column
+# data») — логин отдаёт 500 сразу после деплоя. Провал верификации = провал
+# сборки: битый сид в прод хуже упавшей сборки.
+echo "🔬 Верификация сида..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const db = new Database('$TARGET_DB_PATH', { readonly: true });
+const row = db.prepare(\"SELECT owned, unitsDone FROM PlayerStats WHERE username = 'бубочки галлины'\").get();
+const frog = db.prepare(\"SELECT COUNT(*) c FROM FrogEscape\").get();
+let ok = !!row && row.owned === '[]' && row.unitsDone === '[]';
+db.close();
+if (!ok) { console.error('❌ сид повреждён: аккаунт «бубочки галлины» без валидных JSON-колонок'); process.exit(1); }
+console.log('✅ сид верифицирован: аккаунт на месте, owned/unitsDone валидны');
 "
 
 # ─── Дублируем сид внутрь next-service-dist/db/ ───────────────────────────────

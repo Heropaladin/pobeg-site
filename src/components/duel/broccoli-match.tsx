@@ -765,7 +765,7 @@ export function BroccoliMatch({
             спасено {final.totalDestroyed} булочек!
           </p>
           <p className="max-w-sm text-center text-xs font-black text-emerald-300/90">
-            ⚡ За победу — бипка в стрик учёбы (раз в день) · 🎁 по 1 XP за каждую спасённую булочку
+            ⚡ За победу — бипка (раз в день) · 🎁 по 1 XP за каждую спасённую булочку
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2">
             {final.players.map((p) => (

@@ -70,3 +70,6 @@ tool-results/
 /db/custom.db-wal
 /db/custom.db-shm
 /db/seed.db
+
+# pid-файл дев-сервера
+.zscripts/dev.pid
