@@ -61,3 +61,12 @@ tool-results/
 /db/backups/
 /download/
 /public/avatars/custom/
+
+# база данных — в git НЕ хранится: каждый коммит с ней перезаписывал бы
+# продовую базу песочничной копией (аккаунты и прогресс игроков терялись).
+# Прод работает с постоянной базой /app/data/custom.db (start.sh),
+# сид для первого запуска собирает .zscripts/database-runtime-build.sh
+/db/custom.db
+/db/custom.db-wal
+/db/custom.db-shm
+/db/seed.db

@@ -86,5 +86,41 @@ db.close();
 console.log('эпоха сброшена');
 "
 
+# ─── Гарантия тестового аккаунта «бубочки галлины» / 1234 ─────────────────────
+# Если дев-базы не было (сборка из чистого клона) и сид пустой — создаём аккаунт
+# тем же алгоритмом, что и приложение (scrypt(NFKC, соль, 32) → hex), чтобы вход
+# работал всегда, даже после полной утилизации контейнера платформой.
+echo "🛡️  Проверяем гарантию тестового аккаунта в сиде..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const { randomBytes, scryptSync } = require('crypto');
+const db = new Database('$TARGET_DB_PATH');
+const username = 'бубочки галлины';
+let row = null;
+try { row = db.prepare('SELECT id FROM PlayerStats WHERE username = ?').get(username); } catch (e) { console.log('  PlayerStats: ' + String(e)); }
+if (!row) {
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync('1234'.normalize('NFKC'), salt, 32).toString('hex');
+  const id = globalThis.crypto.randomUUID();
+  try {
+    db.prepare(\"INSERT INTO PlayerStats (id, username, passwordHash, passwordSalt, name, avatar, avatarGen, isTest, createdAt, lastSeen) VALUES (?, ?, ?, ?, ?, ?, 1, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)\").run(id, username, hash, salt, 'Бубочки Галлины', '🐔');
+    console.log('  аккаунт «' + username + '» создан в сиде (пароль 1234)');
+  } catch (e) { console.log('  не удалось создать аккаунт: ' + String(e)); }
+} else {
+  console.log('  аккаунт «' + username + '» уже есть в сиде');
+}
+db.close();
+"
+
+# ─── Дублируем сид внутрь next-service-dist/db/ ───────────────────────────────
+# Глубокий фолбэк src/lib/db.ts ищет БД по пути <cwd>/db/seed.db (cwd = next-service-dist
+# на проде). Если вся старт-логика start.sh вдруг не сработает — приложение обязано
+# найти СИД С АККАУНТАМИ, а не остаться без базы. Затёртую копию custom.db убираем:
+# приложение никогда не должно молча стартовать на пустой базе.
+echo "📋 Кладём сид в next-service-dist/db/seed.db (глубокий фолбэк db.ts)..."
+mkdir -p "$BUILD_DIR/next-service-dist/db"
+rm -f "$BUILD_DIR/next-service-dist/db/custom.db" "$BUILD_DIR/next-service-dist/db/custom.db-wal" "$BUILD_DIR/next-service-dist/db/custom.db-shm"
+cp -f "$TARGET_DB_PATH" "$BUILD_DIR/next-service-dist/db/seed.db" || echo "⚠️  не удалось скопировать сид (не критично)"
+
 echo "✅ Сид базы готов"
-ls -lah "$TARGET_DB_DIR"
+ls -lah "$TARGET_DB_DIR" "$BUILD_DIR/next-service-dist/db/"

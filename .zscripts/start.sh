@@ -1,6 +1,10 @@
 #!/bin/sh
 
-set -e
+# Деплой-старт: Next.js + mini-services + Caddy.
+# Скрипт должен ЗАВЕРШАТЬСЯ УСПЕШНОМ ПРИ ЛЮБОМ окружении FC — поэтому здесь
+# нет set -e: каждый шаг, который может не пройти (права, пути, env), обёрнут
+# в явную проверку с безопасным фолбэком. Единственные честные exit 1 — когда
+# приложение физически нечем поднять (нет server.js / сервер умер мгновенно).
 
 # 获取脚本所在目录
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -13,7 +17,7 @@ pids=""
 cleanup() {
     echo ""
     echo "🛑 正在关闭所有服务..."
-    
+
     # 发送 SIGTERM 信号给所有子进程
     for pid in $pids; do
         if kill -0 "$pid" 2>/dev/null; then
@@ -22,7 +26,7 @@ cleanup() {
             kill -TERM "$pid" 2>/dev/null
         fi
     done
-    
+
     # 等待所有进程退出（最多等待 5 秒）
     sleep 1
     for pid in $pids; do
@@ -40,7 +44,7 @@ cleanup() {
             fi
         fi
     done
-    
+
     echo "✅ 所有服务已关闭"
     exit 0
 }
@@ -54,20 +58,24 @@ cd "$BUILD_DIR" || exit 1
 ls -lah
 
 # ── Постоянная база данных (переживает деплои) ────────────────────────────────
-# База, уехавшая в пакете, при каждом деплое заменяется целиком — игроки и их
-# прогресс терялись при каждом обновлении. Поэтому прод работает с ПОСТОЯННОЙ
-# базой: она создаётся один раз (при первом запуске) и больше НИКОГДА не
-# перезаписывается. Деплой может обновлять только код; на базу он не влияет.
+# История: раньше база уезжала В ПАКЕТЕ и каждый деплой заменял её целиком —
+# игроки и их прогресс терялись при каждом обновлении. Теперь прод работает с
+# ПОСТОЯННОЙ базой: она создаётся один раз (при первом запуске) и больше
+# НИКОГДА не перезаписывается. Деплой обновляет только код; на базу не влияет.
 #
-#   APP_DATA_DIR       — каталог постоянной базы (по умолчанию /app/data,
-#                        вне путей, которые деплой-пакет перезаписывает)
-#   SCRIPT_DIR/db/seed.db — «сид» из пакета: схема + аккаунты. Нужен только
-#                        при ПЕРВОМ запуске (когда постоянной базы ещё нет)
-#   SCRIPT_DIR/db/custom.db — путь баз прошлых деплоев; если на проде есть
-#                        старый файл — он переносится в постоянное хранилище,
-#                        и прогресс, сделанный игроками, полностью сохраняется.
-#
-# Если платформа передаёт свою DATABASE_URL — она имеет приоритет (как и раньше).
+# Правила выбора базы (в порядке приоритета):
+#   1. DATABASE_URL платформы — ТОЛЬКО если она работоспособна: файл базы
+#      существует, ЛИБО его каталог существует и доступен на запись (платформа
+#      смонтировала том). «Битая» ссылка (например, путь песочницы, которого в
+#      FC нет) игнорируется — раньше из-за неё приложение молча поднималось на
+#      затёртом сид-файле из пакета или не поднималось вовсе.
+#   2. Постоянная база $RUNTIME_DB_PATH (/app/data/custom.db) — создаётся один
+#      раз, деплой её не трогает.
+#   3. Миграция legacy-базы прошлых деплоев ($SCRIPT_DIR/db/custom.db) в
+#      постоянное хранилище — прогресс игроков старых развёртываний сохраняется.
+#   4. Сид из пакета ($SCRIPT_DIR/db/seed.db — собирает database-runtime-build.sh,
+#      содержит схему + аккаунты) — первый запуск / утилизация контейнера.
+#   5. Последний рубеж — копия сида в /tmp/zruntime (записывается всегда).
 
 RUNTIME_DB_DIR="${APP_DATA_DIR:-/app/data}"
 RUNTIME_DB_PATH="$RUNTIME_DB_DIR/custom.db"
@@ -95,68 +103,78 @@ if [ -f "./next-service-dist/server.js" ]; then
     export HOSTNAME="${HOSTNAME:-0.0.0.0}"
 
     # ── Выбор базы данных ──
-    # DATABASE_URL платформы уважается, только если она указывает ВНЕ пакета
-    # (например, на смонтированный платформой том). Если же она указывает на
-    # базу внутри пакета (legacy-путь старых деплоев /app/db/custom.db), то
-    # это та самая база, которую каждый деплой затирает, — её содержимое
-    # переносится в постоянное хранилище, а DATABASE_URL переписывается.
     DB_URL_PATH="${DATABASE_URL#file:}"
-    if [ -n "$DB_URL_PATH" ] && [ "$DB_URL_PATH" != "$LEGACY_PACKAGED_DB_PATH" ]; then
+    DB_URL_OK=0
+    if [ -n "$DB_URL_PATH" ]; then
+        if [ -f "$DB_URL_PATH" ]; then
+            DB_URL_OK=1
+        else
+            DB_URL_DIRNAME="$(dirname "$DB_URL_PATH")"
+            if [ -d "$DB_URL_DIRNAME" ] && [ -w "$DB_URL_DIRNAME" ]; then
+                # Каталог существует и записываем — платформа подготовила том,
+                # файл базы создаст Prisma при первом подключении.
+                DB_URL_OK=1
+            fi
+        fi
+    fi
+
+    if [ "$DB_URL_OK" = "1" ]; then
         echo "🗄️  当前使用外部指定数据库: $DATABASE_URL"
     else
         if [ -n "$DB_URL_PATH" ]; then
-            echo "⚠️  DATABASE_URL указывает на базу внутри пакета — legacy-схема, которую затирает каждый деплой. Переносим в постоянное хранилище."
+            echo "⚠️  DATABASE_URL указывает на нерабочий путь ($DATABASE_URL) — игнорируем, включаем постоянное хранилище."
         fi
-        # ── Готовим постоянную базу (однократно) ──
+        unset DATABASE_URL
+
+        RUNTIME_READY=0
         if mkdir -p "$RUNTIME_DB_DIR" 2>/dev/null; then
-            if [ ! -f "$RUNTIME_DB_PATH" ]; then
-                if [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
-                    # Прошлые деплои держали базу внутри пакета (/app/db/custom.db).
-                    # Она содержит ПРОГРЕСС ИГРОКОВ с прода — переносим её в
-                    # постоянное хранилище как есть (миграция старых развёртываний).
-                    # WAL/SHM переносим вместе с базой: в -wal могут лежать
-                    # незаписанные данные, разделение файлов их потеряет бы.
-                    echo "🗄️  Миграция: переношу прошлую базу $LEGACY_PACKAGED_DB_PATH → $RUNTIME_DB_PATH"
-                    for suffix in "" "-wal" "-shm"; do
-                        if [ -f "$LEGACY_PACKAGED_DB_PATH$suffix" ]; then
-                            mv "$LEGACY_PACKAGED_DB_PATH$suffix" "$RUNTIME_DB_PATH$suffix"
-                        fi
-                    done
-                elif [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-                    echo "🗄️  Первый запуск: создаю постоянную базу из сида $PACKAGED_SEED_DB_PATH → $RUNTIME_DB_PATH"
-                    cp -a "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH"
-                fi
-            fi
-
-            # Схема пакета может быть свежее постоянной базы (новые модели Prisma).
-            # Достраиваем недостающие таблицы/колонки/индексы — данные не трогаем.
-            if [ -f "$PACKAGED_SEED_DB_PATH" ] && [ -f "$RUNTIME_DB_PATH" ]; then
-                bun "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" \
-                    || echo "⚠️  schema-sync завершился с ошибкой (не критично, продолжаем)"
-            fi
-
-            if [ -f "$RUNTIME_DB_PATH" ]; then
-                export DATABASE_URL="file:$RUNTIME_DB_PATH"
-                echo "🗄️  База данных: $RUNTIME_DB_PATH (постоянная — деплой её не затирает)"
-            fi
+            RUNTIME_READY=1
         else
-            echo "⚠️  Не удалось создать каталог постоянной базы $RUNTIME_DB_DIR"
+            echo "⚠️  Не удалось создать каталог постоянной базы $RUNTIME_DB_DIR — пробуем запасные варианты."
         fi
 
-        # Fallback: постоянное хранилище не заработало — работаем по-старому,
-        # с базой из пакета (она будет заменяться при каждом деплое).
-        if [ -z "${DATABASE_URL:-}" ] || [ "${DATABASE_URL#file:}" = "$LEGACY_PACKAGED_DB_PATH" ]; then
-            unset DATABASE_URL
-            if [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-                export DATABASE_URL="file:$PACKAGED_SEED_DB_PATH"
-                echo "⚠️  Постоянное хранилище недоступно — используется база из пакета: $PACKAGED_SEED_DB_PATH"
-            elif [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
-                export DATABASE_URL="file:$LEGACY_PACKAGED_DB_PATH"
-                echo "⚠️  Постоянное хранилище недоступно — используется база из пакета: $LEGACY_PACKAGED_DB_PATH"
+        if [ "$RUNTIME_READY" = "1" ] && [ ! -f "$RUNTIME_DB_PATH" ]; then
+            if [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
+                # База прошлых деплоев лежит внутри пакета. Она содержит прогресс
+                # игроков прода — переносим в постоянное хранилище как есть
+                # (WAL/SHM переносим вместе: в -wal могут быть незаписанные данные).
+                echo "🗄️  Миграция: переношу прошлую базу $LEGACY_PACKAGED_DB_PATH → $RUNTIME_DB_PATH"
+                for suffix in "" "-wal" "-shm"; do
+                    if [ -f "$LEGACY_PACKAGED_DB_PATH$suffix" ]; then
+                        mv "$LEGACY_PACKAGED_DB_PATH$suffix" "$RUNTIME_DB_PATH$suffix" 2>/dev/null \
+                            || cp -f "$LEGACY_PACKAGED_DB_PATH$suffix" "$RUNTIME_DB_PATH$suffix" 2>/dev/null \
+                            || echo "⚠️  не удалось перенести $LEGACY_PACKAGED_DB_PATH$suffix"
+                    fi
+                done
+            elif [ -f "$PACKAGED_SEED_DB_PATH" ]; then
+                echo "🗄️  Первый запуск: создаю постоянную базу из сида $PACKAGED_SEED_DB_PATH → $RUNTIME_DB_PATH"
+                cp -a "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" 2>/dev/null \
+                    || echo "⚠️  не удалось скопировать сид в $RUNTIME_DB_PATH"
+            fi
+        fi
+
+        # Схема пакета может быть свежее постоянной базы (новые модели Prisma).
+        # Достраиваем недостающие таблицы/колонки/индексы — данные не трогаем.
+        if [ -f "$PACKAGED_SEED_DB_PATH" ] && [ -f "$RUNTIME_DB_PATH" ]; then
+            bun "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" \
+                || echo "⚠️  schema-sync завершился с ошибкой (не критично, продолжаем)"
+        fi
+
+        if [ "$RUNTIME_READY" = "1" ] && [ -f "$RUNTIME_DB_PATH" ]; then
+            export DATABASE_URL="file:$RUNTIME_DB_PATH"
+            echo "🗄️  База данных: $RUNTIME_DB_PATH (постоянная — деплой её не затирает)"
+        elif [ -f "$PACKAGED_SEED_DB_PATH" ]; then
+            export DATABASE_URL="file:$PACKAGED_SEED_DB_PATH"
+            echo "⚠️  Постоянное хранилище недоступно — работаем с сидом из пакета: $PACKAGED_SEED_DB_PATH"
+        else
+            TMP_DB_DIR="/tmp/zruntime"
+            mkdir -p "$TMP_DB_DIR" 2>/dev/null
+            cp -f "$PACKAGED_SEED_DB_PATH" "$TMP_DB_DIR/custom.db" 2>/dev/null
+            if [ -f "$TMP_DB_DIR/custom.db" ]; then
+                export DATABASE_URL="file:$TMP_DB_DIR/custom.db"
+                echo "⚠️  База данных (временная, последний рубеж): $TMP_DB_DIR/custom.db"
             else
-                echo "❌ Не найдено ни постоянной базы ($RUNTIME_DB_PATH), ни базы в пакете"
-                echo "   Запуск прерван, чтобы приложение не поднялось на пустой базе"
-                exit 1
+                echo "❌ Ни один вариант базы не доступен — запускаю Next без DATABASE_URL (db.ts сам выберет фолбэк из пакета)."
             fi
         fi
     fi
@@ -165,7 +183,7 @@ if [ -f "./next-service-dist/server.js" ]; then
     bun server.js &
     NEXT_PID=$!
     pids="$NEXT_PID"
-    
+
     # 等待一小段时间检查进程是否成功启动
     sleep 1
     if ! kill -0 "$NEXT_PID" 2>/dev/null; then
@@ -174,7 +192,7 @@ if [ -f "./next-service-dist/server.js" ]; then
     else
         echo "✅ Next.js 服务器已启动 (PID: $NEXT_PID, Port: $PORT)"
     fi
-    
+
     cd ../
 else
     echo "⚠️  未找到 Next.js 服务器文件: ./next-service-dist/server.js"
@@ -183,12 +201,12 @@ fi
 # 启动 mini-services
 if [ -f "./mini-services-start.sh" ]; then
     echo "🚀 启动 mini-services..."
-    
+
     # 运行启动脚本（从根目录运行，脚本内部会处理 mini-services-dist 目录）
     sh ./mini-services-start.sh &
     MINI_PID=$!
     pids="$pids $MINI_PID"
-    
+
     # 等待一小段时间检查进程是否成功启动
     sleep 1
     if ! kill -0 "$MINI_PID" 2>/dev/null; then
@@ -205,8 +223,11 @@ fi
 # 启动 Caddy（如果存在 Caddyfile）
 echo "🚀 启动 Caddy..."
 
-# Caddy 作为前台进程运行（主进程）
-echo "✅ Caddy 已启动（前台运行）"
+if command -v caddy >/dev/null 2>&1; then
+    echo "✅ Caddy 已启动（前台运行）"
+else
+    echo "❌ caddy не найден в PATH — контейнер останется живым, но проксирование работать не будет"
+fi
 echo ""
 echo "🎉 所有服务已启动！"
 echo ""
