@@ -702,7 +702,7 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <BunsSection buns={fresh?.data?.buns ?? []} studyStreak={p.studyStreak} />
             </div>
 
-            {/* God-режим: правка чужого профиля — XP, бипки, стрик, метка «тестовый», удаление */}
+            {/* God-режим: правка чужого профиля — XP, бипки, метка «тестовый», удаление */}
             {god && !isMe && (
               <GodEditPanel
                 playerId={p.id}
@@ -711,7 +711,6 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
                   xp: p.xp,
                   totalXp: p.totalXp,
                   bips: p.bips,
-                  studyStreak: p.studyStreakRaw,
                 }}
                 showDanger
                 isTest={p.isTest}

@@ -37,8 +37,8 @@ import { Coins, FlaskConical, ImageUp, Loader2, Pencil, ShoppingBag, Trash2, Upl
 export interface GodInitial {
   xp: number
   totalXp: number
-  bips: number
-  studyStreak: number // «сырой» стрик (studyStreakRaw), не эффективный
+  bips: number // бипки (текущая серия). Стрик учёбы отдельной графой больше нет:
+  // сервер сам держит стрик равным бипкам — два счётчика не разъезжаются
 }
 
 function toInt(v: string): number {
@@ -76,7 +76,6 @@ export function GodEditPanel({
   const [xp, setXp] = useState(String(initial.xp))
   const [totalXp, setTotalXp] = useState(String(initial.totalXp))
   const [bips, setBips] = useState(String(initial.bips))
-  const [streak, setStreak] = useState(String(initial.studyStreak))
   const [busy, setBusy] = useState(false)
   const [testFlag, setTestFlag] = useState(isTest)
 
@@ -257,8 +256,7 @@ export function GodEditPanel({
     setXp(String(initial.xp))
     setTotalXp(String(initial.totalXp))
     setBips(String(initial.bips))
-    setStreak(String(initial.studyStreak))
-  }, [initial.xp, initial.totalXp, initial.bips, initial.studyStreak])
+  }, [initial.xp, initial.totalXp, initial.bips])
 
   const apply = async () => {
     setBusy(true)
@@ -268,12 +266,11 @@ export function GodEditPanel({
         xp: toInt(xp),
         totalXp: toInt(totalXp),
         bips: toInt(bips),
-        studyStreak: toInt(streak),
       })
       onStatsApplied?.(res.stats)
       toast({
         title: '🧪 God-режим: применено',
-        description: `«${displayName}»: кошелёк ${toInt(xp)} XP, всего ${toInt(totalXp)} XP, бипок ${toInt(bips)}, стрик ${toInt(streak)}.`,
+        description: `«${displayName}»: кошелёк ${toInt(xp)} XP, всего ${toInt(totalXp)} XP, бипок ${toInt(bips)}.`,
       })
     } catch (e) {
       toast({
@@ -322,8 +319,8 @@ export function GodEditPanel({
         <div className="text-sm font-black text-purple-900">🧪 God-режим — правка профиля</div>
       </div>
       <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
-        Пропишите любые значения и нажмите «Применить»: они сохранятся на сервере. Стрик учёбы ставится «сырым» —
-        булочки на складе разблокируются по нему автоматически.
+        Пропишите любые значения и нажмите «Применить»: они сохранятся на сервере. Бипки — текущая серия учёбы:
+        при пропуске дня они сбрасываются, а булочки на складе разблокируются по ним автоматически.
       </p>
 
       <div className="mt-3 grid grid-cols-2 gap-2.5">
@@ -352,7 +349,7 @@ export function GodEditPanel({
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-[11px] font-bold text-gray-500">⚡ Бипок всего</Label>
+          <Label className="text-[11px] font-bold text-gray-500">⚡ Бипки</Label>
           <Input
             type="number"
             min={0}
@@ -360,19 +357,7 @@ export function GodEditPanel({
             value={bips}
             onChange={(e) => setBips(e.target.value)}
             className="h-10 rounded-2xl bg-white"
-            aria-label="Бипок всего"
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-[11px] font-bold text-gray-500">📅 Стрик учёбы</Label>
-          <Input
-            type="number"
-            min={0}
-            inputMode="numeric"
-            value={streak}
-            onChange={(e) => setStreak(e.target.value)}
-            className="h-10 rounded-2xl bg-white"
-            aria-label="Стрик учёбы"
+            aria-label="Бипки"
           />
         </div>
       </div>

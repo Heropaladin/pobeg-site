@@ -73,35 +73,27 @@ export async function POST(req: NextRequest) {
       lastStudyDay?: string
       isTest?: boolean
       owned?: string[]
+      avatar?: string
+      avatarGen?: number
     } = {}
 
     if (body.xp !== undefined) data.xp = clampInt(body.xp, 0, 10_000_000)
     if (body.totalXp !== undefined) data.totalXp = clampInt(body.totalXp, 0, 10_000_000)
     if (body.bestStudyStreak !== undefined) data.bestStudyStreak = clampInt(body.bestStudyStreak, 0, 100_000)
-    if (body.bips !== undefined) {
-      data.bips = clampInt(body.bips, 0, 100_000)
+    // Бипки — единый счётчик серии учёбы: стрик всегда равен бипкам, поэтому
+    // два числа больше не могут разъехаться (раньше «бипки 0, а булочка 4/30»).
+    // Значение > 0 считается живой серией: lastStudyDay ставим на «сегодня»
+    // ученика, иначе эффективный расчёт показал бы ноль. Ноль — серия сброшена.
+    if (body.bips !== undefined || body.studyStreak !== undefined) {
+      const value = body.bips !== undefined ? clampInt(body.bips, 0, 100_000) : clampInt(body.studyStreak, 0, 100_000)
+      data.bips = value
+      data.studyStreak = value
       // Рекорд бипок не может быть меньше текущего количества бипок — подтягиваем
-      data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.bips)
-      // Бипки показываются только при живой серии учёбы (эффективный расчёт).
-      // God прописывает бипки без стрика — обновляем lastStudyDay на «сегодня»
-      // ученика, иначе поставленное значение сразу показалось бы нулём.
-      if (data.bips > 0) {
-        const tz = Number.isFinite(Number(row.tzOffsetMinutes))
-          ? Math.max(-840, Math.min(840, Math.floor(Number(row.tzOffsetMinutes) || 0)))
-          : 0
-        data.lastStudyDay = dayKey(new Date(Date.now() - tz * 60_000))
-      }
-    }
-    if (body.studyStreak !== undefined) {
-      data.studyStreak = clampInt(body.studyStreak, 0, 100_000)
-      // Стрик «жив», только если последний учебный день — сегодня/вчера по календарю
-      // ученика (effectiveStudyStreak). God ставит стрик — обновляем lastStudyDay на
-      // «сегодня» ученика, иначе поставленное значение сразу показалось бы нулём.
+      data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, value)
       const tz = Number.isFinite(Number(row.tzOffsetMinutes))
         ? Math.max(-840, Math.min(840, Math.floor(Number(row.tzOffsetMinutes) || 0)))
         : 0
-      data.lastStudyDay = dayKey(new Date(Date.now() - tz * 60_000))
-      data.bestStudyStreak = Math.max(data.bestStudyStreak ?? row.bestStudyStreak, data.studyStreak)
+      data.lastStudyDay = value > 0 ? dayKey(new Date(Date.now() - tz * 60_000)) : ''
     }
     if (typeof body.isTest === 'boolean') data.isTest = body.isTest
 

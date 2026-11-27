@@ -410,7 +410,6 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
               xp: profile.xp,
               totalXp: profile.totalXp,
               bips: profile.bips,
-              studyStreak: profile.studyStreakRaw,
             }}
             onStatsApplied={(stats) => applyServerStats(stats)}
           />

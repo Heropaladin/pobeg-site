@@ -98,6 +98,10 @@ export async function POST(req: NextRequest) {
     const promoBestOf = clampInt((s.promo as Record<string, unknown> | undefined)?.bestOf, 0, 5)
     const promoOk = promoBestOf === 3 || promoBestOf === 5
 
+    // Бипки ≡ стрик (один счётчик серии учёбы): восстанавливаем одинаково,
+    // чтобы после восстановления счётчики не разъезжались
+    const studyStreak = clampInt(s.studyStreak, 0, 100_000)
+
     // Учебный прогресс: восстанавливаем список пройденных юнитов из бэкапа и
     // пересчитываем счётчики (unitsCompleted, wordsLearned) из него — чтобы
     // «Юнитов пройдено» и «Слов выучено» не обнулились при деплое
@@ -116,9 +120,9 @@ export async function POST(req: NextRequest) {
         bestStreak: clampInt(s.bestStreak, 0, 100_000),
         bestSpeedrun: clampInt(s.bestSpeedrun, 0, 100_000),
         owned,
-        studyStreak: clampInt(s.studyStreak, 0, 100_000),
+        studyStreak,
         bestStudyStreak: clampInt(s.bestStudyStreak, 0, 100_000),
-        bips: clampInt(s.bips, 0, 100_000),
+        bips: studyStreak,
         bunsEarned: clampInt(s.bunsEarned, 0, 100),
         unitsDone: progress.unitsDone,
         unitsCompleted: progress.unitsCompleted,
@@ -150,6 +154,10 @@ export async function POST(req: NextRequest) {
         const target = byIndex.get(index)
         if (target) {
           if (target.giftText === giftText && target.giftState === giftState) continue
+          // Защита желания: пустой текст из бэкапа другого устройства НЕ затирает
+          // желание, уже восстановленное с основного устройства (деплой переживает
+          // каждый клиент своим бэкапом — первый восстановивший выигрывает)
+          if (!giftText.trim() && target.giftText.trim()) continue
           await db.galinasBun.update({
             where: { id: target.id },
             data: { giftText, giftState, giftUpdatedAt: new Date() },

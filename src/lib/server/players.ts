@@ -84,15 +84,17 @@ function studySeriesAlive(p: {
 
 // ─── Эффективные бипки ────────────────────────────────────────────────────────
 // Бипки живут только пока серия учёбы не сорвана: пропустил день — на показе 0
-// (как и эффективный стрик). В БД значение хранится «сырым», чтобы дозасчитанная
-// задним числом бипка могла продолжить серию; при следующей отметке после
-// пропуска счётчик стартует заново с 1 (см. recordStudyDay).
+// (как и эффективный стрик). Считаем их ИЗ СТРИКА, а не из поля bips: это
+// самолечит старые расхождения в БД (когда бипки и стрик почему-то разъехались —
+// например, «бипок 0, а булочка 4/30»). Поле bips остаётся для совместимости и
+// синхронизируется со стриком при каждой отметке учебного дня.
 export function effectiveBips(p: {
   bips?: number | null
+  studyStreak?: number | null
   lastStudyDay?: string | null
   tzOffsetMinutes?: number | null
 }): number {
-  return studySeriesAlive(p) ? Number(p.bips) || 0 : 0
+  return studySeriesAlive(p) ? Number(p.studyStreak) || 0 : 0
 }
 
 // ─── Эффективный стрик учёбы ─────────────────────────────────────────────────
@@ -612,7 +614,9 @@ export async function recordStudyDay(params: {
     streak = continued ? streak + 1 : 1
     data.studyStreak = streak
     data.bestStudyStreak = Math.max(Number(ensured.bestStudyStreak) || 0, streak)
-    data.bips = continued ? (Number(ensured.bips) || 0) + 1 : 1
+    // Бипки ≡ стрик (один счётчик серии): пишем одинаково, чтобы значения
+    // в БД не разъезжались даже после старых сбоев/god-правок
+    data.bips = streak
     data.lastStudyDay = today
   }
 

@@ -13,7 +13,6 @@ import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
 import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
-import { maybePlayDailyIntro } from '@/lib/intro-sound'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
@@ -65,13 +64,6 @@ export default function App() {
   useEffect(() => {
     warmUpVoices()
   }, [])
-
-  // Приветствие при первом заходе за день: сначала «Др!», затем второй звук.
-  // Если браузер блокирует автоплей — звучит на первом касании/клике.
-  useEffect(() => {
-    if (!mounted) return
-    maybePlayDailyIntro()
-  }, [mounted])
 
   useEffect(() => {
     if (!mounted) return
