@@ -171,6 +171,11 @@ cd "$BUILD_DIR" || exit 1
 tar -czf "$PACKAGE_FILE" .
 cd - > /dev/null || exit 1
 
+# Workspace-гигиена: standalone (~51 МБ) уже скопирован в пакет и больше не нужен
+# в проекте — удаляем, чтобы деплой-сборки не раздували workspace (платформа
+# возит его с каждым деплоем; накопление .next было одной из причин падения).
+rm -rf "$NEXTJS_PROJECT_DIR/.next/standalone"
+
 # # 清理临时目录
 # rm -rf "$BUILD_DIR"
 

@@ -18,7 +18,10 @@ import { db } from '@/lib/db'
 //    не трогаем — клиент сам восстановит «Мои списки» из localStorage.
 
 const HOURLY_MS = 60 * 60 * 1000
-const MAX_BACKUPS = 48
+/* 12 снапшотов (~6 МБ) достаточно: restore использует только 3 свежих.
+   Раньше хранили 48 — папка разрасталась до ~24 МБ и утяжеляла workspace,
+   который платформа возит с каждым деплоем (одна из причин падения деплоя). */
+const MAX_BACKUPS = 12
 
 function dbPath(): string {
   const url = process.env.DATABASE_URL ?? ''
