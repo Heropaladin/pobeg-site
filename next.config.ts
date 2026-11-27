@@ -38,6 +38,14 @@ const nextConfig: NextConfig = {
       "./node_modules/@img/sharp-libvips-linuxmusl-x64/**",
       "./node_modules/@img/sharp-linuxmusl-x64/**",
       "./node_modules/@prisma/client/runtime/query_compiler_bg.*",
+      /* sharp + libvips (~17 МБ распакованных бинарников) — самые тяжёлые
+         элементы пакета. Используются только для опционального ужания аватарок
+         в /api/avatar/upload, где вокруг import('sharp') стоит try/catch:
+         без sharp картинка сохраняется как есть (кроп/сжатие клиент уже делает
+         сам). Деплой падал по размеру — выносим sharp из рантайм-пакета. */
+      "./node_modules/sharp/**",
+      "./node_modules/@img/**",
+      "./node_modules/@img",
     ],
   },
   /* Корень проекта на этапе сборки: используется в src/lib/db.ts, чтобы

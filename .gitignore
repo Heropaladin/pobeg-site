@@ -55,3 +55,9 @@ server.log
 # runtime artifacts
 mini-services/*/rooms-snapshot.json
 tool-results/
+
+# runtime artifacts — не коммитим (раздували деплой-архив каждый день)
+/upload/
+/db/backups/
+/download/
+/public/avatars/custom/

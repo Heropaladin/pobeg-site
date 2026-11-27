@@ -19,6 +19,9 @@ has_python_sources() {
         -o -name 'mini-services' \
         -o -name 'upload' \
         -o -name 'download' \
+        -o -name 'skills' \
+        -o -name 'scripts' \
+        -o -name 'tests' \
         \) -prune \) \
         -o -type f \( -name '*.py' -o -name '*.pyi' \) -print -quit | grep -q .
 }
@@ -102,6 +105,8 @@ if has_python_sources; then
     echo "📄 复制 Python 源码到部署项目，保持相对路径..."
     (
         cd "$PROJECT_DIR"
+        # skills/scripts/tests — утилиты агента, в деплой-пакет им не место:
+        # раньше каждый такой *.py уезжал в next-service-dist и раздувал пакет.
         find . \
             \( -type d \( -name '.git' \
             -o -name '.next' \
@@ -111,6 +116,9 @@ if has_python_sources; then
             -o -name 'mini-services' \
             -o -name 'upload' \
             -o -name 'download' \
+            -o -name 'skills' \
+            -o -name 'scripts' \
+            -o -name 'tests' \
             \) -prune \) \
             -o -type f \( -name '*.py' -o -name '*.pyi' \) -print0 \
             | tar --null -T - -cf -
