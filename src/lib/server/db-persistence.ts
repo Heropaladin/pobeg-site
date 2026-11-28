@@ -39,7 +39,7 @@ import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex, type Tombston
 //    карантин, а на её место копируется самая полная из копий.
 
 const MIRROR_INTERVAL_MS = 10 * 60 * 1000
-const MAX_CANDIDATES = 16 // сколько копий максимум берём в слияние (свежие первыми)
+const MAX_CANDIDATES = 8 // сколько копий максимум берём в слияние (свежие первыми)
 
 // Окно «строка только что создана» (сид после пересоздания базы, ensurePlayer при
 // первом входе). Если живая строка моложе окна — играть за это время ещё не успели,
@@ -240,8 +240,13 @@ async function pickRichest(candidates: DbCandidate[]): Promise<DbCandidate | nul
 }
 
 // ── Слияние копий в живую базу ────────────────────────────────────────────────
+// full=true — стартовый прогон (контент + всё остальное); full=false — лёгкий
+// периодический прогон (игроки/друзья/переписка/булочки). Контент тяжёлый
+// (сотни строк на копию), на живой базе между перезапусками сервера он не
+// пересоздаётся — повторять его каждые 10 минут незачем и даже вредно:
+// долгая запись держала блокировку SQLite, и API подвисали.
 // Возвращает число добавленных/обновлённых игроков (для лога).
-async function mergeFromCandidates(): Promise<number> {
+async function mergeFromCandidates(full = true): Promise<number> {
   // 1. Надгробия: union из живой базы и всех кандидатов (удаление могло быть
   //    в прошлой сессии, когда активной была другая копия базы).
   const tombstones = new Set<string>()
@@ -261,30 +266,39 @@ async function mergeFromCandidates(): Promise<number> {
   let addedContent = 0
 
   const candidates = listCandidates()
+  // Периодический прогон (full=false): берём только несколько самых свежих
+  // копий — полная обкатка всех кандидатов (до 16) со всеми игроками каждые
+  // 10 минут излишне тяжела. Стартовый прогон смотрит все копии целиком.
+  const scanCandidates = full ? candidates : candidates.slice(0, 4)
 
-  // 2. Контент: если в живой базе нет ни одного курса — переносим контент из самой
-  //    полной копии. При живом контенте ничего не трогаем (иначе удалённые юниты
-  //    воскресли бы из старых бэкапов).
-  try {
-    const liveCourses = await db.course.count()
-    if (liveCourses === 0) {
-      addedContent = await mergeContent(candidates)
+  // Живой индекс: множества id (сканируем живую базу один раз вместо тысячи
+  // findUnique — это и быстрее, и бережёт SQLite-блокировку записи)
+  const idx = await loadLiveIndex()
+
+  // 2. Контент: переносим недостающее ИЗ ВСЕХ копий, ТОЛЬКО при старте
+  //    сервера. Раньше условие «живых курсов нет» пропускало слияние, когда сид
+  //    уже создавал курсы — и юниты, созданные игроками в задеплоенном
+  //    приложении, терялись навсегда. Надгробия ContentTombstone не дают
+  //    воскресить намеренно удалённое.
+  if (full) {
+    try {
+      addedContent = await mergeContent(candidates, idx)
+    } catch (e) {
+      console.error('[db-persistence] перенос контента не удался:', e instanceof Error ? e.message : e)
     }
-  } catch (e) {
-    console.error('[db-persistence] проверка контента не удалась:', e instanceof Error ? e.message : e)
   }
 
   // 2.5 Кастомные аватарки магазина — переносим ВСЕГДА (добавляем недостающие):
   //    они не «контент курса», и терялись при пересоздании базы, даже когда
   //    курсы уже были в сида — «постоянно скидываются аватарки».
   try {
-    await mergeShopAvatars(candidates)
+    await mergeShopAvatars(full ? candidates : scanCandidates, idx)
   } catch (e) {
     console.error('[db-persistence] перенос аватарок не удался:', e instanceof Error ? e.message : e)
   }
 
   // 3. Игроки и их данные — из каждой копии, свежие первыми.
-  for (const cand of candidates) {
+  for (const cand of scanCandidates) {
     if (path.resolve(cand.path) === path.resolve(ACTIVE_DB)) continue
     const client = openClient(cand.path)
     try {
@@ -293,6 +307,10 @@ async function mergeFromCandidates(): Promise<number> {
       }
       const players = await rawAll(client, 'PlayerStats')
       if (players.length === 0) continue
+
+      // Имущество игроков (булочки/лягушка) читаем ОДИН раз на копию
+      const candBuns = await rawAll(client, 'GalinasBun')
+      const candFrogs = await rawAll(client, 'FrogEscape')
 
       for (const r of players) {
         const id = typeof r.id === 'string' ? r.id : null
@@ -313,7 +331,7 @@ async function mergeFromCandidates(): Promise<number> {
             hasPassword: Boolean(r.passwordHash),
           })
           touched++
-          await mergePlayerBelongings(client, id)
+          await mergePlayerBelongings(candBuns, candFrogs, id, idx)
         } else if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) {
           // Копия с бОльшим XP и (не старее живой строки ИЛИ живая строка — свежий
           // сид) — берём её версию строки: прогресс и имя/аватар возвращаются на
@@ -322,7 +340,12 @@ async function mergeFromCandidates(): Promise<number> {
           await db.playerStats.update({ where: { id }, data: playerUpdateData(r) as Prisma.PlayerStatsUncheckedUpdateInput })
           liveById.set(id, { ...live, totalXp: candXp, lastSeen: candLastSeen })
           touched++
-          await mergePlayerBelongings(client, id)
+          await mergePlayerBelongings(candBuns, candFrogs, id, idx)
+        } else {
+          // Игрок жив в обеих копиях и копия не «победила» — всё равно добавляем
+          // недостающее имущество (булочки с желаниями, лягушка): раньше булочки
+          // существовали только в копии и терялись («текст в булочках желаний»)
+          await mergePlayerBelongings(candBuns, candFrogs, id, idx)
         }
         if (live && !live.hasPassword) {
           // Аккаунт существовал только в копии (живая строка — свежий сид без пароля):
@@ -346,10 +369,15 @@ async function mergeFromCandidates(): Promise<number> {
       }
 
       // Дуэльные счёты и соперничества: добавляем недостающие строки
-      await mergeRivalTables(client)
+      await mergeRivalTables(client, idx)
       // Связки «друзья»: без этого после пересоздания базы список друзей терялся,
       // хотя сами игроки восстанавливались — «не сохраняются друзья»
-      await mergeFriendLinks(client)
+      await mergeFriendLinks(client, idx)
+      // Заявки в друзья: ждущие решения терялись при пересоздании базы
+      await mergeFriendRequests(client, idx)
+      // Переписка (FriendMessage): раньше не переносилась ВООБЩЕ — чат исчезал
+      // при каждом пересоздании базы («переписка не сохраняется»)
+      await mergeFriendMessages(client, idx)
     } catch (e) {
       console.error(`[db-persistence] копия ${cand.source} не подошла:`, e instanceof Error ? e.message || JSON.stringify(e) : e)
     } finally {
@@ -420,20 +448,100 @@ function playerUpdateData(r: Record<string, unknown>) {
   return data
 }
 
+// ─── Индекс живой базы: множества id для дешёвой проверки «есть ли уже строка» ──
+// Раньше каждый переносимый ряд проверялся отдельным findUnique: на десятке
+// копий с сотнями строк это десятки тысяч запросов на старте — SQLite надолго
+// блокировался записью, API подвисали, а bun падал (invalid opcode под
+// нагрузкой). Теперь живая база сканируется ОДИН раз; дальше проверки идут по
+// множествам в памяти, а вставленные строки добавляются в те же множества —
+// это заодно защищает от дублей между копиями.
+interface LiveIndex {
+  bunIds: Set<string>
+  bunSlots: Set<string> // `${playerId}|${index}` — уникальная пара из схемы
+  frogPlayerIds: Set<string>
+  linkPairs: Set<string> // `${playerId}|${friendId}`
+  requestIds: Set<string>
+  messageIds: Set<string>
+  rivalPairs: Set<string> // pairKey соперничества
+  rivalDayIds: Set<string>
+  shopAvatarIds: Set<string>
+  shopAvatarUrls: Set<string>
+  customAvatarUrls: Set<string>
+  courseIds: Set<string>
+  unitIds: Set<string>
+  stepIds: Set<string>
+  wordIds: Set<string>
+  grammarIds: Set<string>
+  questionIds: Set<string>
+  broccoliListIds: Set<string>
+  broccoliWordIds: Set<string>
+}
+
+async function loadLiveIndex(): Promise<LiveIndex> {
+  const [buns, frogs, links, requests, messages, rivals, rivalDays, shop, custom, courses, units, steps, words, grammar, questions, broccoliLists, broccoliWords] =
+    await Promise.all([
+      db.galinasBun.findMany({ select: { id: true, playerId: true, index: true } }),
+      db.frogEscape.findMany({ select: { playerId: true } }),
+      db.friendLink.findMany({ select: { playerId: true, friendId: true } }),
+      db.friendRequest.findMany({ select: { id: true } }),
+      db.friendMessage.findMany({ select: { id: true } }),
+      db.duelRivalry.findMany({ select: { pairKey: true } }),
+      db.duelRivalDay.findMany({ select: { id: true } }),
+      db.shopAvatar.findMany({ select: { id: true, url: true } }),
+      db.customAvatar.findMany({ select: { url: true } }),
+      db.course.findMany({ select: { id: true } }),
+      db.unit.findMany({ select: { id: true } }),
+      db.lessonStep.findMany({ select: { id: true } }),
+      db.word.findMany({ select: { id: true } }),
+      db.grammarRule.findMany({ select: { id: true } }),
+      db.question.findMany({ select: { id: true } }),
+      db.broccoliList.findMany({ select: { id: true } }),
+      db.broccoliWord.findMany({ select: { id: true } }),
+    ])
+  return {
+    bunIds: new Set(buns.map((b) => b.id)),
+    bunSlots: new Set(buns.map((b) => `${b.playerId}|${b.index}`)),
+    frogPlayerIds: new Set(frogs.map((f) => f.playerId)),
+    linkPairs: new Set(links.map((l) => `${l.playerId}|${l.friendId}`)),
+    requestIds: new Set(requests.map((r) => r.id)),
+    messageIds: new Set(messages.map((m) => m.id)),
+    rivalPairs: new Set(rivals.map((r) => r.pairKey)),
+    rivalDayIds: new Set(rivalDays.map((d) => d.id)),
+    shopAvatarIds: new Set(shop.map((s) => s.id)),
+    shopAvatarUrls: new Set(shop.map((s) => s.url)),
+    customAvatarUrls: new Set(custom.map((s) => s.url)),
+    courseIds: new Set(courses.map((c) => c.id)),
+    unitIds: new Set(units.map((u) => u.id)),
+    stepIds: new Set(steps.map((s) => s.id)),
+    wordIds: new Set(words.map((w) => w.id)),
+    grammarIds: new Set(grammar.map((g) => g.id)),
+    questionIds: new Set(questions.map((q) => q.id)),
+    broccoliListIds: new Set(broccoliLists.map((l) => l.id)),
+    broccoliWordIds: new Set(broccoliWords.map((w) => w.id)),
+  }
+}
+
 // Булочки и лягушка конкретного игрока: добавляем недостающие строки.
-async function mergePlayerBelongings(from: PrismaClient, playerId: string): Promise<void> {
-  for (const b of await rawAll(from, 'GalinasBun')) {
+// Строки копии передаются готовыми списками (читаются ОДИН раз на копию, а не
+// на каждого игрока), проверки существования — по множествам живого индекса.
+async function mergePlayerBelongings(
+  candBuns: Record<string, unknown>[],
+  candFrogs: Record<string, unknown>[],
+  playerId: string,
+  idx: LiveIndex,
+): Promise<void> {
+  for (const b of candBuns) {
     if (b.playerId !== playerId) continue
     const id = typeof b.id === 'string' ? b.id : null
-    if (!id) continue
-    const exists = await db.galinasBun.findUnique({ where: { id } })
-    if (exists) continue
+    if (!id || idx.bunIds.has(id)) continue
+    const index = Number(b.index) || 0
+    if (idx.bunSlots.has(`${playerId}|${index}`)) continue // слот уже занят другой строкой
     await db.galinasBun
       .create({
         data: {
           id,
           playerId,
-          index: Number(b.index) || 0,
+          index,
           source: typeof b.source === 'string' ? b.source : 'streak',
           giftText: typeof b.giftText === 'string' ? b.giftText : '',
           giftState: typeof b.giftState === 'string' ? b.giftState : 'WISH',
@@ -442,11 +550,12 @@ async function mergePlayerBelongings(from: PrismaClient, playerId: string): Prom
         },
       })
       .catch(() => {})
+    idx.bunIds.add(id)
+    idx.bunSlots.add(`${playerId}|${index}`)
   }
-  for (const f of await rawAll(from, 'FrogEscape')) {
+  for (const f of candFrogs) {
     if (f.playerId !== playerId) continue
-    const exists = await db.frogEscape.findUnique({ where: { playerId } })
-    if (exists) continue
+    if (idx.frogPlayerIds.has(playerId)) continue
     await db.frogEscape
       .create({
         data: {
@@ -468,16 +577,15 @@ async function mergePlayerBelongings(from: PrismaClient, playerId: string): Prom
         },
       })
       .catch(() => {})
+    idx.frogPlayerIds.add(playerId)
   }
 }
 
 // Дуэльные таблицы: добавить недостающие строки по ключам
-async function mergeRivalTables(from: PrismaClient): Promise<void> {
+async function mergeRivalTables(from: PrismaClient, idx: LiveIndex): Promise<void> {
   for (const r of await rawAll(from, 'DuelRivalry')) {
     const pairKey = typeof r.pairKey === 'string' ? r.pairKey : null
-    if (!pairKey) continue
-    const exists = await db.duelRivalry.findUnique({ where: { pairKey } })
-    if (exists) continue
+    if (!pairKey || idx.rivalPairs.has(pairKey)) continue
     await db.duelRivalry
       .create({
         data: {
@@ -492,12 +600,11 @@ async function mergeRivalTables(from: PrismaClient): Promise<void> {
         },
       })
       .catch(() => {})
+    idx.rivalPairs.add(pairKey)
   }
   for (const d of await rawAll(from, 'DuelRivalDay')) {
     const id = typeof d.id === 'string' ? d.id : null
-    if (!id) continue
-    const exists = await db.duelRivalDay.findUnique({ where: { id } })
-    if (exists) continue
+    if (!id || idx.rivalDayIds.has(id)) continue
     await db.duelRivalDay
       .create({
         data: {
@@ -514,20 +621,19 @@ async function mergeRivalTables(from: PrismaClient): Promise<void> {
         },
       })
       .catch(() => {})
+    idx.rivalDayIds.add(id)
   }
 }
 
 // Связки друзей: добавляем недостающие пары (playerId+friendId уникальны).
 // Ссылки на удалённых игроков безвредны — список друзей их молча пропускает.
-async function mergeFriendLinks(from: PrismaClient): Promise<void> {
+async function mergeFriendLinks(from: PrismaClient, idx: LiveIndex): Promise<void> {
   for (const l of await rawAll(from, 'FriendLink')) {
     const playerId = typeof l.playerId === 'string' ? l.playerId : null
     const friendId = typeof l.friendId === 'string' ? l.friendId : null
     if (!playerId || !friendId) continue
-    const exists = await db.friendLink.findUnique({
-      where: { playerId_friendId: { playerId, friendId } },
-    })
-    if (exists) continue
+    const pair = `${playerId}|${friendId}`
+    if (idx.linkPairs.has(pair)) continue
     await db.friendLink
       .create({
         data: {
@@ -538,24 +644,88 @@ async function mergeFriendLinks(from: PrismaClient): Promise<void> {
         },
       })
       .catch(() => {}) // гонка с параллельным добавлением — не критично
+    idx.linkPairs.add(pair)
+  }
+}
+
+// Заявки в друзья (PENDING): обе стороны должны существовать в живой базе (FK).
+// Решённые заявки удаляются из живой базы намеренно — восстанавливаем только
+// строки, которых нет вовсе, и только ждущие решения.
+async function mergeFriendRequests(from: PrismaClient, idx: LiveIndex): Promise<void> {
+  for (const r of await rawAll(from, 'FriendRequest')) {
+    const id = typeof r.id === 'string' ? r.id : null
+    const fromId = typeof r.fromId === 'string' ? r.fromId : null
+    const toId = typeof r.toId === 'string' ? r.toId : null
+    if (!id || !fromId || !toId || idx.requestIds.has(id)) continue
+    const status = typeof r.status === 'string' && r.status ? r.status : 'PENDING'
+    if (status !== 'PENDING') continue
+    await db.friendRequest
+      .create({
+        data: {
+          id,
+          fromId,
+          toId,
+          status,
+          message: typeof r.message === 'string' ? r.message : '',
+          createdAt: toDate(r.createdAt),
+        },
+      })
+      .catch(() => {}) // FK (игрок ещё не восстановлен) — пропускаем
+    idx.requestIds.add(id)
+  }
+}
+
+// Переписка (FriendMessage): раньше не переносилась вовсе — при пересоздании
+// базы чат исчезал целиком. Вставляем только недостающие сообщения; цитаты
+// (replyToId) присоединяем вторым проходом — цель должна существовать в базе.
+async function mergeFriendMessages(from: PrismaClient, idx: LiveIndex): Promise<void> {
+  const rows = await rawAll(from, 'FriendMessage')
+  const inserted: { id: string; replyToId: string }[] = []
+  for (const m of rows) {
+    const id = typeof m.id === 'string' ? m.id : null
+    const fromId = typeof m.fromId === 'string' ? m.fromId : null
+    const toId = typeof m.toId === 'string' ? m.toId : null
+    const text = typeof m.text === 'string' ? m.text : null
+    if (!id || !fromId || !toId || !text || idx.messageIds.has(id)) continue
+    await db.friendMessage
+      .create({
+        data: {
+          id,
+          fromId,
+          toId,
+          text: text.slice(0, 1000),
+          readAt: m.readAt ? toDate(m.readAt) : null,
+          editedAt: m.editedAt ? toDate(m.editedAt) : null,
+          createdAt: toDate(m.createdAt),
+        },
+      })
+      .catch(() => {}) // FK (игрок ещё не восстановлен) — пропускаем
+    idx.messageIds.add(id)
+    const replyToId = typeof m.replyToId === 'string' && m.replyToId ? m.replyToId : ''
+    if (replyToId && replyToId !== id) inserted.push({ id, replyToId })
+  }
+  for (const r of inserted) {
+    if (!idx.messageIds.has(r.replyToId)) continue
+    await db.friendMessage.update({ where: { id: r.id }, data: { replyToId: r.replyToId } }).catch(() => {})
   }
 }
 
 // Кастомные аватарки магазина: добавляем недостающие id (imageData лежит в строке —
 // файлы на диск не нужны), переносим при каждом слиянии независимо от контента курсов.
-async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
+async function mergeShopAvatars(candidates: DbCandidate[], idx: LiveIndex): Promise<number> {
   let n = 0
   for (const cand of candidates) {
     const client = openClient(cand.path)
     try {
       for (const s of await rawAll(client, 'ShopAvatar')) {
         const id = String(s.id ?? '')
-        if (!id || (await db.shopAvatar.findUnique({ where: { id } }))) continue
+        const url = String(s.url ?? '')
+        if (!id || idx.shopAvatarIds.has(id) || (url && idx.shopAvatarUrls.has(url))) continue
         await db.shopAvatar
           .create({
             data: {
               id,
-              url: String(s.url ?? `avatars/custom/merged-${id}.png`),
+              url: url || `avatars/custom/merged-${id}.png`,
               name: String(s.name ?? 'Кастомный аватар'),
               price: Number(s.price) || 500,
               imageData: String(s.imageData ?? ''),
@@ -563,14 +733,15 @@ async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
             },
           })
           .catch(() => {})
+        idx.shopAvatarIds.add(id)
+        if (url) idx.shopAvatarUrls.add(url)
         n++
       }
       // «Свои аватарки» (base64-копии файлов): без переноса при пересоздании базы
       // файл и копия пропадали вместе — аватарка игрока «скидывалась» на 404
       for (const s of await rawAll(client, 'CustomAvatar')) {
         const url = String(s.url ?? '')
-        if (!url) continue
-        if (await db.customAvatar.findUnique({ where: { url } })) continue
+        if (!url || idx.customAvatarUrls.has(url)) continue
         await db.customAvatar
           .create({
             data: {
@@ -581,6 +752,7 @@ async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
             },
           })
           .catch(() => {})
+        idx.customAvatarUrls.add(url)
         n++
       }
     } catch {
@@ -600,31 +772,56 @@ async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
 // «пропали новые юниты после обновления».
 // Надгробия ContentTombstone фильтруют удалённое владельцем: бэкапы и зеркала
 // его не воскрешают.
-async function mergeContent(candidates: DbCandidate[]): Promise<number> {
+async function mergeContent(candidates: DbCandidate[], idx: LiveIndex): Promise<number> {
+  // Индекс надгробий: живая база + ВСЕ копии (удаление могло быть в прошлой
+  // сессии, когда активной была другая копия базы — без union воскрешали бы
+  // намеренно удалённые юниты из старых зеркал).
   const tombstones: TombstoneIndex = await loadTombstoneIndex().catch(() => ({
     unitIds: new Set(),
     unitKeys: new Set(),
     courseIds: new Set(),
     courseKeys: new Set(),
   }))
+  try {
+    const liveTombstones = await rawAll(db, 'ContentTombstone')
+    for (const t of liveTombstones) {
+      if (String(t.kind ?? '') === 'course') {
+        tombstones.courseIds.add(String(t.courseId ?? ''))
+        tombstones.courseKeys.add(String(t.title ?? '').trim().toLowerCase())
+      } else {
+        if (t.unitId) tombstones.unitIds.add(String(t.unitId))
+        tombstones.unitKeys.add(`${String(t.courseId ?? '')}|${String(t.title ?? '').trim().toLowerCase()}`)
+      }
+    }
+  } catch {
+    // таблицы нет — пропускаем
+  }
 
-  // Живые курсы/юниты — чтобы не дублировать и знать родителей для FK
-  const liveCourses = new Set((await db.course.findMany({ select: { id: true } }).catch(() => [])).map((c) => c.id))
-  const liveUnits = new Set((await db.unit.findMany({ select: { id: true } }).catch(() => [])).map((u) => u.id))
+  // Живые курсы/юниты — из общего индекса (множества courseIds/unitIds)
 
   let n = 0
   try {
     for (const cand of candidates) {
       const client = openClient(cand.path)
       try {
+        // Надгробия этой копии — тоже в общий запрет воскрешения
+        for (const t of await rawAll(client, 'ContentTombstone')) {
+          if (String(t.kind ?? '') === 'course') {
+            tombstones.courseIds.add(String(t.courseId ?? ''))
+            tombstones.courseKeys.add(String(t.title ?? '').trim().toLowerCase())
+          } else {
+            if (t.unitId) tombstones.unitIds.add(String(t.unitId))
+            tombstones.unitKeys.add(`${String(t.courseId ?? '')}|${String(t.title ?? '').trim().toLowerCase()}`)
+          }
+        }
         // ── Курсы ──
         for (const c of await rawAll(client, 'Course')) {
           const id = String(c.id ?? '')
           const name = String(c.name ?? '')
-          if (!id || liveCourses.has(id)) continue
+          if (!id || idx.courseIds.has(id)) continue
           if (isCourseTombstoned(tombstones, id, name)) continue
           await db.course.create({ data: { id, name: name || 'Курс', emoji: String(c.emoji ?? '🌍'), speechLang: String(c.speechLang ?? 'en-US'), description: String(c.description ?? ''), order: Number(c.order) || 0, createdAt: toDate(c.createdAt) } }).catch(() => {})
-          liveCourses.add(id)
+          idx.courseIds.add(id)
           n++
         }
         // ── Юниты ──
@@ -632,40 +829,39 @@ async function mergeContent(candidates: DbCandidate[]): Promise<number> {
           const id = String(u.id ?? '')
           const courseId = String(u.courseId ?? '')
           const title = String(u.title ?? '')
-          if (!id || liveUnits.has(id)) continue
-          if (!liveCourses.has(courseId)) continue // курс не найден ни в одной копии — юнит без родителя
+          if (!id || idx.unitIds.has(id)) continue
+          if (!idx.courseIds.has(courseId)) continue // курс не найден ни в одной копии — юнит без родителя
           if (isUnitTombstoned(tombstones, courseId, id, title)) continue
           await db.unit.create({ data: { id, courseId, title: title || 'Юнит', subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
-          liveUnits.add(id)
+          idx.unitIds.add(id)
           n++
         }
         // ── Шаги/слова/грамматика/вопросы — только для живых юнитов ──
-        const unitAlive = (unitId: string) => liveUnits.has(unitId)
+        const unitAlive = (unitId: string) => idx.unitIds.has(unitId)
         for (const s of await rawAll(client, 'LessonStep')) {
           const id = String(s.id ?? '')
-          if (!id || !unitAlive(String(s.unitId ?? ''))) continue
-          if (await db.lessonStep.findUnique({ where: { id } }).catch(() => null)) continue
+          if (!id || idx.stepIds.has(id) || !unitAlive(String(s.unitId ?? ''))) continue
           await db.lessonStep.create({ data: { id, unitId: String(s.unitId ?? ''), order: Number(s.order) || 0, kind: String(s.kind ?? 'THEORY'), title: String(s.title ?? ''), subtitle: String(s.subtitle ?? ''), body: jsonInput(s.body ?? {}) } }).catch(() => {})
+          idx.stepIds.add(id)
           n++
         }
         for (const w of await rawAll(client, 'Word')) {
           const id = String(w.id ?? '')
-          if (!id || !unitAlive(String(w.unitId ?? ''))) continue
-          if (await db.word.findUnique({ where: { id } }).catch(() => null)) continue
+          if (!id || idx.wordIds.has(id) || !unitAlive(String(w.unitId ?? ''))) continue
           await db.word.create({ data: { id, unitId: String(w.unitId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), transcription: String(w.transcription ?? ''), example: String(w.example ?? ''), audioUrl: String(w.audioUrl ?? ''), kind: String(w.kind ?? 'WORD'), order: Number(w.order) || 0 } }).catch(() => {})
+          idx.wordIds.add(id)
           n++
         }
         for (const g of await rawAll(client, 'GrammarRule')) {
           const id = String(g.id ?? '')
-          if (!id || !unitAlive(String(g.unitId ?? ''))) continue
-          if (await db.grammarRule.findUnique({ where: { id } }).catch(() => null)) continue
+          if (!id || idx.grammarIds.has(id) || !unitAlive(String(g.unitId ?? ''))) continue
           await db.grammarRule.create({ data: { id, unitId: String(g.unitId ?? ''), title: String(g.title ?? ''), explanation: String(g.explanation ?? ''), examples: jsonInput(g.examples ?? []), order: Number(g.order) || 0 } }).catch(() => {})
+          idx.grammarIds.add(id)
           n++
         }
         for (const q of await rawAll(client, 'Question')) {
           const id = String(q.id ?? '')
-          if (!id || !unitAlive(String(q.unitId ?? ''))) continue
-          if (await db.question.findUnique({ where: { id } }).catch(() => null)) continue
+          if (!id || idx.questionIds.has(id) || !unitAlive(String(q.unitId ?? ''))) continue
           await db.question
             .create({
               data: {
@@ -687,28 +883,33 @@ async function mergeContent(candidates: DbCandidate[]): Promise<number> {
               },
             })
             .catch(() => {})
+          idx.questionIds.add(id)
           n++
         }
         // ── Списки брокколи и магазин (вне курсов) ──
         for (const l of await rawAll(client, 'BroccoliList')) {
           const id = String(l.id ?? '')
-          if (!id || (await db.broccoliList.findUnique({ where: { id } }).catch(() => null))) continue
+          if (!id || idx.broccoliListIds.has(id)) continue
           await db.broccoliList.create({ data: { id, name: String(l.name ?? ''), emoji: String(l.emoji ?? '🥦'), createdAt: toDate(l.createdAt), updatedAt: toDate(l.updatedAt) } }).catch(() => {})
+          idx.broccoliListIds.add(id)
           n++
         }
         for (const w of await rawAll(client, 'BroccoliWord')) {
           const id = String(w.id ?? '')
-          if (!id) continue
-          if (await db.broccoliWord.findUnique({ where: { id } }).catch(() => null)) continue
+          if (!id || idx.broccoliWordIds.has(id)) continue
           const listId = String(w.listId ?? '')
-          if (!(await db.broccoliList.findUnique({ where: { id: listId } }).catch(() => null))) continue
+          if (!idx.broccoliListIds.has(listId)) continue
           await db.broccoliWord.create({ data: { id, listId, term: String(w.term ?? ''), translation: String(w.translation ?? ''), altTranslations: String(w.altTranslations ?? ''), order: Number(w.order) || 0 } }).catch(() => {})
+          idx.broccoliWordIds.add(id)
           n++
         }
         for (const s of await rawAll(client, 'ShopAvatar')) {
           const id = String(s.id ?? '')
-          if (!id || (await db.shopAvatar.findUnique({ where: { id } }).catch(() => null))) continue
-          await db.shopAvatar.create({ data: { id, url: String(s.url ?? `avatars/custom/merged-${id}.png`), name: String(s.name ?? 'Кастомный аватар'), price: Number(s.price) || 500, imageData: String(s.imageData ?? ''), createdAt: toDate(s.createdAt) } }).catch(() => {})
+          const url = String(s.url ?? '')
+          if (!id || idx.shopAvatarIds.has(id) || (url && idx.shopAvatarUrls.has(url))) continue
+          await db.shopAvatar.create({ data: { id, url: url || `avatars/custom/merged-${id}.png`, name: String(s.name ?? 'Кастомный аватар'), price: Number(s.price) || 500, imageData: String(s.imageData ?? ''), createdAt: toDate(s.createdAt) } }).catch(() => {})
+          idx.shopAvatarIds.add(id)
+          if (url) idx.shopAvatarUrls.add(url)
           n++
         }
       } catch {
@@ -754,6 +955,22 @@ async function copyHasUnmergedData(copy: string): Promise<boolean> {
       if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) return true
       // Аккаунт есть только в копии (живая строка без пароля) — тоже не затирать
       if (!live.hasPassword && typeof r.passwordHash === 'string' && r.passwordHash) return true
+    }
+    // Переписка и заявки: в копии строк больше, чем в живой базе — там есть
+    // неперенесённые сообщения (слияние их добавит, зеркало затирать нельзя)
+    const liveMsgCount = await db.friendMessage.count().catch(() => -1)
+    if (liveMsgCount >= 0) {
+      const candMsgCount = Number(
+        (await client.$queryRawUnsafe<{ n: bigint }[]>('SELECT COUNT(*) as n FROM FriendMessage').catch(() => []))[0]?.n ?? 0,
+      )
+      if (candMsgCount > liveMsgCount) return true
+    }
+    const liveReqCount = await db.friendRequest.count().catch(() => -1)
+    if (liveReqCount >= 0) {
+      const candReqCount = Number(
+        (await client.$queryRawUnsafe<{ n: bigint }[]>('SELECT COUNT(*) as n FROM FriendRequest').catch(() => []))[0]?.n ?? 0,
+      )
+      if (candReqCount > liveReqCount) return true
     }
     return false
   } catch {
@@ -813,7 +1030,7 @@ export async function runPersistenceRoutine(): Promise<void> {
   if (quarantined) return // база заменена — ждём перезапуск сервера
 
   try {
-    await mergeFromCandidates()
+    await mergeFromCandidates(true)
   } catch (e) {
     console.error('[db-persistence] слияние не удалось:', e instanceof Error ? e.message : e)
   }
@@ -826,7 +1043,9 @@ export async function runPersistenceRoutine(): Promise<void> {
   const timer = setInterval(() => {
     void (async () => {
       try {
-        await mergeFromCandidates()
+        // Периодический прогон — лёгкий (без контента, 4 свежие копии): тяжёлое
+        // слияние держало блокировку записи SQLite, и API подвисали
+        await mergeFromCandidates(false)
       } catch {
         // слияние не удалось — зеркала всё равно обновим (защита копий включена)
       }

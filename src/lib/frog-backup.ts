@@ -73,7 +73,11 @@ export function captureFrogBackup(playerId: string, state: FrogStateDto): void {
         deaths: Math.max(0, Math.floor(Number(state.deaths) || 0)),
         bestTotalWords: Math.max(0, Math.floor(Number(state.bestTotalWords) || 0)),
         lastDayKey: String(state.lastDayKey ?? ''),
-        tzOffsetMinutes: Math.floor(Number(state.tzOffsetMinutes ?? 0) || 0),
+        // FrogStateDto не несёт пояс (сервер хранит его сам) — читаем поле
+        // «по возможности»: старые серверы могли отдавать его в state
+        tzOffsetMinutes: Math.floor(
+          Number((state as { tzOffsetMinutes?: number }).tzOffsetMinutes ?? 0) || 0,
+        ),
         fedWords: Array.isArray(state.fedWords)
           ? state.fedWords.slice(-3000).map((w) => ({
               ru: String(w?.ru ?? '').slice(0, 40),

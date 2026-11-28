@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
     // Автоуменьшение: картинка больше 512px по большей стороне — сжимаем на сервере
     // (учитываем EXIF-поворот, маленькие не растягиваем). GIF пропускаем: перекодировка
     // убила бы анимацию. Не удалось сжать (битый файл, sharp недоступен) — сохраняем как есть.
-    let payload = bytes
+    let payload: Buffer<ArrayBufferLike> = bytes
     try {
       if (ext !== '.gif') {
         const sharp = (await import('sharp')).default

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { ensureDbEpoch } from '@/lib/server/db-epoch'
 
 // /api/player/chat — личные сообщения между ДРУЗЬЯМИ.
 //
@@ -92,6 +93,8 @@ export async function GET(req: NextRequest) {
         activityLabel: peer.activityLabel,
         activityFresh: Boolean(peer.activityKey) && Number.isFinite(activityMs) && nowMs - activityMs < 15 * 60_000,
       },
+      // Эпоха базы для соц-бэкапа (см. /api/player/friends GET)
+      dbEpoch: await ensureDbEpoch().catch(() => ''),
     })
   } catch (e) {
     return NextResponse.json(

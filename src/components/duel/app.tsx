@@ -19,6 +19,7 @@ import { usePlayer, applyServerStats } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { restoreContent } from '@/lib/content-backup'
+import { restoreSocial } from '@/lib/social-backup'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { api } from '@/lib/api'
 import { syncGodAutoEnable } from '@/lib/god-mode'
@@ -215,6 +216,27 @@ export default function App() {
     })()
     void restoreBroccoliLists().catch(() => undefined)
   }, [mounted, toast])
+
+  // Защита друзей и переписки от сброса базы при деплое: при запуске сверяем
+  // «эпоху» базы и, если файл БД пересоздавался, возвращаем друзей и чаты из
+  // localStorage-бэкапа (/api/player/social/restore вставляет только недостающее).
+  // Ждёт accountReady — ид профиля мог смениться при тихом входе в аккаунт.
+  useEffect(() => {
+    if (!mounted || !accountReady) return
+    const playerId = usePlayer.getState().profile.id
+    if (!playerId) return
+    void restoreSocial(playerId)
+      .then((report) => {
+        if (report?.restored && (report.friends > 0 || report.messages > 0)) {
+          toast({
+            title: '👥 Друзья и переписка восстановлены',
+            description: `После обновления приложения вернулись: друзей ${report.friends}, сообщений ${report.messages}.`,
+          })
+          window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
+        }
+      })
+      .catch(() => undefined)
+  }, [mounted, accountReady, toast])
 
   // Защита от сброса базы при обновлении приложения: при каждом запуске
   // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,

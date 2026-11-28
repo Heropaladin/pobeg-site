@@ -28,7 +28,7 @@ interface FrogRow {
   bestTotalWords: number
   lastDayKey: string
   tzOffsetMinutes: number
-  fedWords: unknown
+  fedWords: Prisma.JsonValue
   godUnlocked: boolean
   createdAt: Date
   updatedAt: Date
@@ -42,9 +42,11 @@ export interface FrogRollover {
 
 function fedWordsOf(row: FrogRow): FrogFedWord[] {
   if (!Array.isArray(row.fedWords)) return []
-  return row.fedWords
+  // JsonValue → FrogFedWord: строки вида { ru, en, day } кладём только мы
+  return (row.fedWords as unknown[])
     .filter((w): w is FrogFedWord => {
-      return Boolean(w) && typeof (w as FrogFedWord).ru === 'string' && typeof (w as FrogFedWord).en === 'string'
+      const item = w as FrogFedWord | null
+      return Boolean(item) && typeof item?.ru === 'string' && typeof item?.en === 'string'
     })
     .map((w) => ({ ru: String(w.ru), en: String(w.en), day: Number(w.day) || row.dayNumber }))
 }
@@ -361,7 +363,9 @@ async function upsertFrogFromBackup(playerId: string, backup: FrogBackupInput, t
         bestTotalWords,
         lastDayKey,
         tzOffsetMinutes: tz,
-        fedWords,
+        // FrogFedWord[] → InputJsonValue: интерфейс без индексной подписи,
+        // приводим явно (данные валидируются выше при сборке массива)
+        fedWords: fedWords as unknown as Prisma.InputJsonValue,
       },
     })
   } catch {

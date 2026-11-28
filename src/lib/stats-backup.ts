@@ -224,3 +224,60 @@ export function readShopAvatarsBackup(): ShopAvatarBackup[] {
   const items = readJson<ShopAvatarBackup[]>(SHOP_AVATARS_KEY)
   return Array.isArray(items) ? items.filter((i) => i && typeof i.id === 'string' && i.id) : []
 }
+
+// ─── Бэкап СВОЕЙ загруженной аватарки (картинка в base64) ─────────────────────
+// Кастомный аватар живёт файлом в public/avatars/custom/ + строкой CustomAvatar.
+// Оба места уезжают с деплоем: строка профиля хранит url, но картинка по нему
+// не открывается — «аватарка слетела». Храним base64-копию в localStorage и
+// возвращаем её серверу в /api/player/restore (поле myAvatar).
+
+const MY_AVATAR_KEY = 'galina:my-avatar-v1'
+
+export interface MyAvatarBackup {
+  playerId: string
+  url: string
+  imageData: string // data:…;base64,
+}
+
+export function readMyAvatarBackup(playerId: string): MyAvatarBackup | null {
+  const b = readJson<MyAvatarBackup>(MY_AVATAR_KEY)
+  if (!b || b.playerId !== playerId || !b.url || !b.imageData) return null
+  return b
+}
+
+// Сразу после загрузки (клиент знает data URL из кропа) — без сетевого запроса
+export function captureMyAvatarBackupFromDataUrl(playerId: string, url: string, imageData: string): void {
+  if (!playerId || !url || !imageData) return
+  writeJson(MY_AVATAR_KEY, { playerId, url, imageData })
+}
+
+// Из url (после playerState): скачиваем файл и храним копию. Скачиваем только
+// если url сменился — обычный синк не гоняет картинку туда-сюда.
+let myAvatarFetchInFlight: Promise<void> | null = null
+
+export function captureMyAvatarBackupFromUrl(playerId: string, url: string): Promise<void> {
+  if (!playerId || !url.startsWith('/avatars/custom/') || typeof window === 'undefined') return Promise.resolve()
+  const stored = readJson<MyAvatarBackup>(MY_AVATAR_KEY)
+  if (stored?.playerId === playerId && stored.url === url && stored.imageData) return Promise.resolve()
+  if (myAvatarFetchInFlight) return myAvatarFetchInFlight
+  myAvatarFetchInFlight = (async () => {
+    try {
+      const res = await fetch(url, { cache: 'no-store' })
+      if (!res.ok) return
+      const blob = await res.blob()
+      if (blob.size === 0 || blob.size > 4 * 1024 * 1024) return // огромный файл не храним
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(String(reader.result ?? ''))
+        reader.onerror = () => reject(new Error('read error'))
+        reader.readAsDataURL(blob)
+      })
+      if (dataUrl.startsWith('data:')) captureMyAvatarBackupFromDataUrl(playerId, url, dataUrl)
+    } catch {
+      // файл недоступен (сорван запрос/404) — попробуем при следующем синке
+    } finally {
+      myAvatarFetchInFlight = null
+    }
+  })()
+  return myAvatarFetchInFlight
+}

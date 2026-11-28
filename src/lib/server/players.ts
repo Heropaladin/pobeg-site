@@ -2,6 +2,7 @@ import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 import { reportRivalryDuel } from './rivalry'
 import { getFrogSummary } from './frog-summary'
+import type { FrogSummary } from '@/lib/frog'
 import type { NextRequest } from 'next/server'
 
 // Серверная работа с профилями игроков: XP-кошелёк, рейтинговая система лиг и дивизионов.
@@ -681,6 +682,7 @@ export interface PublicProfile {
   isTest: boolean // тестовый профиль (god-режим)
   studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
   promo: PromoState | null
+  frog: FrogSummary | null // сводка лягушки «Побега» (для карточки профиля)
   lastSeen: string
   createdAt: string
 }

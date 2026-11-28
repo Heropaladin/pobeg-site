@@ -221,6 +221,36 @@ export async function POST(req: NextRequest) {
       // аватарки не критичны — профиль и булочки уже восстановлены
     }
 
+    // Свои загруженные аватарки: после сброса базы пропадали и строка CustomAvatar,
+    // и файл в public/ — картинка по url не открывалась («аватарка слетела»).
+    // Клиент хранит base64-копию СВОЕЙ аватарки и присылает её здесь: пишем файл
+    // обратно, восстанавливаем строку CustomAvatar (себе и покупателям не нужно —
+    // это личная аватарка) и, если профиль свежий, возвращаем аватар на место.
+    try {
+      const mine = body.myAvatar as Record<string, unknown> | undefined
+      const url = String(mine?.url ?? '')
+      const imageData = String(mine?.imageData ?? '')
+      if (url.startsWith(CUSTOM_PREFIX) && /^data:[^;,]+;base64,/.test(imageData)) {
+        await db.customAvatar.upsert({
+          where: { url },
+          create: { url, imageData },
+          update: { imageData },
+        }).catch(() => undefined)
+        await writeAvatarFileFromDataUrl(url, imageData)
+        // Свежая строка (пересоздана после бэкапа) могла остаться с дефолтным
+        // аватаром — возвращаем свой, только если сейчас там что-то другое и ген
+        // «чистый» (god-правки не перетираем)
+        if (freshRow) {
+          const cur = await db.playerStats.findUnique({ where: { id: row.id }, select: { avatar: true, avatarGen: true } })
+          if (cur && cur.avatar !== url && Number(cur.avatarGen) <= 1) {
+            await db.playerStats.update({ where: { id: row.id }, data: { avatar: url } }).catch(() => undefined)
+          }
+        }
+      }
+    } catch {
+      // своя аватарка не критична — профиль уже восстановлен
+    }
+
     const fresh = await db.playerStats.findUnique({ where: { id: row.id } })
     return NextResponse.json({
       restored: true,

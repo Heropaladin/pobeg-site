@@ -9,7 +9,8 @@
 process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
 
 import { PrismaClient } from '@prisma/client';
-import { englishUnits5to8, type QuestionSeed } from './english-units-5-8';
+import { englishUnits5to8 } from './english-units-5-8';
+import type { QuestionSeed } from './english-units';
 
 const prisma = new PrismaClient();
 

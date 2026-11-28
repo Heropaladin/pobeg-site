@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { Prisma } from '@prisma/client'
 import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex } from '@/lib/server/content-tombstone'
 
 // POST /api/content/restore — восстановление контента курсов после сброса серверной
@@ -150,7 +151,7 @@ export async function POST(req: NextRequest) {
         stats.words.deleted += removedWords.count
         const existingWords = await db.word.findMany({ where: { unitId: u.id }, select: { id: true } })
         const haveWords = new Set(existingWords.map((w) => w.id))
-        const newWords: Record<string, unknown>[] = []
+        const newWords: Prisma.WordUncheckedCreateInput[] = []
         // Обновления и создания — обычным циклом (объём небольшой)
         for (const [i, w] of backupWords.entries()) {
           const data = {
@@ -225,7 +226,7 @@ export async function POST(req: NextRequest) {
             type: str(q.type, 30),
             topic: str(q.topic, 30),
             prompt: str(q.prompt, 500).trim(),
-            options: options.length ? options : null,
+            options: options.length ? options : Prisma.JsonNull,
             correctAnswer: str(q.correctAnswer, 500).trim(),
             explanation: str(q.explanation, 1000).trim(),
             audioText: str(q.audioText, 500).trim(),

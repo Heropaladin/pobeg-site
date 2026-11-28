@@ -26,7 +26,16 @@ import {
   readBunsBackup,
   readShopAvatarsBackup,
   shouldRestoreStats,
+  readMyAvatarBackup,
+  captureMyAvatarBackupFromUrl,
+  captureMyAvatarBackupFromDataUrl,
 } from './stats-backup'
+import {
+  captureFriendsBackup,
+  captureChatBackup,
+  captureChatBackupOne,
+  readSocialBackup,
+} from './social-backup'
 
 // ─── Хук «контент изменился»: после правок курса/юнитов/слов снимаем снапшот ───
 // Регистрируется из content-backup.ts (обратный импорт из api.ts создал бы цикл).
@@ -190,7 +199,16 @@ export const api = {
       const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
       throw new Error(msg)
     }
-    return data as { url: string; size: number; width?: number; height?: number }
+    const out = data as { url: string; size: number; width?: number; height?: number }
+    // Сразу бэкапим СВОЮ аватарку: сразу после загрузки файл на сервере точно жив —
+    // скачаем копию в localStorage, чтобы пережить деплой (см. playerState)
+    try {
+      const playerId = usePlayer.getState().profile.id
+      if (playerId && out.url) void captureMyAvatarBackupFromUrl(playerId, out.url)
+    } catch {
+      // бэкап не критичен
+    }
+    return out
   },
 
   // Список уже загруженных своих аватарок (public/avatars/custom/), свежие первыми
@@ -258,6 +276,17 @@ export const api = {
       questions: { created: number; updated: number; deleted: number }
     } }>('/api/content/restore', { method: 'POST', body: JSON.stringify(data) }),
 
+  // Восстановление друзей и переписки из localStorage-бэкапа после сброса базы
+  socialRestore: (data: {
+    playerId: string
+    friends?: { friendId: string; createdAt?: string }[]
+    messages?: { id?: string; fromId: string; toId: string; text: string; createdAt?: string; editedAt?: string | null }[]
+  }) =>
+    json<{ ok: boolean; friends: number; messages: number; dbEpoch: string }>(
+      '/api/player/social/restore',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
   // --- игроки, лиги, магазин ---------------------------------------------
 
   // Загружаем состояние профиля; попутно защищаем его от сброса базы при деплое:
@@ -297,6 +326,9 @@ export const api = {
             lastStudyDay: prevBackup.lastStudyDay,
             buns: readBunsBackup(player.id),
             shopAvatars: readShopAvatarsBackup(),
+            // СВОЯ загруженная аватарка: после сброса базы её файл и строка
+            // CustomAvatar пропадали — картинка по url не открывалась
+            myAvatar: readMyAvatarBackup(player.id),
           }),
         })
         captureStatsBackup(restored.stats)
@@ -310,6 +342,11 @@ export const api = {
     }
 
     captureStatsBackup(res.stats)
+    // Своя загруженная аватарка (url из /avatars/custom/): держим base64-копию
+    // в localStorage — после сброса базы restore вернёт файл и строку на сервер
+    if (typeof res.stats.avatar === 'string' && res.stats.avatar.startsWith('/avatars/custom/')) {
+      void captureMyAvatarBackupFromUrl(player.id, res.stats.avatar)
+    }
     return res
   },
 
@@ -608,10 +645,22 @@ export const api = {
   // Список друзей + заявки + непрочитанные. Дружба появляется ТОЛЬКО после
   // принятия заявки (обе стороны должны подтвердить).
   // «был(а) N назад» клиент считает сам из lastSeen — текст с сервера не гоняем.
-  friends: (playerId: string) =>
-    json<{ friends: FriendDto[]; friendCount: number; incoming: FriendRequestDto[]; outgoing: FriendRequestDto[] }>(
-      `/api/player/friends?playerId=${encodeURIComponent(playerId)}`,
-    ),
+  // Каждый ответ снимает соц-бэкап (друзья) — переживает сброс базы при деплое.
+  friends: async (playerId: string) => {
+    const res = await json<{
+      friends: FriendDto[]
+      friendCount: number
+      incoming: FriendRequestDto[]
+      outgoing: FriendRequestDto[]
+      dbEpoch?: string
+    }>(`/api/player/friends?playerId=${encodeURIComponent(playerId)}`)
+    try {
+      captureFriendsBackup(playerId, res.friends, String(res.dbEpoch ?? ''))
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
   // Отправить заявку в друзья: по id игрока (клик в списке) или по логину (ручной ввод)
   requestFriend: (data: { playerId: string; friendId?: string; username?: string }) =>
@@ -648,26 +697,63 @@ export const api = {
       body: JSON.stringify({ playerId, action: 'remove', friendId }),
     }),
 
-  // Чат с другом: последние 100 сообщений (markRead — гасит бейдж непрочитанного)
-  chat: (playerId: string, peerId: string, markRead = false) =>
-    json<{ messages: ChatMessageDto[]; peer: FriendDto }>(
+  // Чат с другом: последние 100 сообщений (markRead — гасит бейдж непрочитанного).
+  // Каждый ответ снимает соц-бэкап переписки — сообщения переживают деплой.
+  chat: async (playerId: string, peerId: string, markRead = false) => {
+    const res = await json<{ messages: ChatMessageDto[]; peer: FriendDto; dbEpoch?: string }>(
       `/api/player/chat?playerId=${encodeURIComponent(playerId)}&peerId=${encodeURIComponent(peerId)}${markRead ? '&markRead=1' : ''}`,
-    ),
+    )
+    try {
+      captureChatBackup(playerId, peerId, res.messages, String(res.dbEpoch ?? ''))
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
   // Отправить сообщение другу (сервер проверяет взаимную дружбу).
   // replyToId — ответ на конкретное сообщение переписки (цитата в пузыре).
-  sendChat: (playerId: string, peerId: string, text: string, replyToId?: string) =>
-    json<{ message: ChatMessageDto }>('/api/player/chat', {
+  // Успех сразу попадает в соц-бэкап: сообщение, отправленное прямо перед
+  // деплоем, не потеряется до ближайшего GET чата.
+  sendChat: async (playerId: string, peerId: string, text: string, replyToId?: string) => {
+    const res = await json<{ message: ChatMessageDto }>('/api/player/chat', {
       method: 'POST',
       body: JSON.stringify({ playerId, peerId, text, replyToId: replyToId || undefined }),
-    }),
+    })
+    try {
+      captureChatBackupOne(playerId, peerId, res.message)
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
-  // Правка СВОЕГО отправленного сообщения (сервер ставит штамп editedAt)
-  editChat: (playerId: string, messageId: string, text: string) =>
-    json<{ message: ChatMessageDto }>('/api/player/chat', {
+  // Правка СВОЕГО отправленного сообщения (сервер ставит штамп editedAt).
+  // Отредактированный текст тоже сразу в соц-бэкап.
+  editChat: async (playerId: string, messageId: string, text: string) => {
+    const res = await json<{ message: ChatMessageDto }>('/api/player/chat', {
       method: 'PATCH',
       body: JSON.stringify({ playerId, messageId, text }),
-    }),
+    })
+    try {
+      // peerId ищем в соц-бэкапе: чаты лежат по собеседнику, а в ответе PATCH
+      // сервер ид собеседника не отдаёт
+      const bak = readSocialBackup(playerId)
+      let peerId = ''
+      if (bak) {
+        for (const [pid, list] of Object.entries(bak.chats)) {
+          if (list.some((m) => m.id === messageId)) {
+            peerId = pid
+            break
+          }
+        }
+      }
+      if (peerId) captureChatBackupOne(playerId, peerId, res.message)
+    } catch {
+      // бэкап не критичен
+    }
+    return res
+  },
 
   // Подтвердить текущую активность ('' — сбросить): сердцебиение хука useActivity
   setActivity: (playerId: string, key: string, label: string) =>

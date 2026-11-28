@@ -245,7 +245,9 @@ function Tadpole() {
 // ─── Сцена болота (фон игры) ─────────────────────────────────────────────────
 
 function FrogSceneBase({ stageIndex }: { stageIndex: number }) {
-  const look = STAGE_LOOKS[stageIndex] ?? STAGE_LOOKS[2]
+  // Toad рисуется только при stageIndex > 0 (головастик — отдельным <Tadpole/>),
+  // поэтому null из STAGE_LOOKS сюда не доходит — приводим честно, с гарантией
+  const look = (STAGE_LOOKS[stageIndex] ?? STAGE_LOOKS[2]) as ToadLook
   return (
     <svg className="h-full w-full" viewBox="0 0 1440 810" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
