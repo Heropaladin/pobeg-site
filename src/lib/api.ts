@@ -579,6 +579,17 @@ export const api = {
       body: JSON.stringify({ playerId, key, label }),
     }),
 
+  // ─── Панель «знакомы?» (друзья + все игроки) ──────────────────────────────
+
+  // Все игроки сервера: присутствие (онлайн/«был(а) N назад»), свежая активность
+  // и флаг «уже в друзьях» — панель делит список на «Друзья» и «Все игроки» сама.
+  players: (playerId: string) =>
+    json<{ players: PlayerListItem[] }>(`/api/players?playerId=${encodeURIComponent(playerId)}`),
+
+  // Диагностика хранилища: метка среды (песочница/прод). С god-заголовками —
+  // полный разбор: путь живой базы, записываемость, зеркала, число игроков.
+  storageInfo: () => json<StorageInfo>('/api/system/storage', { headers: api.godAuthHeaders() }),
+
   // ─── Редактор юнитов (Task 2-a) ───────────────────────────────────────────
 
   // Список шагов урока юнита (в порядке order сверху вниз)
@@ -628,6 +639,25 @@ export interface FriendDto {
   activityKey: string // frog | study | duel | broccoli | quiz | ''
   activityLabel: string // напр. «играет в Побег», «учит Юнит 2…»
   activityFresh: boolean // активность подтверждалась менее 15 минут назад
+}
+
+// Строка «Все игроки» панели «знакомы?» — тот же статус, что у друга, плюс флаги
+export interface PlayerListItem extends FriendDto {
+  isFriend: boolean // уже в списке друзей у этого игрока
+  isTest: boolean // тестовый профиль (god-режим) — помечаем серым чипом
+}
+
+// Диагностика хранилища (/api/system/storage): базовая часть — всем,
+// god-часть — только аккаунту Li (заголовки x-god-user/x-god-pass)
+export interface StorageInfo {
+  env: 'sandbox' | 'prod'
+  serverTime: string
+  god?: boolean
+  activeDb?: string
+  dirWritable?: boolean
+  playerCount?: number
+  mirrors?: { dir: string; exists: boolean; writable: boolean }[]
+  error?: string
 }
 
 export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {

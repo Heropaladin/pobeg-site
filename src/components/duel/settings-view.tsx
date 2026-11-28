@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   AlertDialog,
@@ -18,13 +19,14 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { api } from '@/lib/api'
+import { api, type StorageInfo } from '@/lib/api'
 import { speak } from '@/lib/speech'
-import { usePlayer } from '@/lib/player'
+import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId, type NavButtonSetting } from '@/lib/player'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, CloudCog, Download, FlaskConical, KeyRound, Loader2, LogOut, LogIn, RotateCcw, ShieldCheck, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
+import type { Tab } from './bottom-nav'
+import { BadgeCheck, CloudCog, Download, FlaskConical, HardDrive, KeyRound, Loader2, LogOut, LogIn, Pencil, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
 
 // Тестовый профиль из GET /api/player/god
 interface TestPlayerInfo {
@@ -38,10 +40,39 @@ interface TestPlayerInfo {
   lastSeen: string
 }
 
-export function SettingsView() {
+export interface SettingsViewProps {
+  // Клик по строке «Панели задач» сразу открывает раздел (кроме «знакомы?» — она открывает панель)
+  onNavigate?: (tab: Tab) => void
+  onOpenFriends?: () => void
+}
+
+// Порядок строк в карточке «Панель задач» (как на самой панели)
+const NAV_ROW_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'top', 'profile', 'friends']
+
+// Быстрые значки для кнопок панели (можно вписать и любой свой эмодзи)
+const NAV_EMOJI_CHOICES = ['⚔️', '🥕', '🐇', '⚡', '🎓', '🏆', '👤', '🐸', '🥦', '🎮', '📖', '✨', '🔥', '🧠', '🌍', '⚙️']
+
+export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
   const profile = usePlayer((s) => s.profile)
   const settings = usePlayer((s) => s.settings)
   const updateSettings = usePlayer((s) => s.updateSettings)
+  // ── Панель задач: какие кнопки показывать, их имена и значки ──
+  const navButtons = settings.navButtons
+  const [editingNav, setEditingNav] = useState(false)
+  const setNavButton = (id: NavButtonId, patch: Partial<NavButtonSetting>) => {
+    const cur = navButtons[id] ?? DEFAULT_NAV_BUTTONS[id]
+    updateSettings({ navButtons: { ...navButtons, [id]: { ...cur, ...patch } } })
+  }
+  // Какую кнопку редактировали последней — туда подставляет значок палитра эмодзи
+  const [lastNavId, setLastNavId] = useState<NavButtonId>('friends')
+  // ── Диагностика хранилища: куда сервер пишет данные прямо сейчас ──
+  const [storage, setStorage] = useState<StorageInfo | null>(null)
+  useEffect(() => {
+    api
+      .storageInfo()
+      .then(setStorage)
+      .catch(() => setStorage(null))
+  }, [])
   const { toast } = useToast()
   const fileRef = useRef<HTMLInputElement>(null)
   const [importing, setImporting] = useState(false)
@@ -218,6 +249,106 @@ export function SettingsView() {
       </div>
 
       <div className="space-y-4">
+        {/* ── Панель задач: галочки + клик-переход + редактирование имён и значков ── */}
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="h-5 w-5 text-teal-600" aria-hidden />
+              <div>
+                <div className="font-black text-gray-900">Панель задач внизу</div>
+                <div className="text-xs text-gray-400">Галочка — кнопка на панели; нажми на строку — раздел сразу откроется</div>
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setEditingNav((v) => !v)}
+              aria-pressed={editingNav}
+              className="shrink-0 rounded-full font-bold"
+            >
+              {editingNav ? <Pencil className="mr-1 h-3.5 w-3.5 text-teal-600" /> : <Pencil className="mr-1 h-3.5 w-3.5" aria-hidden />}
+              {editingNav ? 'Готово' : 'Редактировать'}
+            </Button>
+          </div>
+
+          <ul className="mt-3 space-y-1">
+            {NAV_ROW_ORDER.map((id) => {
+              const btn = navButtons[id] ?? DEFAULT_NAV_BUTTONS[id]
+              const openRow = () => {
+                if (editingNav) return
+                if (id === 'friends') onOpenFriends?.()
+                else onNavigate?.(id)
+              }
+              return (
+                <li key={id} className="flex items-center gap-2 rounded-2xl px-2 py-1.5 transition hover:bg-orange-50/60">
+                  {editingNav ? (
+                    <>
+                      <Input
+                        value={btn.icon}
+                        onChange={(e) => setNavButton(id, { icon: e.target.value })}
+                        onFocus={() => setLastNavId(id)}
+                        maxLength={4}
+                        aria-label={`Значок кнопки ${btn.label}`}
+                        className="h-9 w-14 shrink-0 rounded-xl text-center text-lg"
+                      />
+                      <Input
+                        value={btn.label}
+                        onChange={(e) => setNavButton(id, { label: e.target.value })}
+                        maxLength={16}
+                        aria-label={`Название кнопки ${DEFAULT_NAV_BUTTONS[id].label}`}
+                        className="h-9 min-w-0 flex-1 rounded-xl"
+                      />
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={openRow}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      aria-label={`Открыть ${btn.label}`}
+                    >
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-orange-50 text-lg" aria-hidden>
+                        {btn.icon}
+                      </span>
+                      <span className="min-w-0 truncate text-sm font-bold text-gray-800">{btn.label}</span>
+                    </button>
+                  )}
+                  <Checkbox
+                    checked={btn.visible}
+                    onCheckedChange={(v) => setNavButton(id, { visible: v === true })}
+                    aria-label={`Показывать «${btn.label}» на панели задач`}
+                    className="shrink-0"
+                  />
+                </li>
+              )
+            })}
+          </ul>
+
+          {editingNav && (
+            <div className="mt-3 rounded-2xl bg-orange-50/70 p-3">
+              <div className="text-xs font-bold text-gray-600">
+                Быстрые значки для «{(navButtons[lastNavId] ?? DEFAULT_NAV_BUTTONS[lastNavId]).label}»:
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {NAV_EMOJI_CHOICES.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => setNavButton(lastNavId, { icon: e })}
+                    className="grid h-9 w-9 place-items-center rounded-xl bg-white text-lg shadow-sm transition hover:scale-110"
+                    title={`Поставить ${e} кнопке «${(navButtons[lastNavId] ?? DEFAULT_NAV_BUTTONS[lastNavId]).label}»`}
+                  >
+                    {e}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] font-semibold text-gray-400">
+                Нажми на поле значка любой кнопки выше, затем выбери эмодзи здесь — или впиши любой свой. Изменения
+                сохраняются сами и сразу видны на панели внизу.
+              </p>
+            </div>
+          )}
+        </div>
+
         {/* Аккаунт: один профиль на всех устройствах */}
         <div className="rounded-3xl border border-teal-200 bg-white p-4 shadow-sm">
           <div className="flex items-center gap-2">
@@ -584,6 +715,51 @@ export function SettingsView() {
           </div>
         </div>
         )}
+
+        {/* ── Где хранятся данные: честная метка среды + god-диагностика ── */}
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <HardDrive className="h-5 w-5 text-teal-600" aria-hidden />
+            <div className="font-black text-gray-900">Где хранятся данные</div>
+            {storage && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-black ${
+                  storage.env === 'prod' ? 'bg-teal-50 text-teal-700' : 'bg-orange-100 text-orange-700'
+                }`}
+                title={storage.serverTime}
+              >
+                {storage.env === 'prod' ? 'Сервер (общая база)' : 'Предпросмотр · песочница'}
+              </span>
+            )}
+          </div>
+          <p className="mt-1.5 text-xs font-semibold text-gray-400">
+            {storage?.env === 'prod'
+              ? 'Эта вкладка подключена к общему серверу: прогресс, друзья и аватарки здесь общие для всех игроков.'
+              : 'Предпросмотр — песочница со своей собственной базой: её данные не синхронизируются с общим сервером и для других игроков не видны. Новые функции можно пробовать здесь, а играть — в обычной вкладке с сервером.'}
+          </p>
+          {storage?.god && storage.activeDb && (
+            <div className="mt-3 rounded-2xl bg-purple-50/70 p-3 text-[11px] font-semibold text-purple-900">
+              <div className="font-black">God-диагностика хранилища</div>
+              <div className="mt-1 break-all">
+                База: <code className="break-all rounded bg-white/70 px-1">{storage.activeDb}</code>
+              </div>
+              <div className="mt-1">
+                Каталог: {storage.dirWritable ? '✅ записываем' : '❌ НЕ записываем — данные уйдут при перезапуске!'} ·
+                Игроков в базе: {storage.playerCount}
+              </div>
+              {storage.mirrors && storage.mirrors.length > 0 && (
+                <ul className="mt-1.5 space-y-0.5">
+                  {storage.mirrors.map((m) => (
+                    <li key={m.dir} className="break-all">
+                      Зеркало <code className="rounded bg-white/70 px-0.5">{m.dir}</code>:{' '}
+                      {m.exists ? '📄 есть' : '— нет'} · {m.writable ? '✍️ можно писать' : '🔒 только чтение'}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* О приложении */}
         <div className="rounded-3xl bg-teal-50/60 p-4 text-xs font-semibold text-teal-800">

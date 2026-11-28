@@ -39,6 +39,36 @@ import { db, resolvedDatabasePath } from '@/lib/db'
 const MIRROR_INTERVAL_MS = 10 * 60 * 1000
 const MAX_CANDIDATES = 16 // сколько копий максимум берём в слияние (свежие первыми)
 
+// Окно «строка только что создана» (сид после пересоздания базы, ensurePlayer при
+// первом входе). Если живая строка моложе окна — играть за это время ещё не успели,
+// и прогресс из зеркала ВАЖНЕЕ её «свежести». Без этого сид (xp=0, lastSeen=now)
+// навсегда блокировал восстановление: зеркало с вчерашним lastSeen проигрывало
+// условию «копия не старее живой строки» — именно так «Бубочки Галлины» откатывались
+// до нуля после ребута/пересоздания базы, хотя зеркало с прогрессом лежало рядом.
+const BRAND_NEW_WINDOW_MS = 10 * 60_000
+
+// Сводка о живой строке игрока, нужная для решения «кто победил».
+interface LiveRowInfo {
+  totalXp: number
+  lastSeen: Date
+  createdAt: Date
+  username: string | null
+  hasPassword: boolean
+}
+
+function liveRowIsBrandNew(live: Pick<LiveRowInfo, 'createdAt' | 'lastSeen'>): boolean {
+  return live.lastSeen.getTime() - live.createdAt.getTime() < BRAND_NEW_WINDOW_MS
+}
+
+// Копия с бОльшим XP побеждает, если она не старее живой строки (обычная защита
+// god-правок, снизивших XP) ИЛИ живая строка только что создана (сид/пересоздание
+// базы — восстанавливаем прогресс из зеркала поверх нулевого сида).
+function candidateWinsOverLive(candXp: number, candLastSeenMs: number, live: LiveRowInfo): boolean {
+  if (candXp <= live.totalXp) return false
+  if (liveRowIsBrandNew(live)) return true
+  return candLastSeenMs >= live.lastSeen.getTime() - 60_000
+}
+
 // Каталоги, в которых может лежать другая копия базы (активная база, зеркала, бэкапы)
 function candidateDirs(): string[] {
   const dirs = new Set<string>()
@@ -218,7 +248,12 @@ async function mergeFromCandidates(): Promise<number> {
   }
 
   const livePlayers = await db.playerStats.findMany()
-  const liveById = new Map(livePlayers.map((p) => [p.id, p]))
+  const liveById = new Map<string, LiveRowInfo>(
+    livePlayers.map((p) => [
+      p.id,
+      { totalXp: p.totalXp, lastSeen: p.lastSeen, createdAt: p.createdAt, username: p.username, hasPassword: Boolean(p.passwordHash) },
+    ]),
+  )
   const liveUsernames = new Set(livePlayers.map((p) => p.username).filter(Boolean) as string[])
   let touched = 0
   let addedContent = 0
@@ -235,6 +270,15 @@ async function mergeFromCandidates(): Promise<number> {
     }
   } catch (e) {
     console.error('[db-persistence] проверка контента не удалась:', e instanceof Error ? e.message : e)
+  }
+
+  // 2.5 Кастомные аватарки магазина — переносим ВСЕГДА (добавляем недостающие):
+  //    они не «контент курса», и терялись при пересоздании базы, даже когда
+  //    курсы уже были в сида — «постоянно скидываются аватарки».
+  try {
+    await mergeShopAvatars(candidates)
+  } catch (e) {
+    console.error('[db-persistence] перенос аватарок не удался:', e instanceof Error ? e.message : e)
   }
 
   // 3. Игроки и их данные — из каждой копии, свежие первыми.
@@ -259,23 +303,51 @@ async function mergeFromCandidates(): Promise<number> {
           const username = typeof r.username === 'string' && r.username && !liveUsernames.has(r.username) ? r.username : null
           if (username) liveUsernames.add(username)
           await db.playerStats.create({ data: playerCreateData(r, username) as Prisma.PlayerStatsUncheckedCreateInput })
-          liveById.set(id, { id, totalXp: candXp, lastSeen: candLastSeen } as never)
+          liveById.set(id, {
+            totalXp: candXp,
+            lastSeen: candLastSeen,
+            createdAt: toDate(r.createdAt),
+            username,
+            hasPassword: Boolean(r.passwordHash),
+          })
           touched++
           await mergePlayerBelongings(client, id)
-        } else if (candXp > live.totalXp && candLastSeen.getTime() >= live.lastSeen.getTime() - 60_000) {
-          // Копия с бОльшим XP и не более чем на минуту «старее» — берём её версию
-          // строки (прогресс только растёт; god-правки, снизившие XP, защищены
-          // проверкой lastSeen). username не трогаем: логин — идентичность, а не
-          // статистика.
+        } else if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) {
+          // Копия с бОльшим XP и (не старее живой строки ИЛИ живая строка — свежий
+          // сид) — берём её версию строки: прогресс и имя/аватар возвращаются на
+          // место (god-правки, снизившие XP, по-прежнему защищены проверкой
+          // свежести). username не трогаем: логин — идентичность, а не статистика.
           await db.playerStats.update({ where: { id }, data: playerUpdateData(r) as Prisma.PlayerStatsUncheckedUpdateInput })
-          liveById.set(id, { ...live, totalXp: candXp, lastSeen: candLastSeen } as never)
+          liveById.set(id, { ...live, totalXp: candXp, lastSeen: candLastSeen })
           touched++
           await mergePlayerBelongings(client, id)
+        }
+        if (live && !live.hasPassword) {
+          // Аккаунт существовал только в копии (живая строка — свежий сид без пароля):
+          // переносим хеш пароля и логин, иначе вход в аккаунт потерян навсегда.
+          const candHash = typeof r.passwordHash === 'string' ? r.passwordHash : ''
+          const candSalt = typeof r.passwordSalt === 'string' ? r.passwordSalt : ''
+          if (candHash && candSalt) {
+            const candUsername = typeof r.username === 'string' && r.username.trim() ? r.username.trim() : null
+            const data: Record<string, unknown> = { passwordHash: candHash, passwordSalt: candSalt }
+            if (candUsername && !live.username && !liveUsernames.has(candUsername)) {
+              data.username = candUsername
+              liveUsernames.add(candUsername)
+            }
+            await db.playerStats
+              .update({ where: { id }, data })
+              .catch(() => {}) // логин мог быть занят другим профилем — не критично
+            live.hasPassword = true
+            if (typeof data.username === 'string') live.username = data.username
+          }
         }
       }
 
       // Дуэльные счёты и соперничества: добавляем недостающие строки
       await mergeRivalTables(client)
+      // Связки «друзья»: без этого после пересоздания базы список друзей терялся,
+      // хотя сами игроки восстанавливались — «не сохраняются друзья»
+      await mergeFriendLinks(client)
     } catch (e) {
       console.error(`[db-persistence] копия ${cand.source} не подошла:`, e instanceof Error ? e.message || JSON.stringify(e) : e)
     } finally {
@@ -443,6 +515,63 @@ async function mergeRivalTables(from: PrismaClient): Promise<void> {
   }
 }
 
+// Связки друзей: добавляем недостающие пары (playerId+friendId уникальны).
+// Ссылки на удалённых игроков безвредны — список друзей их молча пропускает.
+async function mergeFriendLinks(from: PrismaClient): Promise<void> {
+  for (const l of await rawAll(from, 'FriendLink')) {
+    const playerId = typeof l.playerId === 'string' ? l.playerId : null
+    const friendId = typeof l.friendId === 'string' ? l.friendId : null
+    if (!playerId || !friendId) continue
+    const exists = await db.friendLink.findUnique({
+      where: { playerId_friendId: { playerId, friendId } },
+    })
+    if (exists) continue
+    await db.friendLink
+      .create({
+        data: {
+          ...(typeof l.id === 'string' && l.id ? { id: l.id } : {}),
+          playerId,
+          friendId,
+          createdAt: toDate(l.createdAt),
+        },
+      })
+      .catch(() => {}) // гонка с параллельным добавлением — не критично
+  }
+}
+
+// Кастомные аватарки магазина: добавляем недостающие id (imageData лежит в строке —
+// файлы на диск не нужны), переносим при каждом слиянии независимо от контента курсов.
+async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
+  let n = 0
+  for (const cand of candidates) {
+    const client = openClient(cand.path)
+    try {
+      for (const s of await rawAll(client, 'ShopAvatar')) {
+        const id = String(s.id ?? '')
+        if (!id || (await db.shopAvatar.findUnique({ where: { id } }))) continue
+        await db.shopAvatar
+          .create({
+            data: {
+              id,
+              url: String(s.url ?? `avatars/custom/merged-${id}.png`),
+              name: String(s.name ?? 'Кастомный аватар'),
+              price: Number(s.price) || 500,
+              imageData: String(s.imageData ?? ''),
+              createdAt: toDate(s.createdAt),
+            },
+          })
+          .catch(() => {})
+        n++
+      }
+    } catch {
+      // таблицы нет в старой копии — пропускаем
+    } finally {
+      await client.$disconnect().catch(() => {})
+    }
+  }
+  return n
+}
+
 // Контент (курсы, юниты, слова, вопросы, шаги, грамматика, списки брокколи, магазин).
 async function mergeContent(candidates: DbCandidate[]): Promise<number> {
   let bestClient: PrismaClient | null = null
@@ -564,7 +693,12 @@ async function copyHasUnmergedData(copy: string): Promise<boolean> {
       if (typeof row.id === 'string') tombstones.add(row.id)
     }
     const livePlayers = await db.playerStats.findMany()
-    const liveById = new Map(livePlayers.map((p) => [p.id, p]))
+    const liveById = new Map<string, LiveRowInfo>(
+      livePlayers.map((p) => [
+        p.id,
+        { totalXp: p.totalXp, lastSeen: p.lastSeen, createdAt: p.createdAt, username: p.username, hasPassword: Boolean(p.passwordHash) },
+      ]),
+    )
     for (const r of await rawAll(client, 'PlayerStats')) {
       const id = typeof r.id === 'string' ? r.id : null
       if (!id || tombstones.has(id)) continue
@@ -572,7 +706,11 @@ async function copyHasUnmergedData(copy: string): Promise<boolean> {
       if (!live) return true
       const candXp = Number(r.totalXp) || 0
       const candLastSeen = toDate(r.lastSeen, new Date(0))
-      if (candXp > live.totalXp && candLastSeen.getTime() >= live.lastSeen.getTime() - 60_000) return true
+      // Тот же предикат, что в слиянии: иначе зеркало с прогрессом сочтлось бы
+      // «переносимым» в живую базу и… было бы затёрто нулевым сидом.
+      if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) return true
+      // Аккаунт есть только в копии (живая строка без пароля) — тоже не затирать
+      if (!live.hasPassword && typeof r.passwordHash === 'string' && r.passwordHash) return true
     }
     return false
   } catch {
@@ -626,6 +764,8 @@ export async function runPersistenceRoutine(): Promise<void> {
   if (g[ROUTINE_KEY]) return // уже запущено (переживает hot-reload)
   g[ROUTINE_KEY] = true
 
+  console.log(`[db-persistence] активная база: ${ACTIVE_DB}`)
+
   const quarantined = await quarantineIfBroken().catch(() => false)
   if (quarantined) return // база заменена — ждём перезапуск сервера
 
@@ -655,4 +795,37 @@ export async function runPersistenceRoutine(): Promise<void> {
     })()
   }, MIRROR_INTERVAL_MS)
   if (typeof timer.unref === 'function') timer.unref()
+}
+
+// ── Диагностика хранилища (god-панель / Настройки) ──────────────────────────
+export interface StorageDiagnostics {
+  activeDb: string
+  dirWritable: boolean
+  playerCount: number
+  mirrors: { dir: string; exists: boolean; writable: boolean }[]
+}
+
+export async function storageDiagnostics(): Promise<StorageDiagnostics> {
+  const dir = path.dirname(ACTIVE_DB)
+  const probeWrite = (target: string): boolean => {
+    try {
+      fs.mkdirSync(target, { recursive: true })
+      const probe = path.join(target, `.write-probe-${process.pid}`)
+      fs.writeFileSync(probe, 'ok')
+      fs.unlinkSync(probe)
+      return true
+    } catch {
+      return false // только чтение / нет прав
+    }
+  }
+  const mirrors = candidateDirs()
+    .filter((d) => path.resolve(d) !== path.dirname(path.resolve(ACTIVE_DB)))
+    .map((d) => ({ dir: d, exists: fs.existsSync(path.join(d, 'custom.db')), writable: probeWrite(d) }))
+  let playerCount = 0
+  try {
+    playerCount = await countPlayers(db)
+  } catch {
+    playerCount = -1 // база не читается
+  }
+  return { activeDb: ACTIVE_DB, dirWritable: probeWrite(dir), playerCount, mirrors }
 }

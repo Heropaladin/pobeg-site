@@ -11,6 +11,7 @@ import { FrogView } from './frog-view'
 import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
+import { FriendsPanel, useFriendsOnline } from './friends-panel'
 import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
@@ -60,6 +61,11 @@ export default function App() {
     mode: 'create',
   })
   const { toast } = useToast()
+  // ── Панель «знакомы?» (друзья + все игроки) и лампочка на пилюле ──
+  const [friendsOpen, setFriendsOpen] = useState(false)
+  const profileId = usePlayer((s) => s.profile.id)
+  // Глобальный полл онлайна (15с) — лампочка на пилюле «знакомы?» загорается в пределах одного полла
+  const friendsOnline = useFriendsOnline(profileId)
 
   useEffect(() => {
     warmUpVoices()
@@ -273,11 +279,22 @@ export default function App() {
             {tab === 'frog' && <FrogView onExitMenu={exitFrogToMenu} />}
             {tab === 'profile' && <ProfileView onOpenAuth={openAuthDialog} />}
             {tab === 'top' && <LeaderboardView />}
-            {tab === 'settings' && <SettingsView />}
+            {tab === 'settings' && (
+              <SettingsView onNavigate={handleTabChange} onOpenFriends={() => setFriendsOpen(true)} />
+            )}
           </>
         )}
       </main>
-      {!hideNav && !showAuthGate && <BottomNav active={tab} onTabChange={handleTabChange} />}
+      {!hideNav && !showAuthGate && (
+        <BottomNav
+          active={tab}
+          onTabChange={handleTabChange}
+          onOpenFriends={() => setFriendsOpen(true)}
+          friendsOnline={friendsOnline}
+        />
+      )}
+      {/* Панель «знакомы?» — плавающая над панелью задач (кроме режима игры во весь экран) */}
+      {!hideNav && !showAuthGate && <FriendsPanel open={friendsOpen} onClose={() => setFriendsOpen(false)} />}
       <AuthScreen
         variant="dialog"
         open={authDialog.open}

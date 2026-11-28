@@ -50,6 +50,32 @@ export interface Settings {
   duelQuestions: number
   duelTime: number
   duelSetup: DuelSetup // последние настройки создания дуэли — не вводить заново
+  navButtons: Record<NavButtonId, NavButtonSetting> // кнопки быстрой панели внизу
+}
+
+// ── Кнопки быстрой панели задач (нижняя навигация) ──
+// Игрок сам решает, какие кнопки держать на панели: в Настройках — галочка
+// «показывать», клик по строке — сразу открывает раздел, а через «Редактировать»
+// можно переименовать кнопку и поставить свой значок (эмодзи). «Настройки» всегда
+// на месте — иначе в панель больше не попасть.
+export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'profile' | 'friends'
+
+export interface NavButtonSetting {
+  visible: boolean
+  label: string
+  icon: string // эмодзи
+}
+
+export const DEFAULT_NAV_BUTTONS: Record<NavButtonId, NavButtonSetting> = {
+  duels: { visible: true, label: 'Дуэли', icon: '⚔️' },
+  broccoli: { visible: true, label: 'броуГалли', icon: '🥕' },
+  frog: { visible: true, label: 'Побег', icon: '🐇' },
+  solo: { visible: true, label: 'Соло', icon: '⚡' },
+  study: { visible: true, label: 'Обучение', icon: '🎓' },
+  top: { visible: true, label: 'Топ', icon: '🏆' },
+  profile: { visible: true, label: 'Профиль', icon: '👤' },
+  // «знакомы?» — кнопка панели друзей (лягушка из концепт-арта), стоит справа от Настроек
+  friends: { visible: true, label: 'знакомы?', icon: '🐸' },
 }
 
 // Сохранённые настройки создания дуэли (курс, юниты, кол-во вопросов, время, раскладка, ставка)
@@ -221,6 +247,7 @@ const DEFAULT_SETTINGS: Settings = {
   duelQuestions: 20,
   duelTime: 20,
   duelSetup: { courseId: '', unitIds: [], total: 20, time: 20, dist: {}, wager: 0 },
+  navButtons: { ...DEFAULT_NAV_BUTTONS },
 }
 
 export const AVATARS = ['🦙', '🦜', '🐱', '🐶', '🐼', '🦊', '🐸', '🦁', '🐯', '🐨', '🐷', '🐵', '🦉', '🐙', '🦄', '🐢']
@@ -300,6 +327,14 @@ export const usePlayer = create<PlayerState>()(
           ...DEFAULT_SETTINGS.duelSetup,
           ...(current.settings?.duelSetup ?? {}),
           ...(p?.settings?.duelSetup ?? {}),
+        }
+        // вложенные кнопки панели задач: у старых записей берём дефолт, у новых —
+        // сохранённые видимость/имена/значки (поразкнопочно — чтобы добавление
+        // новой кнопки в следующей версии не терялось)
+        merged.settings.navButtons = {
+          ...DEFAULT_NAV_BUTTONS,
+          ...(current.settings?.navButtons ?? {}),
+          ...(p?.settings?.navButtons ?? {}),
         }
         merged.history = p?.history ?? []
         merged.mistakes = p?.mistakes ?? []
