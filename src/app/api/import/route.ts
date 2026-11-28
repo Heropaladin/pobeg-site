@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 interface ImportedExample {
   text?: unknown
@@ -42,8 +43,10 @@ interface ImportedCourse {
 }
 
 // POST /api/import — импорт контента из JSON-файла (экспорт можно сделать в настройках).
-// Курсы с тем же названием дополняются юнитами, новые — создаются.
+// Курсы с тем же названием дополняются юнитами, новые — создаются. Только god.
 export async function POST(req: NextRequest) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   try {
     const body = await req.json()
     const courses: ImportedCourse[] = Array.isArray(body.courses) ? body.courses : []

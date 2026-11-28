@@ -547,6 +547,15 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
           <Switch checked={settings.sound} onCheckedChange={(v) => updateSettings({ sound: v })} />
         </div>
 
+        {/* Уведомления о сообщениях */}
+        <div className="flex items-center justify-between rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+          <div>
+            <div className="font-black text-gray-900">🔔 Звук уведомлений</div>
+            <div className="text-xs text-gray-400">Мягкий «динь-дон» о новом сообщении или заявке в друзья</div>
+          </div>
+          <Switch checked={settings.msgSound} onCheckedChange={(v) => updateSettings({ msgSound: v })} />
+        </div>
+
         {/* Озвучка */}
         <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
           <div className="flex items-center justify-between">

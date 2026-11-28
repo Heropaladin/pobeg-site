@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
-// POST /api/units/[id]/grammar — добавить правило
+// POST /api/units/[id]/grammar — добавить правило (только god)
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()

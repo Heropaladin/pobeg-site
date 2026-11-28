@@ -69,10 +69,12 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
   const { toast } = useToast()
 
   // God-режим: кнопка полного редактора юнита видна только владельцу (аккаунт Li)
-  // при включённом переключателе — тот же паттерн, что в profile-view (godActive)
+  // при включённом переключателе — тот же паттерн, что в profile-view (godActive).
+  // Переключатель включается сам при входе под Li (syncGodAutoEnable в app.tsx).
   const godEnabled = useGodMode((s) => s.enabled)
   const auth = useAuthState((s) => s.auth)
-  const godActive = godEnabled && isGodAccount(auth?.username)
+  const isGodAccountUser = isGodAccount(auth?.username)
+  const godActive = godEnabled && isGodAccountUser
   const [editorOpen, setEditorOpen] = useState(false)
 
   const reload = useCallback(() => {
@@ -150,13 +152,16 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
       </div>
 
       <Tabs defaultValue="lesson">
-        <TabsList className="mb-4 grid h-12 w-full grid-cols-2 rounded-2xl bg-orange-100/60">
+        <TabsList className={`mb-4 grid h-12 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-2' : 'grid-cols-1'}`}>
           <TabsTrigger value="lesson" className="rounded-xl font-black data-[state=active]:bg-white">
             📘 Урок
           </TabsTrigger>
-          <TabsTrigger value="editor" className="rounded-xl font-black data-[state=active]:bg-white">
-            🛠 Редактор
-          </TabsTrigger>
+          {/* Редактор — только владельцу (аккаунт Li): правки контента закрыты другим игрокам */}
+          {isGodAccountUser && (
+            <TabsTrigger value="editor" className="rounded-xl font-black data-[state=active]:bg-white">
+              🛠 Редактор
+            </TabsTrigger>
+          )}
         </TabsList>
 
         {/* ═══ УРОК: пошаговое прохождение с прогресс-шкалой ═══ */}
@@ -165,9 +170,11 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
         </TabsContent>
 
         {/* ═══ РЕДАКТОР ═══ */}
-        <TabsContent value="editor">
-          <Editor unit={unit} reload={reload} />
-        </TabsContent>
+        {isGodAccountUser && (
+          <TabsContent value="editor">
+            <Editor unit={unit} reload={reload} />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   )

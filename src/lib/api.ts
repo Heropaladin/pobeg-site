@@ -67,9 +67,17 @@ function filterAvatarPush(init?: RequestInit): RequestInit | undefined {
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const method = init?.method ?? 'GET'
+  // ── God-заголовки для правок контента ──
+  // Сервер разрешает править контент (курсы/юниты/слова/вопросы/шаги/аудио)
+  // ТОЛЬКО аккаунту владельца (Li): каждый мутирующий запрос несёт учётные
+  // данные тихого входа (x-god-user/x-god-pass), сервер сверяет пароль.
+  // Для всех остальных игроков правка честно отклоняется 403.
+  const isContentMutation = method !== 'GET' && (CONTENT_MUTATION_RE.test(url) || url.startsWith('/api/audio/upload'))
+  const godHeaders = isContentMutation ? api.godAuthHeaders() : {}
   const res = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
+      ...godHeaders,
       // Ген аватара: сервер принимает пуш аватара только со свежим геном —
       // иначе god-правка аватара другого игрока перетёрлась бы при его синке
       'x-avatar-gen': String(usePlayer.getState().profile.avatarGen ?? 0),
@@ -166,7 +174,7 @@ export const api = {
   uploadAudio: async (file: File) => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch('/api/audio/upload', { method: 'POST', body: form })
+    const res = await fetch('/api/audio/upload', { method: 'POST', body: form, headers: api.godAuthHeaders() })
     const data: unknown = await res.json().catch(() => ({}))
     if (!res.ok) {
       const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
@@ -637,11 +645,19 @@ export const api = {
       `/api/player/chat?playerId=${encodeURIComponent(playerId)}&peerId=${encodeURIComponent(peerId)}${markRead ? '&markRead=1' : ''}`,
     ),
 
-  // Отправить сообщение другу (сервер проверяет взаимную дружбу)
-  sendChat: (playerId: string, peerId: string, text: string) =>
+  // Отправить сообщение другу (сервер проверяет взаимную дружбу).
+  // replyToId — ответ на конкретное сообщение переписки (цитата в пузыре).
+  sendChat: (playerId: string, peerId: string, text: string, replyToId?: string) =>
     json<{ message: ChatMessageDto }>('/api/player/chat', {
       method: 'POST',
-      body: JSON.stringify({ playerId, peerId, text }),
+      body: JSON.stringify({ playerId, peerId, text, replyToId: replyToId || undefined }),
+    }),
+
+  // Правка СВОЕГО отправленного сообщения (сервер ставит штамп editedAt)
+  editChat: (playerId: string, messageId: string, text: string) =>
+    json<{ message: ChatMessageDto }>('/api/player/chat', {
+      method: 'PATCH',
+      body: JSON.stringify({ playerId, messageId, text }),
     }),
 
   // Подтвердить текущую активность ('' — сбросить): сердцебиение хука useActivity
@@ -729,6 +745,8 @@ export interface ChatMessageDto {
   text: string
   createdAt: string
   read: boolean // для своих: доставлено/прочитано
+  editedAt: string | null // штамп правки — рядом со временем показываем «изменено»
+  replyTo: { id: string; fromId: string; text: string } | null // цитата (reply)
 }
 
 // Строка «Все игроки» панели «знакомы?» — статус + флаги и состояние заявки

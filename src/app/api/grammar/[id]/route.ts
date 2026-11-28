@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
-// PATCH /api/grammar/[id] — правка правила из редактора юнита (Task 2-a):
+// PATCH /api/grammar/[id] — правка правила из редактора юнита (Task 2-a, только god):
 // title, explanation, examples ([{ text, translation }])
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = (await req.json()) as Record<string, unknown>
@@ -45,8 +48,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 }
 
-// DELETE /api/grammar/[id]
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+// DELETE /api/grammar/[id] — удаление правила (только god)
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     await db.grammarRule.delete({ where: { id } })

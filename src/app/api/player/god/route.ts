@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { avatarGenFromReq, dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
-import { normalizeUsername, verifyPassword } from '@/lib/server/auth'
+import { isAuthorizedGod } from '@/lib/server/god'
 
 // ─── God-режим (инструмент тестирования) ─────────────────────────────────────
 // ДОСТУП ТОЛЬКО У АККАУНТА Li: каждый запрос обязан нести учётные данные
@@ -15,24 +15,8 @@ import { normalizeUsername, verifyPassword } from '@/lib/server/auth'
 //    и его можно купить «по-честному» за накопленный XP;
 // 5) сменить аватар любому профилю (avatar) — правка пишется на сервер с
 //    инкрементом avatarGen, поэтому устройство этого игрока её не перетрёт.
-
-const GOD_USERNAME = 'li'
-
-async function isAuthorizedGod(req: NextRequest, bodyUsername?: unknown, bodyPassword?: unknown): Promise<boolean> {
-  const username = normalizeUsername(String(bodyUsername ?? req.headers.get('x-god-user') ?? ''))
-  const password = String(bodyPassword ?? req.headers.get('x-god-pass') ?? '')
-  if (username !== GOD_USERNAME || !password) return false
-  try {
-    const row = await db.playerStats.findUnique({
-      where: { username },
-      select: { passwordHash: true, passwordSalt: true },
-    })
-    if (!row?.passwordHash || !row?.passwordSalt) return false
-    return verifyPassword(password, row.passwordSalt, row.passwordHash)
-  } catch {
-    return false
-  }
-}
+// Проверка учётных данных — общий модуль src/lib/server/god.ts (там же гейтится
+// правка контента курсов).
 
 function godForbidden() {
   return NextResponse.json({ error: 'God-режим доступен только аккаунту Li' }, { status: 403 })

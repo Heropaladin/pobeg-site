@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 const TYPES = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -22,8 +23,10 @@ function normalizeMinWords(raw: unknown): number {
   return Math.min(50, Math.max(0, n))
 }
 
-// POST /api/units/[id]/questions — добавить вопрос
+// POST /api/units/[id]/questions — добавить вопрос (только god)
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()

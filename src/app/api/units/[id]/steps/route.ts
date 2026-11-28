@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 import type { LessonStepBody, LessonStepKind } from '@/lib/types'
 
 // ─── Шаги урока юнита (Task 2-a: редактор юнитов для учителя) ─────────────────
@@ -39,8 +40,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 }
 
 // POST /api/units/[id]/steps — создать шаг: { kind, title, subtitle?, body?, order? }
-// Если order не задан — шаг ставится последним (max(order) + 1)
+// Если order не задан — шаг ставится последним (max(order) + 1). Только god.
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()

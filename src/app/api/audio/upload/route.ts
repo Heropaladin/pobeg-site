@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
+import { requireContentGod } from '@/lib/server/god'
 
 // POST /api/audio/upload — приём аудиофайла (multipart/form-data, поле file).
 // Сохраняем в public/audio/ и отдаём публичный путь для поля audioUrl
-// (у слов и вопросов — «свой звук вместо синтеза речи»).
+// (у слов и вопросов — «свой звук вместо синтеза речи»). Только god.
 
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm', '.flac'])
 const MAX_BYTES = 15 * 1024 * 1024 // 15 МБ — с запасом для длинных предложений
@@ -20,6 +21,8 @@ function sanitizeName(name: string): string {
 }
 
 export async function POST(req: NextRequest) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   try {
     const form = await req.formData()
     const file = form.get('file')

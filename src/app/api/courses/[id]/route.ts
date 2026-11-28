@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 // GET /api/courses/[id] — курс с юнитами и счётчиками
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -34,8 +35,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   })
 }
 
-// PATCH /api/courses/[id] — переименовать и т.п.
+// PATCH /api/courses/[id] — переименовать и т.п. (только god)
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()
@@ -51,8 +54,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 }
 
-// DELETE /api/courses/[id] — удалить курс вместе с юнитами
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+// DELETE /api/courses/[id] — удалить курс вместе с юнитами (только god)
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     await db.course.delete({ where: { id } })

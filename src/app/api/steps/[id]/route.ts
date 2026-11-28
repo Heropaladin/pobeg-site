@@ -1,14 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
-// ─── Правка/удаление шага урока (Task 2-a: редактор юнитов) ───────────────────
+// ─── Правка/удаление шага урока (Task 2-a: редактор юнитов, только god) ───────
 
 const STEP_KINDS = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST']
 
 // PATCH /api/steps/[id] — правка шага: { title?, subtitle?, kind?, body? }
 // body — JSON-объект, структура зависит от kind (см. src/lib/types.ts: LessonStepBody)
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()
@@ -55,8 +58,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 }
 
 // DELETE /api/steps/[id] — удалить шаг (порядок остальных не трогаем: gaps не мешают,
-// а пересортировка идёт отдельным вызовом reorder по полному списку id)
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+// а пересортировка идёт отдельным вызовом reorder по полному списку id). Только god.
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     await db.lessonStep.delete({ where: { id } })

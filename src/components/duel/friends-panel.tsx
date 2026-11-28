@@ -9,7 +9,8 @@ import { isImageAvatar } from '@/lib/shop'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { PlayerProfileDialog } from './buns-section'
-import { ArrowLeft, Check, Clock, Loader2, MessageCircle, Send, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, Check, Clock, Loader2, MessageCircle, Pencil, Reply, Send, UserPlus, X } from 'lucide-react'
+import { sfx } from '@/lib/sound'
 
 // ─── Панель «знакомы?» ────────────────────────────────────────────────────────
 // Плавающая панель над панелью задач (открывается пилюлей-лягушкой справа от
@@ -34,6 +35,11 @@ const ACTIVITY_ICONS: Record<string, string> = {
   quiz: '🧠',
   chat: '💬',
 }
+
+// id собеседника, чей чат открыт ПРЯМО СЕЙЧАС. Глобальный поллер уведомлений
+// (useFriendsBadge) сверяется с ним: новые сообщения из открытого чата не
+// «звенят» дважды — в самой ленте звучит короткий тихий «тик» (sfx.notifySoft).
+let activeChatPeerId: string | null = null
 
 // «был(а) N назад» по ISO-штампу lastSeen: клиент считает сам, сервер гоняет только дату
 export function lastSeenText(iso: string): string {
@@ -68,7 +74,11 @@ export interface FriendsBadge {
 
 export function useFriendsBadge(playerId: string): FriendsBadge {
   const [badge, setBadge] = useState<FriendsBadge>({ online: 0, requests: 0, unread: 0, incomingNames: '' })
-  const prevRef = useRef<{ requests: number; names: string }>({ requests: 0, names: '' })
+  const prevRef = useRef<{
+    requests: number
+    unreadByFriend: Record<string, number>
+    primed: boolean // первый тик только снимает базу — без «динь-дона» на старых непрочитанных
+  }>({ requests: 0, unreadByFriend: {}, primed: false })
   const { toast } = useToast()
 
   useEffect(() => {
@@ -85,15 +95,41 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
           const unread = res.friends.reduce((sum, f) => sum + (f.unread || 0), 0)
           const names = res.incoming.map((r) => r.player.name).join(', ')
           const requests = res.incoming.length
-          setBadge({ online, requests, unread, incomingNames: names })
-          // Новая заявка (которых раньше не было) → уведомление с именем автора
-          if (requests > prevRef.current.requests && names) {
+
+          // ── УВЕДОМЛЕНИЯ О НОВЫХ СООБЩЕНИЯХ ──
+          // Считаем дельту непрочитанных по КАЖДОМУ другу: звонит только
+          // по-настоящему новое сообщение. Если чат с этим другом открыт
+          // (activeChatPeerId) — глобальный «динь-дон» не нужен: в ленте
+          // звучит короткий тихий «тик» (sfx.notifySoft в ChatView).
+          const prev = prevRef.current
+          const freshNames: string[] = []
+          for (const f of res.friends) {
+            const was = prev.unreadByFriend[f.id] ?? 0
+            const now = f.unread || 0
+            if (now > was && f.id !== activeChatPeerId) freshNames.push(f.name)
+          }
+          const { msgSound } = usePlayer.getState().settings
+          if (prev.primed && freshNames.length > 0) {
+            if (msgSound) sfx.notify()
+            toast({
+              title: '💬 Новое сообщение',
+              description: `${freshNames.join(', ')} прислал(а) сообщение — ответить можно в панели «знакомы?».`,
+            })
+          }
+          // Новая заявка в друзья → тот же колокольчик + тост
+          if (prev.primed && requests > prev.requests && names) {
+            if (msgSound) sfx.notify()
             toast({
               title: '👥 Заявка в друзья',
               description: `${names} прислал(а) вам заявку — принять можно в панели «знакомы?».`,
             })
           }
-          prevRef.current = { requests, names }
+          prevRef.current = {
+            requests,
+            unreadByFriend: Object.fromEntries(res.friends.map((f) => [f.id, f.unread || 0])),
+            primed: true,
+          }
+          setBadge({ online, requests, unread, incomingNames: names })
         })
         .catch(() => undefined) // сеть моргнула — следующий тик повторит
     }
@@ -211,14 +247,25 @@ function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLa
 }
 
 // ─── Чат с другом (внутри панели) ─────────────────────────────────────────────
+// Возможности: отправка (оптимистично), ОТВЕТ на сообщение (reply-цитата в
+// пузыре и над полем ввода), ПРАВКА своего сообщения (штамп «изменено»),
+// галочки прочтения и тихий звук на новое входящее. Пока чат открыт, лента
+// помечает сообщения прочитанными на сервере (бейдж гаснет, друг видит ✓✓).
 function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDto; onBack: () => void }) {
   const { toast } = useToast()
   const [messages, setMessages] = useState<ChatMessageDto[] | null>(null)
   const [peerInfo, setPeerInfo] = useState<FriendDto>(peer)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  // Reply: сообщение, на которое отвечаем (цитата над полем ввода + в пузыре)
+  const [replyTo, setReplyTo] = useState<ChatMessageDto | null>(null)
+  // Правка своего сообщения: id редактируемого + текущий текст
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editText, setEditText] = useState('')
   const inputRef = useRef<HTMLInputElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  // id сообщений прошлой загрузки: по разнице замечаем НОВЫЕ входящие для тихого звука
+  const seenIdsRef = useRef<Set<string> | null>(null)
 
   // Автофокус: панель чата открылась — ввод сразу ловит клавиатуру (без клика мышкой)
   useEffect(() => {
@@ -226,7 +273,18 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
     return () => window.clearTimeout(t)
   }, [])
 
-  // Загрузка + полл каждые 4 секунды, пока чат открыт; первое открытие гасит бейдж
+  // Чат открыт → запоминаем собеседника глобально: глобальный колокольчик
+  // (useFriendsBadge) не звенит на сообщения ЭТОГО чата
+  useEffect(() => {
+    activeChatPeerId = peer.id
+    return () => {
+      activeChatPeerId = null
+    }
+  }, [peer.id])
+
+  // Загрузка + полл каждые 4 секунды, пока чат открыт. markRead на КАЖДОМ
+  // видимом тике: сообщения читаются прямо в ленте → бейдж гаснет, у автора
+  // загораются ✓✓, и уведомления не «копятся» на открытый чат.
   useEffect(() => {
     let alive = true
     const load = (markRead: boolean) =>
@@ -236,11 +294,18 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
           if (!alive) return
           setMessages(res.messages)
           setPeerInfo((cur) => ({ ...cur, ...res.peer, unread: markRead ? 0 : cur.unread }))
+          // Новые входящие (не виденные раньше) → короткий тихий «тик»
+          const seen = seenIdsRef.current
+          if (seen) {
+            const hasFresh = res.messages.some((m) => !m.mine && !seen.has(m.id))
+            if (hasFresh && usePlayer.getState().settings.msgSound) sfx.notifySoft()
+          }
+          seenIdsRef.current = new Set(res.messages.map((m) => m.id))
         })
         .catch(() => undefined)
     load(true)
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') load(false)
+      if (document.visibilityState === 'visible') load(true)
     }, 4_000)
     return () => {
       alive = false
@@ -257,7 +322,7 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
   const send = useCallback(async () => {
     const value = text.trim()
     if (!value || sending) return
-    setSending(true)
+    const replySnapshot = replyTo
     const optimistic: ChatMessageDto = {
       id: `tmp-${Date.now()}`,
       fromId: playerId,
@@ -265,16 +330,20 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
       text: value,
       createdAt: new Date().toISOString(),
       read: false,
+      editedAt: null,
+      replyTo: replySnapshot ? { id: replySnapshot.id, fromId: replySnapshot.fromId, text: replySnapshot.text } : null,
     }
     setMessages((cur) => [...(cur ?? []), optimistic]) // сообщение видно мгновенно
     setText('')
+    setReplyTo(null)
     try {
-      const res = await api.sendChat(playerId, peer.id, value)
+      const res = await api.sendChat(playerId, peer.id, value, replySnapshot?.id)
       setMessages((cur) => (cur ?? []).map((m) => (m.id === optimistic.id ? res.message : m)))
     } catch (e) {
       // Не вышло — убираем «оптимистичное» сообщение и объясняем
       setMessages((cur) => (cur ?? []).filter((m) => m.id !== optimistic.id))
       setText(value)
+      setReplyTo(replySnapshot)
       toast({
         title: 'Чат',
         description: e instanceof Error ? e.message : 'Сообщение не отправилось',
@@ -284,7 +353,88 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
       setSending(false)
       inputRef.current?.focus() // после отправки клавиатура снова в поле
     }
-  }, [playerId, peer.id, sending, text, toast])
+  }, [playerId, peer.id, sending, text, replyTo, toast])
+
+  // Сохранить правку своего сообщения: оптимистично меняем текст локально,
+  // при сбое — откат. Сервер ставит штамп editedAt («изменено» в пузыре).
+  const saveEdit = useCallback(async () => {
+    if (!editingId) return
+    const value = editText.trim()
+    if (!value) return
+    const before = messages?.find((m) => m.id === editingId) ?? null
+    if (!before) {
+      setEditingId(null)
+      setEditText('')
+      return
+    }
+    const patched: ChatMessageDto = { ...before, text: value, editedAt: new Date().toISOString() }
+    setMessages((cur) => (cur ?? []).map((m) => (m.id === editingId ? patched : m)))
+    setEditingId(null)
+    setEditText('')
+    try {
+      const res = await api.editChat(playerId, editingId, value)
+      setMessages((cur) => (cur ?? []).map((m) => (m.id === editingId ? res.message : m)))
+    } catch (e) {
+      setMessages((cur) => (cur ?? []).map((m) => (m.id === editingId ? before : m)))
+      toast({
+        title: 'Чат',
+        description: e instanceof Error ? e.message : 'Не удалось изменить сообщение',
+        variant: 'destructive',
+      })
+    } finally {
+      inputRef.current?.focus()
+    }
+  }, [editingId, editText, messages, playerId, toast])
+
+  const startEdit = (m: ChatMessageDto) => {
+    setReplyTo(null)
+    setEditingId(m.id)
+    setEditText(m.text)
+    inputRef.current?.focus()
+  }
+
+  const cancelEdit = () => {
+    setEditingId(null)
+    setEditText('')
+  }
+
+  const startReply = (m: ChatMessageDto) => {
+    cancelEdit()
+    setReplyTo(m)
+    inputRef.current?.focus()
+  }
+
+  // Кнопки «ответить/править» на пузыре сообщения (двигаются по стороне)
+  const actionButtons = (m: ChatMessageDto, align: 'before' | 'after') => {
+    const canEdit = m.mine && !m.id.startsWith('tmp-') // оптимистичное править рано — его ещё нет на сервере
+    const cls =
+      'shrink-0 rounded-full bg-white/80 p-1.5 text-gray-300 opacity-70 transition hover:bg-orange-50 hover:text-teal-500 group-hover:opacity-100'
+    const before = align === 'before' // свои: кнопки слева от пузыря
+    return (
+      <span className={`flex shrink-0 gap-0.5 ${before ? 'order-first' : ''}`}>
+        <button
+          type="button"
+          onClick={() => startReply(m)}
+          aria-label="Ответить на сообщение"
+          title="Ответить"
+          className={cls}
+        >
+          <Reply className="h-3.5 w-3.5" />
+        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => startEdit(m)}
+            aria-label="Изменить сообщение"
+            title="Изменить"
+            className={cls}
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </span>
+    )
+  }
 
   return (
     <div className="flex max-h-[68vh] min-h-0 flex-col">
@@ -326,47 +476,109 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
           </p>
         ) : (
           messages.map((m) => (
-            <div key={m.id} className={`flex ${m.mine ? 'justify-end' : 'justify-start'}`}>
+            <div key={m.id} className={`group flex items-center gap-1 ${m.mine ? 'justify-end' : 'justify-start'}`}>
+              {/* Свои: кнопки ответить/править слева; чужие — справа (reply) */}
+              {m.mine && actionButtons(m, 'before')}
               <div
                 className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm font-semibold shadow-sm ${
                   m.mine ? 'bg-teal-500 text-white' : 'border border-orange-100 bg-white text-gray-800'
                 }`}
               >
+                {/* Цитата (reply) над текстом сообщения */}
+                {m.replyTo && (
+                  <span
+                    className={`mb-1 block max-w-full truncate rounded-lg border-l-2 px-2 py-0.5 text-[11px] font-bold ${
+                      m.mine ? 'border-white/70 bg-white/15 text-teal-50' : 'border-orange-300 bg-orange-50 text-gray-500'
+                    }`}
+                    title={m.replyTo.text}
+                  >
+                    {m.replyTo.text}
+                  </span>
+                )}
                 <span className="block whitespace-pre-wrap break-words">{m.text}</span>
                 <span className={`mt-0.5 block text-right text-[9px] font-bold ${m.mine ? 'text-teal-100' : 'text-gray-300'}`}>
                   {new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+                  {m.editedAt && ' · изменено'}
                   {m.mine && (m.read ? ' ✓✓' : ' ✓')}
                 </span>
               </div>
+              {!m.mine && actionButtons(m, 'after')}
             </div>
           ))
         )}
       </div>
 
-      {/* Ввод: Enter отправляет сообщение (без мышки) */}
+      {/* Полоса «отвечаем на…» / «правим…» над вводом */}
+      {(replyTo || editingId) && (
+        <div className="mt-2 flex items-center gap-2 rounded-2xl border border-orange-100 bg-orange-50/70 px-3 py-2">
+          {editingId ? (
+            <>
+              <Pencil className="h-4 w-4 shrink-0 text-orange-500" aria-hidden />
+              <span className="min-w-0 flex-1 truncate text-xs font-bold text-gray-600">
+                Правим сообщение: {editText || '—'}
+              </span>
+              <button
+                type="button"
+                onClick={cancelEdit}
+                aria-label="Отменить правку"
+                title="Отменить правку"
+                className="shrink-0 rounded-full p-1 text-gray-400 transition hover:bg-white hover:text-gray-600"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </>
+          ) : (
+            <>
+              <Reply className="h-4 w-4 shrink-0 text-teal-500" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[10px] font-black text-teal-600">Отвечаем {peer.name}</span>
+                <span className="block truncate text-xs font-semibold text-gray-500">{replyTo?.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setReplyTo(null)}
+                aria-label="Отменить ответ"
+                title="Отменить ответ"
+                className="shrink-0 rounded-full p-1 text-gray-400 transition hover:bg-white hover:text-gray-600"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Ввод: Enter отправляет сообщение (в режиме правки — сохраняет) */}
       <form
         className="mt-2 flex gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          void send()
+          if (editingId) void saveEdit()
+          else void send()
         }}
       >
         <Input
           ref={inputRef}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="сообщение…"
+          value={editingId ? editText : text}
+          onChange={(e) => (editingId ? setEditText(e.target.value) : setText(e.target.value))}
+          placeholder={editingId ? 'новый текст сообщения…' : 'сообщение…'}
           maxLength={1000}
           aria-label="Текст сообщения"
           className="h-11 min-w-0 flex-1 rounded-2xl"
         />
         <Button
           type="submit"
-          disabled={!text.trim() || sending}
-          aria-label="Отправить сообщение"
+          disabled={editingId ? !editText.trim() : !text.trim() || sending}
+          aria-label={editingId ? 'Сохранить правку' : 'Отправить сообщение'}
           className="h-11 w-11 shrink-0 rounded-2xl bg-teal-500 p-0 hover:bg-teal-600 disabled:opacity-40"
         >
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          {sending ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : editingId ? (
+            <Check className="h-4 w-4" />
+          ) : (
+            <Send className="h-4 w-4" />
+          )}
         </Button>
       </form>
     </div>

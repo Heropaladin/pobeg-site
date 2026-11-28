@@ -26,6 +26,8 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
+import { useAuthState } from '@/lib/account'
+import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits } from '@/lib/types'
@@ -76,6 +78,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const [deleteCourseId, setDeleteCourseId] = useState<string | null>(null)
   const [deleteUnitId, setDeleteUnitId] = useState<string | null>(null)
   const { toast } = useToast()
+  // Правки контента (создание/редактирование/удаление курсов и юнитов) — только
+  // владельцу (аккаунт Li). Сервер тоже закрывает правки god-проверкой: игроки
+  // учатся как раньше, но кнопки «создать/удалить» им просто не показываются.
+  const auth = useAuthState((s) => s.auth)
+  const isGod = isGodAccount(auth?.username)
 
   // Task 2-b: активность для списка друзей — пока открыт конкретный юнит,
   // друзья видят «учит <название юнита>» (курс ещё не загрузился — общий «проходит урок»)
@@ -223,24 +230,26 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                   <span className="text-4xl" aria-hidden>
                     {c.emoji}
                   </span>
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      openEditCourse(c)
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                  {isGod && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      onClick={(e) => {
                         e.stopPropagation()
                         openEditCourse(c)
-                      }
-                    }}
-                    className="rounded-full p-1.5 text-gray-300 transition hover:bg-orange-50 hover:text-orange-400"
-                    aria-label={`Редактировать курс ${c.name}`}
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </span>
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.stopPropagation()
+                          openEditCourse(c)
+                        }
+                      }}
+                      className="rounded-full p-1.5 text-gray-300 transition hover:bg-orange-50 hover:text-orange-400"
+                      aria-label={`Редактировать курс ${c.name}`}
+                    >
+                      <Pencil className="h-4 w-4" />
+                    </span>
+                  )}
                 </div>
                 <h2 className="mt-2 text-lg font-black text-gray-900 group-hover:text-teal-600">{c.name}</h2>
                 {c.description && <p className="mt-0.5 line-clamp-2 text-xs text-gray-500">{c.description}</p>}
@@ -251,16 +260,18 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
               </button>
             )
           })}
-          <button
-            onClick={openCreateCourse}
-            className="grid min-h-36 place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
-          >
-            <span className="text-center">
-              <Plus className="mx-auto h-8 w-8" />
-              <span className="mt-1 block font-black">Новый курс</span>
-              <span className="text-xs font-semibold">язык или любой навык</span>
-            </span>
-          </button>
+          {isGod && (
+            <button
+              onClick={openCreateCourse}
+              className="grid min-h-36 place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+            >
+              <span className="text-center">
+                <Plus className="mx-auto h-8 w-8" />
+                <span className="mt-1 block font-black">Новый курс</span>
+                <span className="text-xs font-semibold">язык или любой навык</span>
+              </span>
+            </button>
+          )}
         </div>
 
         <CourseDialog
@@ -313,15 +324,17 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           <h1 className="text-xl font-black text-gray-900">{course.name}</h1>
           {course.description && <p className="text-sm text-gray-500">{course.description}</p>}
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={() => setDeleteCourseId(course.id)}
-          aria-label="Удалить курс"
-          className="text-gray-300 hover:bg-red-50 hover:text-red-500"
-        >
-          <Trash2 className="h-4 w-4" />
-        </Button>
+        {isGod && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setDeleteCourseId(course.id)}
+            aria-label="Удалить курс"
+            className="text-gray-300 hover:bg-red-50 hover:text-red-500"
+          >
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        )}
       </div>
 
       <div className="space-y-3">
@@ -349,15 +362,17 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                   </span>
                 </div>
               </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setDeleteUnitId(u.id)}
-                aria-label="Удалить юнит"
-                className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
+              {isGod && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setDeleteUnitId(u.id)}
+                  aria-label="Удалить юнит"
+                  className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
             </div>
             <div className="mt-3 flex gap-2">
               <Button
@@ -378,14 +393,16 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           </div>
         ))}
 
-        <button
-          onClick={() => setUnitDialogOpen(true)}
-          className="grid w-full place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 font-black text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
-        >
-          <Plus className="mr-1 inline h-5 w-5" /> Добавить юнит
-        </button>
+        {isGod && (
+          <button
+            onClick={() => setUnitDialogOpen(true)}
+            className="grid w-full place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 font-black text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+          >
+            <Plus className="mr-1 inline h-5 w-5" /> Добавить юнит
+          </button>
+        )}
         <p className="pb-2 text-center text-xs text-gray-400">
-          Юнит = раздел учебника. Слова и грамматика изучаются на «Уроке», вопросы добавляются в редакторе юнита.
+          Юнит = раздел учебника. Слова и грамматика изучаются на «Уроке»{isGod ? ', вопросы добавляются в редакторе юнита.' : '.'}
         </p>
       </div>
 

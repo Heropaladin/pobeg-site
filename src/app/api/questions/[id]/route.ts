@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 const QUESTION_TYPES = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -22,8 +23,10 @@ function normalizeMinWords(raw: unknown): number {
   return Math.min(50, Math.max(0, n))
 }
 
-// DELETE /api/questions/[id]
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+// DELETE /api/questions/[id] — удаление вопроса (только god)
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     await db.question.delete({ where: { id } })
@@ -43,6 +46,8 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
 // Валидируем ИТОГОВОЕ состояние (после наложения полей): эталон должен совпадать
 // с одним из вариантов, у LISTENING нужна фраза озвучки или аудиофайл.
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = (await req.json()) as Record<string, unknown>

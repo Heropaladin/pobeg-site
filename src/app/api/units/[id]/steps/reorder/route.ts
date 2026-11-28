@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 // ─── Порядок шагов урока (Task 2-a: редактор юнитов) ──────────────────────────
 
 // POST /api/units/[id]/steps/reorder — { ids: string[] }
 // ids сверху вниз: каждый шаг получает order = его индекс в массиве.
 // Проверяем, что все id принадлежат этому юниту — иначе шаги чужого юнита
-// случайно «переехали» бы в порядок текущего.
+// случайно «переехали» бы в порядок текущего. Только god.
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = await req.json()

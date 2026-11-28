@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
 // GET /api/courses — список курсов с юнитами и счётчиками
 export async function GET() {
@@ -33,8 +34,10 @@ export async function GET() {
   })
 }
 
-// POST /api/courses — создать курс
+// POST /api/courses — создать курс (только god)
 export async function POST(req: NextRequest) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   try {
     const body = await req.json()
     const name = String(body.name ?? '').trim()

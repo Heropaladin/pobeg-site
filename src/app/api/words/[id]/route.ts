@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
 
-// PATCH /api/words/[id] — правка слова в редакторе юнита:
+// PATCH /api/words/[id] — правка слова в редакторе юнита (только god):
 //  - term, translation, transcription, example — текстовые поля
 //    (в translation варианты перевода можно хранить через «|» — засчитывается любой)
 //  - audioUrl: "/audio/xxx.mp3" — свой звук вместо синтеза речи; "" — убрать аудио
@@ -9,6 +10,8 @@ import { db } from '@/lib/db'
 const WORD_KINDS = ['WORD', 'PHRASE']
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     const body = (await req.json()) as Record<string, unknown>
@@ -58,8 +61,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 }
 
-// DELETE /api/words/[id]
-export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+// DELETE /api/words/[id] — удаление слова (только god)
+export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
   const { id } = await params
   try {
     await db.word.delete({ where: { id } })

@@ -312,15 +312,21 @@ model FriendRequest {
 // Личное сообщение между друзьями. readAt — когда получатель прочитал
 // (клиент открывает чат → сервер ставит штамп): непрочитанное считается
 // только с пустым readAt, «скидываются» бейджи при прочтении.
+// editedAt — автор отредактировал текст (штамп ставится при успешном PATCH).
+// replyToId — ответ на другое сообщение этой же переписки (цитата над текстом).
 model FriendMessage {
-  id        String      @id @default(cuid())
+  id        String        @id @default(cuid())
   fromId    String
-  from      PlayerStats @relation("msgFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  from      PlayerStats   @relation("msgFrom", fields: [fromId], references: [id], onDelete: Cascade)
   toId      String
-  to        PlayerStats @relation("msgTo", fields: [toId], references: [id], onDelete: Cascade)
+  to        PlayerStats   @relation("msgTo", fields: [toId], references: [id], onDelete: Cascade)
   text      String // до 1000 символов, чистится на сервере
   readAt    DateTime?
-  createdAt DateTime    @default(now())
+  editedAt  DateTime?
+  replyToId String?
+  replyTo   FriendMessage? @relation("msgReply", fields: [replyToId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  replies   FriendMessage[] @relation("msgReply")
+  createdAt DateTime      @default(now())
 
   @@index([fromId, toId])
   @@index([toId, readAt])

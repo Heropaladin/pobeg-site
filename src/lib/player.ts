@@ -45,6 +45,7 @@ export interface Profile {
 
 export interface Settings {
   sound: boolean
+  msgSound: boolean // звонкое уведомление о новых сообщениях/заявках (отдельно от игровых звуков)
   speechRate: number
   soloTimer: number // 0 — без таймера
   duelQuestions: number
@@ -242,6 +243,7 @@ const DEFAULT_PROFILE: Profile = {
 
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
+  msgSound: true,
   speechRate: 0.85,
   soloTimer: 25,
   duelQuestions: 20,

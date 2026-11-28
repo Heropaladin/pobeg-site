@@ -32,6 +32,9 @@ export function playQuestionAudio(
   lang: string,
   rate = 0.85,
 ): void {
+  // ВАЖНО: гасим и отложенные фразы синтеза (в speak() подача идёт с паузой
+  // после cancel) — иначе «хвост» прошлого клика мог звучать поверх файла.
+  stopSpeak()
   stopFileAudio()
   const url = (q.audioUrl ?? '').trim()
   if (url) {

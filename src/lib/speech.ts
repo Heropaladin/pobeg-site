@@ -2,30 +2,70 @@
 
 // Озвучка через встроенный в браузер синтез речи (Web Speech API):
 // мгновенно, бесплатно и без серверных задержек.
+//
+// ⚠️ ГЛАВНАЯ ЛОВУШКА (фикс «читает лишние слова после клика»): в Chrome
+// speechSynthesis.cancel() выполняется АСИНХРОННО. Если сразу после cancel()
+// подать новую фразу, она встаёт в очередь ВМЕСТЕ с «отменённой» — и после
+// текущего слова браузер продолжает зачитывать накопившиеся ранее фразы
+// (получается «читает слово, а потом непонятно откуда другие слова»).
+//
+// Решение — генерационный токен + пауза после cancel():
+//  1) каждый вызов speak() увеличивает счётчик поколения и запоминает своё;
+//  2) cancel() отдаётся сразу (гасит текущую фразу);
+//  3) новая фраза подаётся с задержкой ~90 мс и ТОЛЬКО если её поколение
+//     всё ещё последнее (быстрые клики не копятся — играет ровно один клик);
+//  4) stopSpeak() инкрементирует поколение, чтобы отложенные фразы не звучали
+//     после остановки.
 
 export function speechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window
 }
 
-export function speak(text: string, lang: string, rate = 0.85): void {
-  if (!speechSupported() || !text) return
+// Поколение последнего запроса на озвучку. Всё, что моложе — игнорируется.
+let speakGen = 0
+
+// Пауза между cancel() и speak(): за это время Chrome успевает вычистить очередь
+const SPEAK_DELAY_MS = 90
+
+function pickVoice(lang: string): SpeechSynthesisVoice | null {
   try {
-    window.speechSynthesis.cancel()
-    const utter = new SpeechSynthesisUtterance(text)
-    utter.lang = lang
-    utter.rate = rate
     const prefix = lang.slice(0, 2).toLowerCase()
-    const voice = window.speechSynthesis
-      .getVoices()
-      .find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(prefix))
-    if (voice) utter.voice = voice
-    window.speechSynthesis.speak(utter)
+    return (
+      window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(prefix)) ?? null
+    )
   } catch {
-    // синтез речи недоступен — молча пропускаем
+    return null
   }
 }
 
+export function speak(text: string, lang: string, rate = 0.85): void {
+  if (!speechSupported() || !text) return
+  const gen = ++speakGen
+  try {
+    window.speechSynthesis.cancel()
+  } catch {
+    // синтез речи недоступен — молча пропускаем
+  }
+  window.setTimeout(() => {
+    if (gen !== speakGen) return // пока ждали, пришёл новый запрос или stopSpeak()
+    try {
+      const utter = new SpeechSynthesisUtterance(text)
+      utter.lang = lang
+      utter.rate = rate
+      const voice = pickVoice(lang)
+      if (voice) utter.voice = voice
+      // Повторный cancel() прямо перед подачей: гарантия, что в очереди ровно
+      // одна фраза — наша. Отложенная «хвостатая» фраза уже вышла из очереди.
+      window.speechSynthesis.cancel()
+      window.speechSynthesis.speak(utter)
+    } catch {
+      // синтез недоступен — молча пропускаем
+    }
+  }, SPEAK_DELAY_MS)
+}
+
 export function stopSpeak(): void {
+  speakGen++ // отложенные фразы больше не звучат
   if (!speechSupported()) return
   try {
     window.speechSynthesis.cancel()

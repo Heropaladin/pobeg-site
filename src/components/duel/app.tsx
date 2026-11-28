@@ -21,6 +21,7 @@ import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { restoreContent } from '@/lib/content-backup'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { api } from '@/lib/api'
+import { syncGodAutoEnable } from '@/lib/god-mode'
 import {
   dismissAuthGate,
   isAuthGateDismissed,
@@ -75,6 +76,13 @@ export default function App() {
   useEffect(() => {
     warmUpVoices()
   }, [])
+
+  // God-режим включается сам во вкладке владельца (аккаунт Li): при входе в
+  // аккаунт в ЛЮБОЙ вкладке — превью или обычное окно — правки контента доступны
+  // сразу, без ручного переключателя в Настройках.
+  useEffect(() => {
+    syncGodAutoEnable(auth?.username)
+  }, [auth?.username])
 
   useEffect(() => {
     if (!mounted) return
