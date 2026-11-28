@@ -99,6 +99,13 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
     }, 700)
   }, [])
 
+  // При размонтировании гасим отложенный пуш — колбэк не стреляет в мёртвый компонент
+  useEffect(() => {
+    return () => {
+      if (pushTimerRef.current) clearTimeout(pushTimerRef.current)
+    }
+  }, [])
+
   // Сохранение имени (кнопка «Сохранить»): локально сохраняем всегда, затем
   // ожидаем пула на сервер — после успеха топ обновляется мгновенно (Task 2-b)
   const saveProfile = async () => {

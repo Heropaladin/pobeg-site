@@ -132,9 +132,6 @@ export const api = {
 
   getUnit: (id: string) => json<{ unit: UnitDetail; stepsAreFallback?: boolean }>(`/api/units/${id}`),
 
-  updateUnit: (id: string, data: { title?: string; subtitle?: string }) =>
-    json<{ unit: { id: string } }>(`/api/units/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
-
   deleteUnit: (id: string) => json<{ ok: boolean }>(`/api/units/${id}`, { method: 'DELETE' }),
 
   addWords: (unitId: string, words: Partial<WordItem>[]) =>
@@ -182,9 +179,6 @@ export const api = {
     }
     return data as { url: string }
   },
-
-  // Список уже загруженных аудио (public/audio/) — чтобы выбрать без повторной загрузки
-  listAudio: () => json<{ files: { name: string; url: string }[] }>('/api/audio/list'),
 
   // Загрузка своей аватарки в public/avatars/custom/ → { url, size, width?, height? }
   uploadAvatar: async (file: File) => {
@@ -477,6 +471,21 @@ export const api = {
     json<{ ok: boolean; deleted: number }>('/api/player/god?allTests=1', {
       method: 'DELETE',
       headers: api.godAuthHeaders(),
+    }),
+
+  // Лягушка чужого профиля для god-панели: состояние читается без закрытия дня
+  // и без записи часового пояса (state = null — у игрока ещё нет лягушки)
+  godFrogState: (targetPlayerId: string) =>
+    json<{ state: FrogStateDto | null }>(`/api/frog/god?playerId=${encodeURIComponent(targetPlayerId)}`, {
+      headers: api.godAuthHeaders(),
+    }),
+
+  // God-действие с чужой лягушкой: rename (имя) / unlock (снять дневной лимит) / lock
+  godFrogAction: (data: { targetPlayerId: string; action: 'rename' | 'unlock' | 'lock'; frogName?: string }) =>
+    json<{ ok: boolean; state: FrogStateDto }>('/api/frog/god', {
+      method: 'POST',
+      headers: api.godAuthHeaders(),
+      body: JSON.stringify(data),
     }),
 
   earnXp: (data: {

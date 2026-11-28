@@ -29,10 +29,11 @@ import {
 import { api } from '@/lib/api'
 import { usePlayer, type ServerStats } from '@/lib/player'
 import { isImageAvatar, notifyShopAvatarsChanged, type CustomShopAvatar } from '@/lib/shop'
+import type { FrogStateDto } from '@/lib/frog'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { AvatarCropDialog } from './avatar-crop-dialog'
-import { Coins, FlaskConical, ImageUp, Loader2, Pencil, ShoppingBag, Trash2, Upload, X, Zap } from 'lucide-react'
+import { Coins, FlaskConical, ImageUp, Loader2, Pencil, ShoppingBag, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
@@ -44,6 +45,146 @@ export interface GodInitial {
 function toInt(v: string): number {
   const n = Math.floor(Number(v) || 0)
   return Number.isFinite(n) ? Math.max(0, n) : 0
+}
+
+// ─── God-правки «Побега от Оли» у ЧУЖОГО профиля ─────────────────────────────
+// Переименовать лягушку другому игроку и снять/вернуть дневной лимит:
+// при разблокировке выполненные дни засчитываются сразу — игрок вводит первые
+// 10 слов, потом следующие 11, 12 и т.д. без ожидания полуночи.
+function FrogGodSection({ playerId, displayName }: { playerId: string; displayName: string }) {
+  const { toast } = useToast()
+  const [state, setState] = useState<FrogStateDto | null | 'loading' | 'error'>('loading')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    api
+      .godFrogState(playerId)
+      .then((res) => {
+        setState(res.state)
+        if (res.state) setName(res.state.frogName)
+      })
+      .catch(() => setState('error'))
+  }, [playerId])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const act = async (action: 'rename' | 'unlock' | 'lock', frogName?: string) => {
+    setBusy(true)
+    try {
+      const res = await api.godFrogAction({ targetPlayerId: playerId, action, frogName })
+      setState(res.state)
+      if (res.state) setName(res.state.frogName)
+      toast({
+        title: '🧪 God-режим: Побег',
+        description:
+          action === 'rename'
+            ? `Лягушка «${displayName}» теперь называется «${res.state.frogName}».`
+            : action === 'unlock'
+              ? `Дневной лимит снят: «${displayName}» может проходить день за днём без ожидания полуночи — выполненные дни засчитываются сразу.`
+              : `Дневной лимит «${displayName}» возвращён — дальше по одному дню в сутки.`,
+      })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось применить god-действие',
+        variant: 'destructive',
+      })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (state === 'loading') {
+    return (
+      <div className="mt-3 flex items-center gap-2 border-t border-purple-200 pt-3 text-[11px] font-semibold text-purple-700/80">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Проверяем лягушку «Побега»…
+      </div>
+    )
+  }
+  if (state === 'error') {
+    return (
+      <div className="mt-3 border-t border-purple-200 pt-3 text-[11px] font-semibold text-purple-700/80">
+        Не удалось загрузить лягушку «Побега» — попробуй позже.
+      </div>
+    )
+  }
+  if (!state) {
+    return (
+      <div className="mt-3 border-t border-purple-200 pt-3">
+        <div className="text-sm font-black text-purple-900">🐸 Побег от Оли</div>
+        <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
+          У «{displayName}» ещё нет лягушки — правки появятся, когда игрок заведёт её в «Побеге».
+        </p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="mt-3 border-t border-purple-200 pt-3">
+      <div className="text-sm font-black text-purple-900">🐸 Побег от Оли</div>
+      <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
+        День {state.dayNumber} · норма {state.dailyNorm} слов (съедено сегодня {state.fedToday}) · всего слов за забег {state.totalWords}.{' '}
+        {state.alive ? 'Лягушка жива.' : 'Забег завершён (погибла) — до нового забега правки ограничены.'}
+      </p>
+
+      {/* Разблокировка дневного лимита */}
+      <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5">
+        <div className="min-w-0 pr-2">
+          <div className="text-xs font-black text-gray-900">Дневной лимит снят</div>
+          <div className="text-[11px] font-semibold text-gray-400">
+            {state.godUnlocked
+              ? 'Выполненные дни засчитываются сразу: 10 слов, потом 11, 12 и т.д.'
+              : 'Обычный режим: один день в сутки, норма дня 10+N слов'}
+          </div>
+        </div>
+        <Button
+          size="sm"
+          disabled={busy || !state.alive}
+          onClick={() => void act(state.godUnlocked ? 'lock' : 'unlock')}
+          className={
+            state.godUnlocked
+              ? 'h-8 shrink-0 rounded-full border border-purple-200 bg-white px-2.5 text-[11px] font-black text-purple-600 hover:bg-purple-50'
+              : 'h-8 shrink-0 rounded-full bg-purple-600 px-2.5 text-[11px] font-black text-white hover:bg-purple-700'
+          }
+        >
+          {state.godUnlocked ? (
+            <>
+              <Lock className="mr-1 h-3 w-3" /> Вернуть лимит
+            </>
+          ) : (
+            <>
+              <Unlock className="mr-1 h-3 w-3" /> Разблокировать
+            </>
+          )}
+        </Button>
+      </div>
+
+      {/* Переименование лягушки */}
+      <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
+        <div className="text-xs font-black text-gray-900">Имя лягушки</div>
+        <div className="mt-1.5 flex items-center gap-2">
+          <Input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={60}
+            placeholder={state.frogName || 'Лягушка'}
+            className="h-9 rounded-xl bg-white text-xs"
+            aria-label="Имя лягушки игрока"
+          />
+          <Button
+            size="sm"
+            disabled={busy || !name.trim() || name.trim() === state.frogName}
+            onClick={() => void act('rename', name.trim())}
+            className="h-9 shrink-0 rounded-xl bg-purple-600 px-3 text-[11px] font-black text-white hover:bg-purple-700"
+          >
+            {busy ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Pencil className="mr-1 h-3 w-3" />} Переименовать
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 // Имя для товара магазина из пути картинки: custom-<время>-<имя>.png → «<имя>»
@@ -563,7 +704,10 @@ export function GodEditPanel({
 
       {showDanger && (
         <div className="mt-3 border-t border-purple-200 pt-3">
-          <div className="flex items-center justify-between rounded-2xl bg-white px-3 py-2.5">
+          {/* Побег от Оли: переименование лягушки и разблокировка дневного лимита */}
+          <FrogGodSection playerId={playerId} displayName={displayName} />
+
+          <div className="mt-3 flex items-center justify-between rounded-2xl bg-white px-3 py-2.5">
             <div className="min-w-0 pr-2">
               <div className="text-xs font-black text-gray-900">Тестовый профиль</div>
               <div className="text-[11px] font-semibold text-gray-400">

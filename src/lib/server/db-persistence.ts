@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import { PrismaClient } from '@prisma/client'
 import type { Prisma } from '@prisma/client'
 import { db, resolvedDatabasePath } from '@/lib/db'
+import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex, type TombstoneIndex } from '@/lib/server/content-tombstone'
 
 // ─── Персистентность базы: зеркала + слияние копий при старте ────────────────
 //
@@ -592,109 +593,132 @@ async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
 }
 
 // Контент (курсы, юниты, слова, вопросы, шаги, грамматика, списки брокколи, магазин).
+// UNION-слияние со ВСЕХ копий (свежие первыми): каждая копия добавляет то, чего
+// нет в живой базе. Раньше контент брали только из одной «самой полной» копии —
+// если она была старее другой (например, в ней ещё жили удалённые/заменённые
+// юниты, а новые юниты — в другой копии), свежий контент терялся навсегда:
+// «пропали новые юниты после обновления».
+// Надгробия ContentTombstone фильтруют удалённое владельцем: бэкапы и зеркала
+// его не воскрешают.
 async function mergeContent(candidates: DbCandidate[]): Promise<number> {
-  let bestClient: PrismaClient | null = null
-  let bestSource = ''
-  let bestUnits = -1
-  for (const cand of candidates) {
-    const client = openClient(cand.path)
-    try {
-      const units = await client.unit.count()
-      if (units > bestUnits) {
-        if (bestClient) await bestClient.$disconnect().catch(() => {})
-        bestClient = client
-        bestSource = cand.source
-        bestUnits = units
-        continue
-      }
-    } catch {
-      // не читается
-    }
-    await client.$disconnect().catch(() => {})
-  }
-  if (!bestClient || bestUnits === 0) return 0
+  const tombstones: TombstoneIndex = await loadTombstoneIndex().catch(() => ({
+    unitIds: new Set(),
+    unitKeys: new Set(),
+    courseIds: new Set(),
+    courseKeys: new Set(),
+  }))
+
+  // Живые курсы/юниты — чтобы не дублировать и знать родителей для FK
+  const liveCourses = new Set((await db.course.findMany({ select: { id: true } }).catch(() => [])).map((c) => c.id))
+  const liveUnits = new Set((await db.unit.findMany({ select: { id: true } }).catch(() => [])).map((u) => u.id))
 
   let n = 0
   try {
-    for (const c of await rawAll(bestClient, 'Course')) {
-      const id = String(c.id ?? '')
-      if (!id || (await db.course.findUnique({ where: { id } }))) continue
-      await db.course.create({ data: { id, name: String(c.name ?? 'Курс'), emoji: String(c.emoji ?? '🌍'), speechLang: String(c.speechLang ?? 'en-US'), description: String(c.description ?? ''), order: Number(c.order) || 0, createdAt: toDate(c.createdAt) } }).catch(() => {})
-      n++
+    for (const cand of candidates) {
+      const client = openClient(cand.path)
+      try {
+        // ── Курсы ──
+        for (const c of await rawAll(client, 'Course')) {
+          const id = String(c.id ?? '')
+          const name = String(c.name ?? '')
+          if (!id || liveCourses.has(id)) continue
+          if (isCourseTombstoned(tombstones, id, name)) continue
+          await db.course.create({ data: { id, name: name || 'Курс', emoji: String(c.emoji ?? '🌍'), speechLang: String(c.speechLang ?? 'en-US'), description: String(c.description ?? ''), order: Number(c.order) || 0, createdAt: toDate(c.createdAt) } }).catch(() => {})
+          liveCourses.add(id)
+          n++
+        }
+        // ── Юниты ──
+        for (const u of await rawAll(client, 'Unit')) {
+          const id = String(u.id ?? '')
+          const courseId = String(u.courseId ?? '')
+          const title = String(u.title ?? '')
+          if (!id || liveUnits.has(id)) continue
+          if (!liveCourses.has(courseId)) continue // курс не найден ни в одной копии — юнит без родителя
+          if (isUnitTombstoned(tombstones, courseId, id, title)) continue
+          await db.unit.create({ data: { id, courseId, title: title || 'Юнит', subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
+          liveUnits.add(id)
+          n++
+        }
+        // ── Шаги/слова/грамматика/вопросы — только для живых юнитов ──
+        const unitAlive = (unitId: string) => liveUnits.has(unitId)
+        for (const s of await rawAll(client, 'LessonStep')) {
+          const id = String(s.id ?? '')
+          if (!id || !unitAlive(String(s.unitId ?? ''))) continue
+          if (await db.lessonStep.findUnique({ where: { id } }).catch(() => null)) continue
+          await db.lessonStep.create({ data: { id, unitId: String(s.unitId ?? ''), order: Number(s.order) || 0, kind: String(s.kind ?? 'THEORY'), title: String(s.title ?? ''), subtitle: String(s.subtitle ?? ''), body: jsonInput(s.body ?? {}) } }).catch(() => {})
+          n++
+        }
+        for (const w of await rawAll(client, 'Word')) {
+          const id = String(w.id ?? '')
+          if (!id || !unitAlive(String(w.unitId ?? ''))) continue
+          if (await db.word.findUnique({ where: { id } }).catch(() => null)) continue
+          await db.word.create({ data: { id, unitId: String(w.unitId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), transcription: String(w.transcription ?? ''), example: String(w.example ?? ''), audioUrl: String(w.audioUrl ?? ''), kind: String(w.kind ?? 'WORD'), order: Number(w.order) || 0 } }).catch(() => {})
+          n++
+        }
+        for (const g of await rawAll(client, 'GrammarRule')) {
+          const id = String(g.id ?? '')
+          if (!id || !unitAlive(String(g.unitId ?? ''))) continue
+          if (await db.grammarRule.findUnique({ where: { id } }).catch(() => null)) continue
+          await db.grammarRule.create({ data: { id, unitId: String(g.unitId ?? ''), title: String(g.title ?? ''), explanation: String(g.explanation ?? ''), examples: jsonInput(g.examples ?? []), order: Number(g.order) || 0 } }).catch(() => {})
+          n++
+        }
+        for (const q of await rawAll(client, 'Question')) {
+          const id = String(q.id ?? '')
+          if (!id || !unitAlive(String(q.unitId ?? ''))) continue
+          if (await db.question.findUnique({ where: { id } }).catch(() => null)) continue
+          await db.question
+            .create({
+              data: {
+                id,
+                unitId: String(q.unitId ?? ''),
+                type: String(q.type ?? 'TEXT_INPUT'),
+                topic: String(q.topic ?? 'VOCABULARY'),
+                prompt: String(q.prompt ?? ''),
+                options: (toJson<string[] | null>(q.options, null) ?? undefined) as Prisma.InputJsonValue | undefined,
+                correctAnswer: String(q.correctAnswer ?? ''),
+                explanation: String(q.explanation ?? ''),
+                audioText: String(q.audioText ?? ''),
+                audioUrl: String(q.audioUrl ?? ''),
+                imageUrl: String(q.imageUrl ?? ''),
+                ruleTag: String(q.ruleTag ?? ''),
+                minWords: Number(q.minWords) || 0,
+                requiredTokens: String(q.requiredTokens ?? ''),
+                createdAt: toDate(q.createdAt),
+              },
+            })
+            .catch(() => {})
+          n++
+        }
+        // ── Списки брокколи и магазин (вне курсов) ──
+        for (const l of await rawAll(client, 'BroccoliList')) {
+          const id = String(l.id ?? '')
+          if (!id || (await db.broccoliList.findUnique({ where: { id } }).catch(() => null))) continue
+          await db.broccoliList.create({ data: { id, name: String(l.name ?? ''), emoji: String(l.emoji ?? '🥦'), createdAt: toDate(l.createdAt), updatedAt: toDate(l.updatedAt) } }).catch(() => {})
+          n++
+        }
+        for (const w of await rawAll(client, 'BroccoliWord')) {
+          const id = String(w.id ?? '')
+          if (!id) continue
+          if (await db.broccoliWord.findUnique({ where: { id } }).catch(() => null)) continue
+          const listId = String(w.listId ?? '')
+          if (!(await db.broccoliList.findUnique({ where: { id: listId } }).catch(() => null))) continue
+          await db.broccoliWord.create({ data: { id, listId, term: String(w.term ?? ''), translation: String(w.translation ?? ''), altTranslations: String(w.altTranslations ?? ''), order: Number(w.order) || 0 } }).catch(() => {})
+          n++
+        }
+        for (const s of await rawAll(client, 'ShopAvatar')) {
+          const id = String(s.id ?? '')
+          if (!id || (await db.shopAvatar.findUnique({ where: { id } }).catch(() => null))) continue
+          await db.shopAvatar.create({ data: { id, url: String(s.url ?? `avatars/custom/merged-${id}.png`), name: String(s.name ?? 'Кастомный аватар'), price: Number(s.price) || 500, imageData: String(s.imageData ?? ''), createdAt: toDate(s.createdAt) } }).catch(() => {})
+          n++
+        }
+      } catch {
+        // эта копия не читается — остальные продолжат
+      } finally {
+        await client.$disconnect().catch(() => {})
+      }
     }
-    for (const u of await rawAll(bestClient, 'Unit')) {
-      const id = String(u.id ?? '')
-      if (!id || (await db.unit.findUnique({ where: { id } }))) continue
-      await db.unit.create({ data: { id, courseId: String(u.courseId ?? ''), title: String(u.title ?? 'Юнит'), subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
-      n++
-    }
-    for (const s of await rawAll(bestClient, 'LessonStep')) {
-      const id = String(s.id ?? '')
-      if (!id || (await db.lessonStep.findUnique({ where: { id } }))) continue
-      await db.lessonStep.create({ data: { id, unitId: String(s.unitId ?? ''), order: Number(s.order) || 0, kind: String(s.kind ?? 'THEORY'), title: String(s.title ?? ''), subtitle: String(s.subtitle ?? ''), body: jsonInput(s.body ?? {}) } }).catch(() => {})
-      n++
-    }
-    for (const w of await rawAll(bestClient, 'Word')) {
-      const id = String(w.id ?? '')
-      if (!id || (await db.word.findUnique({ where: { id } }))) continue
-      await db.word.create({ data: { id, unitId: String(w.unitId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), transcription: String(w.transcription ?? ''), example: String(w.example ?? ''), audioUrl: String(w.audioUrl ?? ''), kind: String(w.kind ?? 'WORD'), order: Number(w.order) || 0 } }).catch(() => {})
-      n++
-    }
-    for (const g of await rawAll(bestClient, 'GrammarRule')) {
-      const id = String(g.id ?? '')
-      if (!id || (await db.grammarRule.findUnique({ where: { id } }))) continue
-      await db.grammarRule.create({ data: { id, unitId: String(g.unitId ?? ''), title: String(g.title ?? ''), explanation: String(g.explanation ?? ''), examples: jsonInput(g.examples ?? []), order: Number(g.order) || 0 } }).catch(() => {})
-      n++
-    }
-    for (const q of await rawAll(bestClient, 'Question')) {
-      const id = String(q.id ?? '')
-      if (!id || (await db.question.findUnique({ where: { id } }))) continue
-      await db.question
-        .create({
-          data: {
-            id,
-            unitId: String(q.unitId ?? ''),
-            type: String(q.type ?? 'TEXT_INPUT'),
-            topic: String(q.topic ?? 'VOCABULARY'),
-            prompt: String(q.prompt ?? ''),
-            options: (toJson<string[] | null>(q.options, null) ?? undefined) as Prisma.InputJsonValue | undefined,
-            correctAnswer: String(q.correctAnswer ?? ''),
-            explanation: String(q.explanation ?? ''),
-            audioText: String(q.audioText ?? ''),
-            audioUrl: String(q.audioUrl ?? ''),
-            imageUrl: String(q.imageUrl ?? ''),
-            ruleTag: String(q.ruleTag ?? ''),
-            minWords: Number(q.minWords) || 0,
-            requiredTokens: String(q.requiredTokens ?? ''),
-            createdAt: toDate(q.createdAt),
-          },
-        })
-        .catch(() => {})
-      n++
-    }
-    for (const l of await rawAll(bestClient, 'BroccoliList')) {
-      const id = String(l.id ?? '')
-      if (!id || (await db.broccoliList.findUnique({ where: { id } }))) continue
-      await db.broccoliList.create({ data: { id, name: String(l.name ?? ''), emoji: String(l.emoji ?? '🥦'), createdAt: toDate(l.createdAt), updatedAt: toDate(l.updatedAt) } }).catch(() => {})
-      n++
-    }
-    for (const w of await rawAll(bestClient, 'BroccoliWord')) {
-      const id = String(w.id ?? '')
-      if (!id || (await db.broccoliWord.findUnique({ where: { id } }))) continue
-      await db.broccoliWord.create({ data: { id, listId: String(w.listId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), altTranslations: String(w.altTranslations ?? ''), order: Number(w.order) || 0 } }).catch(() => {})
-      n++
-    }
-    for (const s of await rawAll(bestClient, 'ShopAvatar')) {
-      const id = String(s.id ?? '')
-      if (!id || (await db.shopAvatar.findUnique({ where: { id } }))) continue
-      await db.shopAvatar.create({ data: { id, url: String(s.url ?? `avatars/custom/merged-${id}.png`), name: String(s.name ?? 'Кастомный аватар'), price: Number(s.price) || 500, imageData: String(s.imageData ?? ''), createdAt: toDate(s.createdAt) } }).catch(() => {})
-      n++
-    }
-    console.log(`[db-persistence] контент взят из ${bestSource}`)
   } catch (e) {
     console.error('[db-persistence] перенос контента прерван:', e instanceof Error ? e.message : e)
-  } finally {
-    await bestClient.$disconnect().catch(() => {})
   }
   return n
 }

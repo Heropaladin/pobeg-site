@@ -1,7 +1,21 @@
 /**
- * Seed-скрипт: наполняет БД контентом для приложения-дуэли по языкам.
+ * Seed-скрипт: НАПОЛНЯЕТ БД контентом, НИКОГДА ничего не удаляя.
  * Запуск: cd /home/z/my-project && bun run prisma/seed.ts
- * Идемпотентен: сначала удаляет все строки (с учётом FK), затем вставляет заново.
+ *
+ * Раньше сид был деструктивным (deleteMany по всем курсам/юнитам перед вставкой):
+ * каждый запуск стирал ВСЁ, чего нет в файлах сида — вручную созданные юниты,
+ * правки редактора, новые юниты прошлых обновлений («пропали юниты испанского»).
+ *
+ * Теперь сид идемпотентен и аддитивен:
+ *   • курс отсутствует → создаётся целиком;
+ *   • юнит отсутствует (по названию в курсе) → создаётся со всем содержимым;
+ *   • слово/правило/вопрос отсутствуют (по term/title/prompt) → добавляются;
+ *   • существующее НЕ перетирается: правки редактора и ручные юниты неприкосновенны.
+ * Исключение — починка данных: если у MC-вопроса correctAnswer не совпадает ни
+ * с одним вариантом, а в сидe совпадает, эталон чинится (регистровый баг Юнита 4).
+ *
+ * Замена юнитов (старые → новые по учебнику) — ответственность отдельных
+ * скриптов prisma/add-spanish-units.ts; сид её не выполняет.
  */
 
 process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
@@ -15,7 +29,7 @@ import { replacedSpanishUnits } from './spanish-units-replacement';
 const prisma = new PrismaClient();
 
 // ─────────────────────────────────────────────────────────────
-// Типы
+// Типы (общие с аддитивными скриптами)
 // ─────────────────────────────────────────────────────────────
 
 type GrammarExample = { text: string; translation: string };
@@ -24,8 +38,8 @@ type WordSeed = {
   term: string;
   translation: string;
   transcription: string;
-  example: string; // "Предложение на языке — перевод"
-  audioUrl?: string; // путь к своему аудиофайлу слова (иначе TTS)
+  example: string;
+  audioUrl?: string;
 };
 
 type GrammarSeed = {
@@ -42,7 +56,7 @@ type QuestionSeed = {
   correctAnswer: string;
   explanation: string;
   audioText?: string;
-  audioUrl?: string; // путь к своему аудиофайлу (иначе TTS по audioText)
+  audioUrl?: string;
 };
 
 type UnitSeed = {
@@ -151,69 +165,129 @@ function validateAll(): void {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Seed
+// Аддитивный сид
 // ─────────────────────────────────────────────────────────────
+
+const stats = {
+  coursesCreated: 0,
+  unitsCreated: 0,
+  wordsCreated: 0,
+  grammarCreated: 0,
+  questionsCreated: 0,
+  answersFixed: 0,
+};
+
+async function ensureWord(unitId: string, w: WordSeed, order: number): Promise<void> {
+  const exists = await prisma.word.findFirst({
+    where: { unitId, term: w.term },
+    select: { id: true },
+  });
+  if (exists) return;
+  await prisma.word.create({
+    data: {
+      unitId,
+      term: w.term,
+      translation: w.translation,
+      transcription: w.transcription,
+      example: w.example,
+      audioUrl: w.audioUrl ?? '',
+      order,
+    },
+  });
+  stats.wordsCreated++;
+}
+
+async function ensureGrammar(unitId: string, g: GrammarSeed, order: number): Promise<void> {
+  const exists = await prisma.grammarRule.findFirst({
+    where: { unitId, title: g.title },
+    select: { id: true },
+  });
+  if (exists) return;
+  await prisma.grammarRule.create({
+    data: { unitId, title: g.title, explanation: g.explanation, examples: g.examples, order },
+  });
+  stats.grammarCreated++;
+}
+
+async function ensureQuestion(unitId: string, q: QuestionSeed): Promise<void> {
+  const exists = await prisma.question.findFirst({
+    where: { unitId, prompt: q.prompt },
+    select: { id: true, correctAnswer: true, options: true, type: true },
+  });
+  if (exists) {
+    // Починка данных: у MC/LISTENING-вопроса эталон обязан совпадать с одним из
+    // вариантов. Если в БД эталон «поехал» (регистр), а сид-значение корректно —
+    // чиним (иначе верные ответы засчитывались как неправильные).
+    if (
+      (exists.type === 'MULTIPLE_CHOICE' || exists.type === 'LISTENING') &&
+      Array.isArray(exists.options) &&
+      (exists.options as string[]).length > 0 &&
+      !(exists.options as string[]).includes(exists.correctAnswer) &&
+      q.options?.includes(q.correctAnswer)
+    ) {
+      await prisma.question.update({ where: { id: exists.id }, data: { correctAnswer: q.correctAnswer } });
+      stats.answersFixed++;
+    }
+    return;
+  }
+  await prisma.question.create({
+    data: {
+      unitId,
+      type: q.type,
+      topic: q.topic,
+      prompt: q.prompt,
+      options: q.options ?? undefined,
+      correctAnswer: q.correctAnswer,
+      explanation: q.explanation,
+      audioText: q.audioText ?? '',
+      audioUrl: q.audioUrl ?? '',
+    },
+  });
+  stats.questionsCreated++;
+}
 
 async function seed(): Promise<void> {
   validateAll();
   console.log('✅ Валидация контента пройдена');
 
-  // Удаляем старые данные в порядке, безопасном для внешних ключей
-  await prisma.question.deleteMany();
-  await prisma.grammarRule.deleteMany();
-  await prisma.word.deleteMany();
-  await prisma.unit.deleteMany();
-  await prisma.course.deleteMany();
-  console.log('🧹 Старые данные удалены');
-
   for (const [ci, course] of courses.entries()) {
-    await prisma.course.create({
-      data: {
-        name: course.name,
-        emoji: course.emoji,
-        speechLang: course.speechLang,
-        description: course.description,
-        order: ci,
-        units: {
-          create: course.units.map((unit, ui) => ({
+    let dbCourse = await prisma.course.findFirst({ where: { name: course.name } });
+    if (!dbCourse) {
+      dbCourse = await prisma.course.create({
+        data: {
+          name: course.name,
+          emoji: course.emoji,
+          speechLang: course.speechLang,
+          description: course.description,
+          order: ci,
+        },
+      });
+      stats.coursesCreated++;
+      console.log(`📚 Курс создан: ${course.emoji} ${course.name}`);
+    }
+
+    for (const [ui, unit] of course.units.entries()) {
+      let dbUnit = await prisma.unit.findFirst({
+        where: { courseId: dbCourse.id, title: unit.title },
+        select: { id: true },
+      });
+      if (!dbUnit) {
+        dbUnit = await prisma.unit.create({
+          data: {
+            courseId: dbCourse.id,
             title: unit.title,
             subtitle: unit.subtitle,
             order: unit.order ?? ui,
-            words: {
-              create: unit.words.map((w, wi) => ({
-                term: w.term,
-                translation: w.translation,
-                transcription: w.transcription,
-                example: w.example,
-                audioUrl: w.audioUrl ?? '',
-                order: wi,
-              })),
-            },
-            grammar: {
-              create: unit.grammar.map((g, gi) => ({
-                title: g.title,
-                explanation: g.explanation,
-                examples: g.examples,
-                order: gi,
-              })),
-            },
-            questions: {
-              create: unit.questions.map((q) => ({
-                type: q.type,
-                topic: q.topic,
-                prompt: q.prompt,
-                options: q.options ?? undefined,
-                correctAnswer: q.correctAnswer,
-                explanation: q.explanation,
-                audioText: q.audioText ?? '',
-                audioUrl: q.audioUrl ?? '',
-              })),
-            },
-          })),
-        },
-      },
-    });
-    console.log(`📚 Курс создан: ${course.emoji} ${course.name}`);
+          },
+          select: { id: true },
+        });
+        stats.unitsCreated++;
+        console.log(`   ➕ Юнит создан: ${unit.title}`);
+      }
+      for (const [wi, w] of unit.words.entries()) await ensureWord(dbUnit.id, w, wi);
+      for (const [gi, g] of unit.grammar.entries()) await ensureGrammar(dbUnit.id, g, gi);
+      for (const q of unit.questions) await ensureQuestion(dbUnit.id, q);
+    }
   }
 }
 
@@ -226,18 +300,19 @@ async function report(): Promise<void> {
     prisma.question.count(),
   ]);
 
-  console.log('\n══════════════ ИТОГИ СИДА ══════════════');
-  console.log(`Курсов:          ${coursesCount}`);
-  console.log(`Юнитов:          ${unitsCount}`);
-  console.log(`Слов:            ${wordsCount}`);
-  console.log(`Грамм. правил:   ${grammarCount}`);
-  console.log(`Вопросов:        ${questionsCount}`);
+  console.log('\n══════════════ ИТОГИ СИДА (аддитивный) ══════════════');
+  console.log(`Создано курсов:      ${stats.coursesCreated}`);
+  console.log(`Создано юнитов:      ${stats.unitsCreated}`);
+  console.log(`Добавлено слов:      ${stats.wordsCreated}`);
+  console.log(`Добавлено правил:    ${stats.grammarCreated}`);
+  console.log(`Добавлено вопросов:  ${stats.questionsCreated}`);
+  console.log(`Починено эталонов:   ${stats.answersFixed}`);
 
   const courseRows = await prisma.course.findMany({
     orderBy: { order: 'asc' },
     include: {
       units: {
-        orderBy: { order: 'asc' },
+        orderBy: [{ order: 'asc' }, { createdAt: 'asc' }],
         include: { _count: { select: { words: true, grammar: true, questions: true } } },
       },
     },
@@ -254,7 +329,7 @@ async function report(): Promise<void> {
       );
     }
   }
-  console.log('\n🌱 Сид завершён успешно!');
+  console.log('\n🌱 Сид завершён успешно — ничего не удалено и не перетёрто.');
 }
 
 async function main(): Promise<void> {

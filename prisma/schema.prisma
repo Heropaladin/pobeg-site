@@ -333,6 +333,21 @@ model FriendMessage {
   @@index([createdAt])
 }
 
+// Надгробие удалённого контента (юнит/курс). god-редактор удаляет юниты НАМЕРЕННО,
+// но клиентские бэкапы контента (localStorage) и слияние копий БД не знают об этом
+// и при смене «эпохи» восстанавливали удалённое по старым id. Сверка с этой таблицей
+// запрещает воскрешение удалённых юнитов/курсов — и по id, и по паре (курс + название).
+model ContentTombstone {
+  id        String   @id @default(cuid())
+  kind      String   // 'unit' | 'course'
+  courseId  String   @default("") // курс, в котором жил юнит (для kind='unit')
+  unitId    String   @default("") // id удалённого юнита (для kind='unit')
+  title     String   @default("") // название на момент удаления — матчинг в бэкапах по (курс + название)
+  deletedAt DateTime @default(now())
+
+  @@index([kind, courseId, title])
+}
+
 // Маркер «эпохи» базы: случайный id в единственной строке. Если файл БД пересоздан
 // (деплой с перезаливкой) — маркер меняется, и клиент понимает, что нужно
 // восстановить «Мои списки» из localStorage-бэкапа. При живой базе маркер тот же —
@@ -361,6 +376,7 @@ model FrogEscape {
   lastDayKey      String   @default("") // локальный день последней активности YYYY-MM-DD
   tzOffsetMinutes Int      @default(0) // часовой пояс игрока (new Date().getTimezoneOffset())
   fedWords        Json     @default("[]") // [{ ru, en, day }] — съеденные пары за забег (запрет повторов)
+  godUnlocked     Boolean  @default(false) // god-кнопка «разблокировать»: норма дня снимается, выполненные дни засчитываются на месте — игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

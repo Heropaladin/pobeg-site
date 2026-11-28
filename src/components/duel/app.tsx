@@ -65,6 +65,8 @@ export default function App() {
   const { toast } = useToast()
   // ── Панель «знакомы?» (друзья + все игроки) и бейджи на пилюле ──
   const [friendsOpen, setFriendsOpen] = useState(false)
+  // Клик по уведомлению «новое сообщение»: открыть диалог с этим другом
+  const [chatTarget, setChatTarget] = useState<string | null>(null)
   const profileId = usePlayer((s) => s.profile.id)
   // Глобальный полл (15с): лампочка онлайна друзей, входящие заявки (тост + бейдж),
   // непрочитанные чаты — всё в одном ответе /api/player/friends
@@ -266,6 +268,24 @@ export default function App() {
     window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
   }, [])
 
+  // Клик по уведомлению: «заявка в друзья» → панель «знакомы?»,
+  // «новое сообщение» → сразу диалог с автором (FriendsPanel по chatWithPeerId)
+  useEffect(() => {
+    const onOpenFriends = () => setFriendsOpen(true)
+    const onOpenChat = (e: Event) => {
+      const peerId = (e as CustomEvent<{ peerId?: string }>).detail?.peerId
+      if (!peerId) return
+      setChatTarget(peerId)
+      setFriendsOpen(true)
+    }
+    window.addEventListener('galina:open-friends', onOpenFriends)
+    window.addEventListener('galina:open-friends-chat', onOpenChat)
+    return () => {
+      window.removeEventListener('galina:open-friends', onOpenFriends)
+      window.removeEventListener('galina:open-friends-chat', onOpenChat)
+    }
+  }, [])
+
   // Во время матча/лобби мини-игры прячем нижнюю навигацию: игровое окно крупнее,
   // а случайные тапы по вкладкам всё равно заблокированы гейтом
   const hideNav = duelBusy || broccoliBusy
@@ -324,8 +344,13 @@ export default function App() {
       {!hideNav && !showAuthGate && (
         <FriendsPanel
           open={friendsOpen}
-          onClose={() => setFriendsOpen(false)}
+          onClose={() => {
+            setFriendsOpen(false)
+            setChatTarget(null)
+          }}
           onBadgeRefresh={refreshFriendsBadge}
+          chatWithPeerId={chatTarget}
+          onChatHandled={() => setChatTarget(null)}
         />
       )}
       <AuthScreen

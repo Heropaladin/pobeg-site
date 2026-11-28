@@ -13,6 +13,7 @@ import { useToast } from '@/hooks/use-toast'
 import {
   evaluateTextAnswer,
   evaluateTextAnswerWithRequirements,
+  normalizeAnswer,
   textRequirementsOf,
   type AnswerEvaluation,
   type AnswerEvaluationWithRequirements,
@@ -888,7 +889,10 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
           onSelect={(option) => {
             if (phase !== 'answering') return
             setSelected(option)
-            settle(option === q.correctAnswer, option)
+            // Регистр/пунктуация не важны: эталон мог храниться в другом регистре
+            // («I never eat breakfast.» vs «i never eat breakfast.») — верный ответ
+            // больше не считается неправильным (как в duel-сервисе)
+            settle(normalizeAnswer(option) === normalizeAnswer(q.correctAnswer ?? ''), option)
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => {
@@ -1269,7 +1273,10 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
           onSelect={(option) => {
             if (phase !== 'answering') return
             setSelected(option)
-            settle(option === q.correctAnswer, option)
+            // Регистр/пунктуация не важны: эталон мог храниться в другом регистре
+            // («I never eat breakfast.» vs «i never eat breakfast.») — верный ответ
+            // больше не считается неправильным (как в duel-сервисе)
+            settle(normalizeAnswer(option) === normalizeAnswer(q.correctAnswer ?? ''), option)
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => {

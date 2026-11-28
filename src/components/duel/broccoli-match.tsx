@@ -181,6 +181,14 @@ export function BroccoliMatch({
     }
   }, [])
 
+  // На размонтировании гасим отложенное скрытие баннера — таймер не стреляет
+  // в мёртвый компонент
+  useEffect(() => {
+    return () => {
+      if (waveBannerTimer.current) clearTimeout(waveBannerTimer.current)
+    }
+  }, [])
+
   // ── Socket-события ────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     const onState = (payload: unknown) => {

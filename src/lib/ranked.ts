@@ -79,11 +79,6 @@ export function rankShortName(league: number, division: number): string {
   return `${rankedLeagueInfo(league).short} ${divisionLabel(division)}`
 }
 
-/** Полное имя ранга: «Бронзовая лига, дивизион II» */
-export function rankFullName(league: number, division: number): string {
-  return `${rankedLeagueInfo(league).name}, дивизион ${divisionLabel(division)}`
-}
-
 /** Глобальный индекс ранга 0..15: 0 = Бронза IV (дно), 15 = Магическая I (вершина) */
 export function rankIndexOf(league: number, division: number): number {
   const l = Math.max(0, Math.min(RANKED_LEAGUES.length - 1, Math.floor(league || 0)))
@@ -146,11 +141,6 @@ export function promoLossesAllowed(bestOf: 3 | 5): number {
 /** Ожидаемая вероятность победы (Эло): expected = 1 / (1 + 10^((opp − me) / 400)) */
 export function expectedScore(playerMmr: number, opponentMmr: number): number {
   return 1 / (1 + Math.pow(10, (opponentMmr - playerMmr) / 400))
-}
-
-/** Дельта скрытого рейтинга по Эло; score: 1 — победа, 0.5 — ничья, 0 — поражение */
-export function mmrDeltaFor(playerMmr: number, opponentMmr: number, score: 0 | 0.5 | 1): number {
-  return Math.round(ELO_K * (score - expectedScore(playerMmr, opponentMmr)))
 }
 
 // ── Таблицы LP ───────────────────────────────────────────────────────────────
@@ -393,19 +383,4 @@ export function rankChangeMessage(prev: RankedState, next: RankedState): RankCha
     }
   }
   return null
-}
-
-// ── Вспомогательное для UI ───────────────────────────────────────────────────
-
-/** Короткая строка статуса ранга: «45 LP · до промо 55», «Промо Bo3: 1-0» … */
-export function rankStatusLine(state: RankedState): string {
-  if (state.promo) {
-    const needed = promoWinsNeeded(state.promo.bestOf)
-    const allowed = promoLossesAllowed(state.promo.bestOf)
-    return `Промо Bo${state.promo.bestOf}: ${state.promo.wins}-${state.promo.losses} · нужно ${needed} победы, лимит поражений ${allowed}`
-  }
-  if (rankIndexOf(state.league, state.division) >= MAX_RANK_INDEX && state.lp >= LP_MAX) {
-    return `${state.lp} LP · вершина лестницы`
-  }
-  return `${state.lp} LP · до промо-серии ${LP_MAX - state.lp}`
 }

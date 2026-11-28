@@ -29,6 +29,7 @@ interface FrogRow {
   lastDayKey: string
   tzOffsetMinutes: number
   fedWords: unknown
+  godUnlocked: boolean
   createdAt: Date
   updatedAt: Date
 }
@@ -56,7 +57,8 @@ export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
     dayNumber: row.dayNumber,
     dailyNorm: row.dailyNorm,
     fedToday: row.fedToday,
-    rationDone: row.alive && row.fedToday >= row.dailyNorm,
+    rationDone: !row.godUnlocked && row.alive && row.fedToday >= row.dailyNorm,
+    godUnlocked: Boolean(row.godUnlocked),
     totalWords: row.totalWords,
     escapes: row.escapes,
     deaths: row.deaths,
@@ -75,6 +77,7 @@ const EMPTY_STATE: FrogStateDto = {
   dailyNorm: FROG_DAILY_BASE,
   fedToday: 0,
   rationDone: false,
+  godUnlocked: false,
   totalWords: 0,
   escapes: 0,
   deaths: 0,
@@ -392,9 +395,8 @@ export interface NormalizedInput {
 export function normalizePair(rawRu: string, rawEn: string): NormalizedInput {
   const ru = String(rawRu ?? '')
     .toLowerCase()
-    .replaceAll('ё', 'е')
     .replace(/[«»"'.,!?;:()]+/g, '')
-    .replace(/ё/g, 'е')
+    .replaceAll('ё', 'е')
     .replace(/\s+/g, ' ')
     .trim()
   const en = String(rawEn ?? '')
@@ -612,7 +614,7 @@ export async function feedFrog(params: {
       stats: dtoStats,
     }
   }
-  if (current.fedToday >= current.dailyNorm) {
+  if (current.fedToday >= current.dailyNorm && !current.godUnlocked) {
     return {
       status: 'RATION_DONE',
       message: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.',
@@ -667,7 +669,7 @@ export async function feedFrog(params: {
     ...eaten.map((w): Prisma.InputJsonObject => ({ ru: w.ru, en: w.en, day: w.day })),
     { ru: ruKey, en: enKey, day: current.dayNumber },
   ]
-  const updated = await db.frogEscape.update({
+  let updated = await db.frogEscape.update({
     where: { playerId: params.playerId },
     data: {
       fedToday: { increment: 1 },
@@ -675,6 +677,24 @@ export async function feedFrog(params: {
       fedWords: nextFed,
     },
   })
+
+  // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу —
+  // лягушка «перескакивает» на следующий день, и игрок может вводить слова без
+  // ожидания полуночи: первые 10, потом следующие 11, потом 12 и т.д.
+  let dayAdvanced = 0
+  if (updated.godUnlocked && updated.fedToday >= updated.dailyNorm) {
+    const nextNorm = frogNormForDay(updated.dayNumber + 1)
+    updated = await db.frogEscape.update({
+      where: { playerId: params.playerId },
+      data: {
+        dayNumber: { increment: 1 },
+        dailyNorm: nextNorm,
+        fedToday: 0,
+        escapes: { increment: 1 },
+      },
+    })
+    dayAdvanced = updated.dayNumber
+  }
   const player = await db.playerStats.update({
     where: { id: params.playerId },
     data: {
@@ -684,13 +704,54 @@ export async function feedFrog(params: {
     },
   })
 
-  const rationDone = updated.fedToday >= updated.dailyNorm
+  const rationDone = !updated.godUnlocked && updated.fedToday >= updated.dailyNorm
   return {
     status: 'FED',
-    message: rationDone
-      ? 'Норма дня выполнена! Лягушка набралась сил и готова сбежать от Оли.'
-      : 'Ням! Спасибо, вкусное слово.',
+    message: dayAdvanced
+      ? `День ${dayAdvanced} пройден! Норма дня ${updated.dayNumber}: ${updated.dailyNorm} слов — можно продолжать прямо сейчас.`
+      : rationDone
+        ? 'Норма дня выполнена! Лягушка набралась сил и готова сбежать от Оли.'
+        : 'Ням! Спасибо, вкусное слово.',
     state: frogStateDto(updated),
     stats: toPublicPlayerDto(player),
   }
+}
+
+// ─── God-операции с лягушкой другого игрока ──────────────────────────────────
+// Вызывается из /api/frog/god (права проверяются там):
+//   • rename — сменить имя лягушки любому игроку;
+//   • unlock/lock — снять/вернуть дневной лимит: при unlock выполненные дни
+//     засчитываются сразу, и игрок проходит день за днём без ожидания полуночи.
+export type FrogGodActionResult =
+  | { ok: true; state: FrogStateDto }
+  | { ok: false; error: string }
+
+export async function godFrogAction(params: {
+  targetPlayerId: string
+  action: 'rename' | 'unlock' | 'lock'
+  frogName?: string
+}): Promise<FrogGodActionResult> {
+  const row = await db.frogEscape.findUnique({ where: { playerId: params.targetPlayerId } })
+  if (!row) {
+    return { ok: false, error: 'У этого игрока ещё нет лягушки — сначала пусть заведёт её в «Побеге».' }
+  }
+  if (params.action === 'rename') {
+    const name = cleanFrogName(params.frogName ?? '')
+    const updated = await db.frogEscape.update({ where: { playerId: params.targetPlayerId }, data: { frogName: name } })
+    return { ok: true, state: frogStateDto(updated) }
+  }
+  const unlocked = params.action === 'unlock'
+  const updated = await db.frogEscape.update({
+    where: { playerId: params.targetPlayerId },
+    data: { godUnlocked: unlocked },
+  })
+  return { ok: true, state: frogStateDto(updated) }
+}
+
+// Состояние лягушки чужого профиля для god-панели: читаем строку напрямую,
+// БЕЗ закрытия дня и БЕЗ записи часового пояса — god-просмотр не должен
+// ломать дневной цикл игрока (tz остаётся его собственным).
+export async function godFrogState(targetPlayerId: string): Promise<FrogStateDto | null> {
+  const row = await db.frogEscape.findUnique({ where: { playerId: targetPlayerId } })
+  return row ? frogStateDto(row) : null
 }

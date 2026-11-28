@@ -191,8 +191,3 @@ export class DuelClient {
     return Boolean(this.socket?.connected)
   }
 }
-
-export function generatePlayerId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
-  return 'pl-' + Math.random().toString(36).slice(2, 10)
-}

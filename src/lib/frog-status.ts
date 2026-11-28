@@ -50,9 +50,6 @@ export async function refreshFrogStatus(): Promise<void> {
   }
 }
 
-// Событие «обновить бейджи друзей немедленно» (после приёма заявки и т.п.)
-export const FRIENDS_BADGE_REFRESH_EVENT = 'galina:friends-badge-refresh'
-
 // Хук-поллер: вешается один раз в корне приложения (app.tsx)
 export function useFrogStatusPoll(): void {
   useEffect(() => {

@@ -69,11 +69,6 @@ export function queueStudyDay(payload: {
   writeQueue(items)
 }
 
-// Сколько бипок ждёт догрузки (для индикатора в UI)
-export function pendingStudyDayCount(): number {
-  return readQueue().length
-}
-
 export interface FlushResult {
   sent: number
   left: number

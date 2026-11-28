@@ -462,8 +462,14 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
           if (change) toast({ title: change.title, description: change.description })
         })
         .catch(() => undefined)
-    setTimeout(sync, 800)
-    setTimeout(sync, 2500)
+    // Отложенные перерчитывания: чистим при размонтировании/смене results,
+    // чтобы запрос не выстрелил на мёртвом компоненте
+    const t1 = window.setTimeout(sync, 800)
+    const t2 = window.setTimeout(sync, 2500)
+    return () => {
+      window.clearTimeout(t1)
+      window.clearTimeout(t2)
+    }
   }, [results])
 
   // Текущий код комнаты для автореконнекта

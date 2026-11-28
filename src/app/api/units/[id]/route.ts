@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
+import { recordUnitTombstone } from '@/lib/server/content-tombstone'
 import type { GrammarRule, Question, Unit, Word } from '@prisma/client'
 import type { LessonStepBody, LessonStepItem, LessonStepKind } from '@/lib/types'
 
@@ -127,23 +128,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   return NextResponse.json({ unit: { ...unit, steps }, stepsAreFallback })
 }
 
-// PATCH /api/units/[id] — правка юнита (только god)
-export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const gate = await requireContentGod(req)
-  if (gate) return gate
-  const { id } = await params
-  try {
-    const body = await req.json()
-    const data: Record<string, unknown> = {}
-    if (body.title !== undefined) data.title = String(body.title).trim()
-    if (body.subtitle !== undefined) data.subtitle = String(body.subtitle).slice(0, 200)
-    if (body.order !== undefined) data.order = Number(body.order) || 0
-    const unit = await db.unit.update({ where: { id }, data })
-    return NextResponse.json({ unit })
-  } catch {
-    return NextResponse.json({ error: 'Не удалось обновить юнит' }, { status: 500 })
-  }
-}
+// PATCH на юнит больше не существует: правки метаданных юнита выполняет
+// редактор через POST /api/courses/[id]/units и DELETE; живой код не слал PATCH.
 
 // DELETE /api/units/[id] — удаление юнита (только god)
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -151,6 +137,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   if (gate) return gate
   const { id } = await params
   try {
+    // Надгробие ДО удаления: клиентские бэкапы и слияние копий БД не воскресят юнит
+    const doomed = await db.unit.findUnique({ where: { id }, select: { id: true, courseId: true, title: true } })
+    if (doomed) await recordUnitTombstone(doomed)
     await db.unit.delete({ where: { id } })
     return NextResponse.json({ ok: true })
   } catch {

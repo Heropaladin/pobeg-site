@@ -12,7 +12,7 @@ import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
 import { X } from 'lucide-react'
 
-import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, textRequirementsOf } from '@/lib/answer-match'
+import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, normalizeAnswer, textRequirementsOf } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 import { useEnterAction } from '@/hooks/use-enter-action'
 
@@ -139,7 +139,8 @@ function QuizStep({
           onSelect={(option) => {
             if (phase !== 'answering') return
             setSelected(option)
-            settle(option === q.correctAnswer, option)
+            // Регистр/пунктуация не важны: эталон мог храниться в другом регистре
+            settle(normalizeAnswer(option) === normalizeAnswer(q.correctAnswer ?? ''), option)
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => {

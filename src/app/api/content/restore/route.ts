@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex } from '@/lib/server/content-tombstone'
 
 // POST /api/content/restore — восстановление контента курсов после сброса серверной
 // базы (деплой с перезаливкой). Клиент хранит снапшот контента (export со всеми id)
@@ -89,10 +90,18 @@ export async function POST(req: NextRequest) {
       questions: { created: 0, updated: 0, deleted: 0 },
     }
 
+    // Надгробия: god удалял юниты/курсы НАМЕРЕННО. Снапшот клиента мог быть снят
+    // ДО удаления — без этой сверки восстановление воскресило бы удалённое
+    // (и по старому id, и по названию — пересозданные юниты получают новые id).
+    const tombstones = await loadTombstoneIndex()
+
     for (const c of courses) {
       if (!okId(c.id)) continue
       const name = str(c.name, 80).trim()
       if (!name) continue
+      if (isCourseTombstoned(tombstones, c.id, name)) {
+        continue // курс был удалён владельцем — не воскрешаем
+      }
       const courseData = {
         name,
         emoji: str(c.emoji, 8) || '🌍',
@@ -114,6 +123,9 @@ export async function POST(req: NextRequest) {
         if (!okId(u.id)) continue
         const title = str(u.title, 200).trim()
         if (!title) continue
+        if (isUnitTombstoned(tombstones, c.id, u.id, title)) {
+          continue // юнит был удалён владельцем — не воскрешаем
+        }
         const unitData = {
           courseId: c.id,
           title,

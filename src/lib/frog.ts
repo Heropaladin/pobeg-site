@@ -88,6 +88,7 @@ export interface FrogStateDto {
   dailyNorm: number
   fedToday: number
   rationDone: boolean
+  godUnlocked: boolean // god-кнопка «разблокировать»: дневной лимит снят
   totalWords: number
   escapes: number
   deaths: number

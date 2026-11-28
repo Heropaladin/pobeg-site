@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { ToastAction } from '@/components/ui/toast'
 import { api, type ChatMessageDto, type FriendDto, type FriendRequestDto, type PlayerListItem } from '@/lib/api'
 import { DEFAULT_NAV_BUTTONS, usePlayer } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
@@ -40,6 +41,17 @@ const ACTIVITY_ICONS: Record<string, string> = {
 // (useFriendsBadge) сверяется с ним: новые сообщения из открытого чата не
 // «звенят» дважды — в самой ленте звучит короткий тихий «тик» (sfx.notifySoft).
 let activeChatPeerId: string | null = null
+
+// ── Клик по уведомлению ──
+// Тост «новое сообщение» открывает диалог с автором, тост «заявка в друзья» —
+// панель «знакомы?». Реализация через window-события: тост живёт в хуке бейджа,
+// а панель открывает App (владелец state-а). Корневой App слушает оба события.
+export function dispatchOpenFriendsPanel(): void {
+  window.dispatchEvent(new CustomEvent('galina:open-friends'))
+}
+export function dispatchOpenFriendsChat(peerId: string): void {
+  window.dispatchEvent(new CustomEvent('galina:open-friends-chat', { detail: { peerId } }))
+}
 
 // «был(а) N назад» по ISO-штампу lastSeen: клиент считает сам, сервер гоняет только дату
 export function lastSeenText(iso: string): string {
@@ -102,26 +114,44 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
           // (activeChatPeerId) — глобальный «динь-дон» не нужен: в ленте
           // звучит короткий тихий «тик» (sfx.notifySoft в ChatView).
           const prev = prevRef.current
-          const freshNames: string[] = []
+          const freshSenders: { id: string; name: string }[] = []
           for (const f of res.friends) {
             const was = prev.unreadByFriend[f.id] ?? 0
             const now = f.unread || 0
-            if (now > was && f.id !== activeChatPeerId) freshNames.push(f.name)
+            if (now > was && f.id !== activeChatPeerId) freshSenders.push({ id: f.id, name: f.name })
           }
           const { msgSound } = usePlayer.getState().settings
-          if (prev.primed && freshNames.length > 0) {
+          if (prev.primed && freshSenders.length > 0) {
             if (msgSound) sfx.notify()
             toast({
               title: '💬 Новое сообщение',
-              description: `${freshNames.join(', ')} прислал(а) сообщение — ответить можно в панели «знакомы?».`,
+              description: `${freshSenders.map((s) => s.name).join(', ')} прислал(а) сообщение — нажмите «Открыть», чтобы ответить в диалоге.`,
+              action:
+                freshSenders.length === 1 ? (
+                  <ToastAction
+                    altText="Открыть диалог"
+                    onClick={() => dispatchOpenFriendsChat(freshSenders[0].id)}
+                  >
+                    Открыть
+                  </ToastAction>
+                ) : (
+                  <ToastAction altText="Открыть список друзей" onClick={() => dispatchOpenFriendsPanel()}>
+                    К друзьям
+                  </ToastAction>
+                ),
             })
           }
-          // Новая заявка в друзья → тот же колокольчик + тост
+          // Новая заявка в друзья → тот же колокольчик + тост; клик открывает панель
           if (prev.primed && requests > prev.requests && names) {
             if (msgSound) sfx.notify()
             toast({
               title: '👥 Заявка в друзья',
               description: `${names} прислал(а) вам заявку — принять можно в панели «знакомы?».`,
+              action: (
+                <ToastAction altText="Открыть панель друзей" onClick={() => dispatchOpenFriendsPanel()}>
+                  Открыть
+                </ToastAction>
+              ),
             })
           }
           prevRef.current = {
@@ -591,9 +621,13 @@ interface FriendsPanelProps {
   open: boolean
   onClose: () => void
   onBadgeRefresh?: () => void // уведомить пилюлю (после приёма/удаления заявок)
+  // Клик по уведомлению «новое сообщение»: открыть диалог с этим другом.
+  // После открытия диалога родитель сбрасывает значение в null.
+  chatWithPeerId?: string | null
+  onChatHandled?: () => void
 }
 
-export function FriendsPanel({ open, onClose, onBadgeRefresh }: FriendsPanelProps) {
+export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, onChatHandled }: FriendsPanelProps) {
   const { toast } = useToast()
   const playerId = usePlayer((s) => s.profile.id)
   const friendsLabel = usePlayer((s) => s.settings.navButtons.friends?.label ?? DEFAULT_NAV_BUTTONS.friends.label)
@@ -607,6 +641,36 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh }: FriendsPanelProp
   const [viewOpen, setViewOpen] = useState(false)
   // Чат: с кем переписываемся (openId=null → списки)
   const [chatPeer, setChatPeer] = useState<FriendDto | null>(null)
+
+  // Клик по уведомлению «новое сообщение»: открыть диалог с этим другом.
+  // Друзья могли ещё не догрузиться — ждём loadFriends и ищем в свежем списке.
+  useEffect(() => {
+    if (!chatWithPeerId || !playerId) return
+    let alive = true
+    const openChat = (list: FriendDto[]) => {
+      const peer = list.find((f) => f.id === chatWithPeerId)
+      if (peer && alive) {
+        setChatPeer(peer)
+        onChatHandled?.()
+      }
+    }
+    if (friends) {
+      openChat(friends)
+    } else {
+      void api
+        .friends(playerId)
+        .then((res) => {
+          setFriends(res.friends)
+          setIncoming(res.incoming)
+          setOutgoing(res.outgoing)
+          openChat(res.friends)
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      alive = false
+    }
+  }, [chatWithPeerId, playerId])
 
   const openProfile = useCallback((id: string) => {
     setViewId(id)
