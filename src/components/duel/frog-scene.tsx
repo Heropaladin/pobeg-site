@@ -416,16 +416,39 @@ function OlyaPeekBase({ className, style }: { className?: string; style?: CSSPro
 
 export const OlyaPeek = memo(OlyaPeekBase)
 
-// ─── Арт экрана смерти: Оля с ложкой и «погибшая от кринжа» жаба ─────────────
+// ─── Арт экрана смерти (по референсу): надгробие с лапками, довольная Оля,
+// призраки и надпись «Оля съела лягушку». Оля у могилы с репликой:
+// «Я всегда мечтала о такой лягушке!» ────────────────────────────────────────
 
-function starPoints(cx: number, cy: number, spikes: number, outerR: number, innerR: number): string {
-  const pts: string[] = []
-  for (let i = 0; i < spikes * 2; i++) {
-    const r = i % 2 === 0 ? outerR : innerR
-    const a = (Math.PI * i) / spikes - Math.PI / 2
-    pts.push(`${(cx + r * Math.cos(a)).toFixed(1)},${(cy + r * Math.sin(a)).toFixed(1)}`)
-  }
-  return pts.join(' ')
+// Призрак: милый, светло-голубой, с волнистым низом
+function Ghost({ x, y, s = 1, tone = '#dfeef5' }: { x: number; y: number; s?: number; tone?: string }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`} opacity={0.92}>
+      <path
+        d="M -22,10 C -24,-16 -14,-30 0,-30 C 14,-30 24,-16 22,10 C 22,16 18,18 15,13 C 12,18 8,20 5,14 C 2,20 -3,21 -6,15 C -10,20 -14,19 -17,13 C -20,18 -22,15 -22,10 Z"
+        fill={tone}
+        stroke="#b7d3e2"
+        strokeWidth={2.5}
+      />
+      <circle cx={-7} cy={-8} r={3.2} fill="#4b6472" />
+      <circle cx={7} cy={-8} r={3.2} fill="#4b6472" />
+      <path d="M -4,0 Q 0,4 4,0" stroke="#4b6472" strokeWidth={2} fill="none" strokeLinecap="round" />
+      {/* румянец */}
+      <circle cx={-13} cy={-2} r={2.4} fill="#f0c1c1" opacity={0.7} />
+      <circle cx={13} cy={-2} r={2.4} fill="#f0c1c1" opacity={0.7} />
+    </g>
+  )
+}
+
+// Блёстка-искра (четырёхлучевая звёздочка)
+function Sparkle({ x, y, s = 1, tone = '#ffffff' }: { x: number; y: number; s?: number; tone?: string }) {
+  return (
+    <path
+      transform={`translate(${x} ${y}) scale(${s})`}
+      d="M 0,-11 C 1.5,-4 4,-1.5 11,0 C 4,1.5 1.5,4 0,11 C -1.5,4 -4,1.5 -11,0 C -4,-1.5 -1.5,-4 0,-11 Z"
+      fill={tone}
+    />
+  )
 }
 
 function FrogDeathSceneBase({ className }: { className?: string }) {
@@ -433,13 +456,22 @@ function FrogDeathSceneBase({ className }: { className?: string }) {
     <svg className={className} viewBox="0 0 1200 675" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
         <linearGradient id="fd-water" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="#082e2a" />
-          <stop offset="50%" stopColor="#0c4a42" />
-          <stop offset="100%" stopColor="#051f1c" />
+          <stop offset="0%" stopColor="#0d453c" />
+          <stop offset="45%" stopColor="#12604f" />
+          <stop offset="100%" stopColor="#05231e" />
         </linearGradient>
-        <radialGradient id="fd-vignette" cx="50%" cy="46%" r="70%">
-          <stop offset="50%" stopColor="#02110f" stopOpacity="0" />
-          <stop offset="100%" stopColor="#02110f" stopOpacity="0.7" />
+        <linearGradient id="fd-stone" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#b9b9b4" />
+          <stop offset="70%" stopColor="#8f9089" />
+          <stop offset="100%" stopColor="#77786f" />
+        </linearGradient>
+        <radialGradient id="fd-vignette" cx="50%" cy="46%" r="72%">
+          <stop offset="45%" stopColor="#02110f" stopOpacity="0" />
+          <stop offset="100%" stopColor="#02110f" stopOpacity="0.66" />
+        </radialGradient>
+        <radialGradient id="fd-spook" cx="50%" cy="42%" r="46%">
+          <stop offset="0%" stopColor="#eaf7ff" stopOpacity="0.14" />
+          <stop offset="100%" stopColor="#eaf7ff" stopOpacity="0" />
         </radialGradient>
         <radialGradient id="fs-glow2">
           <stop offset="0%" stopColor="#ffe9a3" stopOpacity="0.7" />
@@ -447,120 +479,142 @@ function FrogDeathSceneBase({ className }: { className?: string }) {
         </radialGradient>
       </defs>
 
+      {/* Вода и тёмная кромка сверху */}
       <rect width="1200" height="675" fill="url(#fd-water)" />
-      <path d="M 0,0 L 1200,0 L 1200,70 C 1080,96 960,60 840,80 C 720,100 600,56 480,74 C 360,92 240,58 120,78 L 0,84 Z" fill="#041c19" opacity={0.85} />
+      <path d="M 0,0 L 1200,0 L 1200,66 C 1080,92 960,58 840,78 C 720,98 600,54 480,72 C 360,90 240,56 120,76 L 0,82 Z" fill="#041c19" opacity={0.85} />
 
-      {/* кувшинки */}
-      <ellipse cx={450} cy={500} rx={200} ry={80} fill="#132f27" opacity={0.6} />
-      <g transform="translate(450 495) rotate(8)">
-        <ellipse rx={185} ry={74} fill="#27714f" stroke="#173f2d" strokeWidth={3} />
-        <path d="M 0,0 L 165,-24 L 148,34 Z" fill="#0f3526" opacity={0.5} />
-      </g>
-      <LilyPad x={120} y={560} r={86} rot={25} tone="#215e44" />
-      <LilyPad x={1060} y={590} r={92} rot={-20} tone="#215e44" />
-      <Lotus x={95} y={600} s={0.9} />
+      {/* Далёкие кувшинки-пятна */}
+      <ellipse cx={260} cy={520} rx={210} ry={70} fill="#0a352d" opacity={0.55} />
+      <ellipse cx={980} cy={560} rx={230} ry={80} fill="#0a352d" opacity={0.5} />
 
-      {/* камыши по краям */}
-      <Reed x={60} baseY={675} h={300} lean={26} />
-      <Reed x={140} baseY={675} h={230} lean={-16} />
-      <Reed x={1140} baseY={675} h={290} lean={-30} />
-      <Reed x={1060} baseY={675} h={220} lean={18} head={false} />
+      {/* Камыши по краям (как на референсе — плотные тёмные) */}
+      <Reed x={70} baseY={675} h={330} lean={30} />
+      <Reed x={150} baseY={675} h={250} lean={-18} />
+      <Reed x={215} baseY={675} h={300} lean={12} />
+      <Reed x={1130} baseY={675} h={320} lean={-30} />
+      <Reed x={1050} baseY={675} h={240} lean={20} />
+      <Reed x={990} baseY={675} h={290} lean={-12} />
 
-      {/* ── Головастик-жаба с party-шляпкой (слева от панели) ── */}
-      <g transform="translate(395 385)">
-        <g transform="rotate(-4)" className="frog-breathe">
-          <ellipse cx={-72} cy={58} rx={36} ry={27} fill="#b5763a" stroke={OUTLINE} strokeWidth={4} />
-          <ellipse cx={72} cy={58} rx={36} ry={27} fill="#b5763a" stroke={OUTLINE} strokeWidth={4} />
-          <path d="M -92,26 C -92,-32 -56,-94 0,-94 C 56,-94 92,-32 92,26 C 92,80 54,92 0,92 C -54,92 -92,80 -92,26 Z" fill="#d89a55" stroke={OUTLINE} strokeWidth={5} />
-          <ellipse cx={0} cy={44} rx={54} ry={38} fill="#f2dcab" />
-          <ellipse cx={-60} cy={-4} rx={13} ry={8} fill="#b5763a" opacity={0.75} />
-          <ellipse cx={62} cy={6} rx={11} ry={7} fill="#b5763a" opacity={0.75} />
-          {/* глаза-спирали */}
-          <circle cx={-40} cy={-88} r={29} fill="#d89a55" stroke={OUTLINE} strokeWidth={5} />
-          <circle cx={40} cy={-88} r={29} fill="#d89a55" stroke={OUTLINE} strokeWidth={5} />
-          <circle cx={-40} cy={-88} r={16} fill="#ffffff" />
-          <circle cx={40} cy={-88} r={16} fill="#ffffff" />
-          <path d="M -40,-96 C -46,-96 -46,-84 -38,-84 C -32,-84 -32,-92 -38,-92" stroke="#23262e" strokeWidth={2.6} fill="none" strokeLinecap="round" />
-          <path d="M 40,-96 C 34,-96 34,-84 42,-84 C 48,-84 48,-92 42,-92" stroke="#23262e" strokeWidth={2.6} fill="none" strokeLinecap="round" />
-          {/* высунутый язычок */}
-          <ellipse cx={0} cy={-24} rx={10} ry={6} fill="#e07a7a" stroke="#b25454" strokeWidth={2} />
-          {/* шляпка */}
-          <g transform="translate(-14 -150) rotate(-10)">
-            <path d="M -20,44 L 4,-6 L -42,10 Z" fill="#f2a0c8" stroke="#c97aa2" strokeWidth={3} strokeLinejoin="round" />
-            <circle cx={4} cy={-8} r={8} fill="#f7c6dd" />
-            <circle cx={-14} cy={16} r={3.4} fill="#f7c6dd" />
-            <circle cx={-22} cy={30} r={3} fill="#f7c6dd" />
-          </g>
+      {/* Свечение-аура вокруг места захоронения */}
+      <circle cx={430} cy={470} r={230} fill="url(#fd-spook)" />
+
+      {/* ── Надгробие с лягушачьими лапками (центр сцены) ── */}
+      <g transform="translate(430 430)">
+        {/* кувшинка под могилой */}
+        <g transform="translate(0 118) rotate(-4)">
+          <ellipse rx={200} ry={66} fill="#2b7a57" stroke="#175038" strokeWidth={4} />
+          <path d="M 0,0 L 178,-22 L 160,36 Z" fill="#123f2d" opacity={0.5} />
         </g>
-        {/* капли паники */}
-        <path d="M -108,-110 C -114,-98 -110,-90 -102,-92 C -96,-94 -96,-104 -100,-112 Z" fill="#bfe3f2" />
-        <path d="M 116,-96 C 122,-84 118,-76 110,-78 C 104,-80 104,-90 108,-98 Z" fill="#bfe3f2" />
-        <path d="M 96,-146 C 104,-140 106,-132 100,-128" stroke="#d9fff2" strokeWidth={4} fill="none" strokeLinecap="round" />
-        <path d="M -104,-150 C -112,-144 -114,-136 -108,-132" stroke="#d9fff2" strokeWidth={4} fill="none" strokeLinecap="round" />
-      </g>
-
-      {/* ── Оля с ложкой (справа) ── */}
-      <g transform="translate(840 340)">
-        <g transform="rotate(6)">
-          {/* халат */}
-          <path d="M 20,335 L 20,262 C 20,222 44,206 80,198 L 96,194 L 148,194 L 164,198 C 200,206 224,222 224,262 L 224,335 Z" fill="#f4f2ea" stroke="#b9b5a8" strokeWidth={3} />
-          <path d="M 96,194 C 104,214 114,220 122,230 C 130,220 140,214 148,194" fill="#2b2b33" />
-          {/* рука с ложкой */}
-          <path d="M 30,236 C -14,220 -60,196 -96,168" stroke="#f4f2ea" strokeWidth={26} fill="none" strokeLinecap="round" />
-          <path d="M 30,236 C -14,220 -60,196 -96,168" stroke="#ddd8c9" strokeWidth={10} fill="none" strokeLinecap="round" opacity={0.5} />
-          <circle cx={-100} cy={166} r={17} fill="#f6d9be" stroke="#a5744a" strokeWidth={2.5} />
-          {/* ложка */}
-          <g transform="translate(-108 160) rotate(-38)">
-            <rect x={-7} y={-6} width={14} height={140} rx={7} fill="#c3cad2" stroke="#8f99a3" strokeWidth={2.5} />
-            <ellipse cx={0} cy={-46} rx={34} ry={42} fill="#c3cad2" stroke="#8f99a3" strokeWidth={3} />
-            <ellipse cx={0} cy={-46} rx={24} ry={32} fill="#9fb46a" />
-            <ellipse cx={-6} cy={-52} rx={8} ry={10} fill="#b3c47c" />
-          </g>
-          {/* шея и голова */}
-          <rect x={104} y={168} width={34} height={38} fill="#f0d0b2" stroke="#a5744a" strokeWidth={2.5} />
-          <ellipse cx={121} cy={104} rx={82} ry={92} fill="#f6d9be" stroke="#a5744a" strokeWidth={3} />
-          <ellipse cx={121} cy={70} rx={94} ry={72} fill="#3a2a21" />
-          <path d="M 40,90 C 28,150 36,180 58,192 C 44,156 48,118 58,92 Z" fill="#3a2a21" />
-          <path d="M 202,90 C 214,150 206,180 184,192 C 198,156 194,118 184,92 Z" fill="#3a2a21" />
-          <path d="M 40,72 C 44,10 198,10 202,72 C 184,46 158,36 121,36 C 84,36 58,46 40,72 Z" fill="#46331f" />
-          <path d="M 36,56 C 54,-14 188,-14 206,56 C 196,16 166,-4 121,-4 C 76,-4 46,16 36,56 Z" fill="#17171d" />
-          <circle cx={70} cy={30} r={4} fill="#ffffff" opacity={0.85} />
-          <circle cx={98} cy={14} r={4} fill="#ffffff" opacity={0.85} />
-          <circle cx={126} cy={4} r={4} fill="#ffffff" opacity={0.85} />
-          <circle cx={154} cy={14} r={4} fill="#ffffff" opacity={0.85} />
-          <circle cx={180} cy={32} r={4} fill="#ffffff" opacity={0.85} />
-          {/* хитрые брови и глаза */}
-          <path d="M 70,88 L 100,98" stroke="#2a1c14" strokeWidth={6.5} strokeLinecap="round" />
-          <path d="M 172,88 L 142,98" stroke="#2a1c14" strokeWidth={6.5} strokeLinecap="round" />
-          <ellipse cx={85} cy={116} rx={16} ry={12} fill="#ffffff" stroke="#7c5a3a" strokeWidth={2} />
-          <ellipse cx={157} cy={116} rx={16} ry={12} fill="#ffffff" stroke="#7c5a3a" strokeWidth={2} />
-          <circle cx={93} cy={118} r={6.5} fill="#4a2f1d" />
-          <circle cx={149} cy={118} r={6.5} fill="#4a2f1d" />
-          {/* огромная улыбка */}
-          <path d="M 62,146 C 90,190 152,190 180,146 C 176,182 148,196 121,196 C 94,196 66,182 62,146 Z" fill="#7e2a2a" stroke="#571c1c" strokeWidth={3} />
-          <path d="M 67,150 Q 121,182 175,150 L 173,162 Q 121,194 69,162 Z" fill="#ffffff" />
-          <path d="M 95,164 L 95,177 M 121,169 L 121,182 M 147,164 L 147,177" stroke="#d9c9c0" strokeWidth={2.2} />
-          <ellipse cx={66} cy={140} rx={13} ry={7} fill="#e8927c" opacity={0.4} />
-          <ellipse cx={176} cy={140} rx={13} ry={7} fill="#e8927c" opacity={0.4} />
+        {/* трава у основания */}
+        <path d="M -120,120 C -90,96 -70,110 -48,116 C -20,100 10,112 36,118 C 66,104 96,116 122,120 C 90,132 -80,132 -120,120 Z" fill="#1c5c40" />
+        {/* лапки торчат из-под камня */}
+        <g>
+          <ellipse cx={-52} cy={98} rx={34} ry={16} fill="#8dc63f" stroke="#5d8f28" strokeWidth={4} transform="rotate(-12 -52 98)" />
+          <ellipse cx={56} cy={102} rx={36} ry={17} fill="#8dc63f" stroke="#5d8f28" strokeWidth={4} transform="rotate(10 56 102)" />
+          {/* пальчики */}
+          <path d="M -74,96 L -88,90 M -74,100 L -86,104" stroke="#5d8f28" strokeWidth={5} strokeLinecap="round" />
+          <path d="M 78,100 L 92,94 M 78,106 L 90,110" stroke="#5d8f28" strokeWidth={5} strokeLinecap="round" />
+        </g>
+        {/* камень: скруглённый верх, трещины */}
+        <path d="M -110,116 C -112,10 -84,-88 0,-88 C 84,-88 112,10 110,116 Z" fill="url(#fd-stone)" stroke="#5f6058" strokeWidth={6} />
+        {/* боковая грань (объём) */}
+        <path d="M 78,116 C 82,30 66,-58 8,-84 C 76,-64 100,28 96,116 Z" fill="#7a7b72" opacity={0.8} />
+        {/* гравировка лягушки */}
+        <g stroke="#5a5b54" strokeWidth={4.5} fill="none" strokeLinecap="round" opacity={0.85}>
+          <ellipse cx={0} cy={-26} rx={26} ry={19} />
+          <circle cx={-11} cy={-46} r={7.5} />
+          <circle cx={11} cy={-46} r={7.5} />
+          <path d="M -10,-16 Q 0,-8 10,-16" />
+          <path d="M -26,-10 Q -34,-2 -30,8" />
+          <path d="M 26,-10 Q 34,-2 30,8" />
+        </g>
+        <text x={0} y={34} textAnchor="middle" fontSize={19} fontWeight={800} fill="#6a6b62" letterSpacing={2}>
+          R.I.P.
+        </text>
+        {/* трещины */}
+        <path d="M -58,-84 L -46,-60 L -54,-44" stroke="#6a6b62" strokeWidth={3.5} fill="none" strokeLinecap="round" />
+        <path d="M 64,40 L 76,58 L 70,74" stroke="#6a6b62" strokeWidth={3} fill="none" strokeLinecap="round" />
+        {/* цветочек у подножия */}
+        <g transform="translate(96 108)">
+          <circle r={5} fill="#f2a7c3" />
+          {[0, 72, 144, 216, 288].map((a) => (
+            <ellipse key={a} transform={`rotate(${a}) translate(0 -8)`} rx={4} ry={6.5} fill="#f7c6dd" />
+          ))}
         </g>
       </g>
 
-      {/* комик-всплески */}
-      <g transform="rotate(-8 240 170)">
-        <polygon points={starPoints(240, 170, 11, 88, 56)} fill="#ffd23f" stroke="#d9a318" strokeWidth={4} strokeLinejoin="round" />
-        <text x={240} y={186} textAnchor="middle" fontSize={44} fontWeight={900} fill="#7e2a2a">ААА!</text>
+      {/* ── Оля у могилы (справа) — довольная улыбка до ушей ── */}
+      <g transform="translate(905 300)">
+        {/* халат/рубашка */}
+        <path d="M 30,360 L 30,286 C 30,242 56,226 92,218 L 108,214 L 156,214 L 172,218 C 208,226 232,242 232,286 L 232,360 Z" fill="#f4f2ea" stroke="#b9b5a8" strokeWidth={3} />
+        {/* тёмная футболка под халатом */}
+        <path d="M 104,214 C 112,236 122,242 130,252 C 138,242 148,236 156,214 Z" fill="#2b2b33" />
+        {/* шея и голова */}
+        <rect x={112} y={186} width={34} height={40} fill="#f0d0b2" stroke="#a5744a" strokeWidth={2.5} />
+        <ellipse cx={129} cy={118} rx={84} ry={94} fill="#f6d9be" stroke="#a5744a" strokeWidth={3} />
+        {/* волосы с пробором и бусинами */}
+        <ellipse cx={129} cy={84} rx={96} ry={74} fill="#4a3423" />
+        <path d="M 46,104 C 34,166 42,198 64,210 C 50,172 54,132 64,106 Z" fill="#4a3423" />
+        <path d="M 212,104 C 224,166 216,198 194,210 C 208,172 204,132 194,106 Z" fill="#4a3423" />
+        {/* бусины-заколки как у референсной Оли */}
+        <circle cx={72} cy={44} r={4.4} fill="#ffffff" opacity={0.9} />
+        <circle cx={100} cy={30} r={4.4} fill="#ffffff" opacity={0.9} />
+        <circle cx={129} cy={22} r={4.4} fill="#ffffff" opacity={0.9} />
+        <circle cx={158} cy={30} r={4.4} fill="#ffffff" opacity={0.9} />
+        <circle cx={186} cy={44} r={4.4} fill="#ffffff" opacity={0.9} />
+        {/* чёлка-треугольники */}
+        <path d="M 46,84 C 60,20 198,20 212,84 C 192,52 162,44 129,44 C 96,44 66,52 46,84 Z" fill="#5a4128" />
+        {/* сердитые брови + блестящие глаза */}
+        <path d="M 78,102 L 106,112" stroke="#2a1c14" strokeWidth={6.5} strokeLinecap="round" />
+        <path d="M 180,102 L 152,112" stroke="#2a1c14" strokeWidth={6.5} strokeLinecap="round" />
+        <ellipse cx={92} cy={130} rx={16} ry={12} fill="#ffffff" stroke="#7c5a3a" strokeWidth={2} />
+        <ellipse cx={166} cy={130} rx={16} ry={12} fill="#ffffff" stroke="#7c5a3a" strokeWidth={2} />
+        <circle cx={99} cy={132} r={6.5} fill="#4a2f1d" />
+        <circle cx={159} cy={132} r={6.5} fill="#4a2f1d" />
+        {/* огромная довольная улыбка (забрала лягушку) */}
+        <path d="M 70,158 C 98,204 160,204 188,158 C 184,196 156,210 129,210 C 102,210 74,196 70,158 Z" fill="#7e2a2a" stroke="#571c1c" strokeWidth={3} />
+        <path d="M 75,162 Q 129,196 183,162 L 181,174 Q 129,208 77,174 Z" fill="#ffffff" />
+        <path d="M 103,176 L 103,189 M 129,181 L 129,194 M 155,176 L 155,189" stroke="#d9c9c0" strokeWidth={2.2} />
+        <ellipse cx={74} cy={152} rx={13} ry={7} fill="#e8927c" opacity={0.4} />
+        <ellipse cx={184} cy={152} rx={13} ry={7} fill="#e8927c" opacity={0.4} />
+        {/* руки прижаты к груди — обожание */}
+        <path d="M 44,268 C 76,246 96,238 108,236" stroke="#f4f2ea" strokeWidth={24} fill="none" strokeLinecap="round" />
+        <path d="M 218,268 C 186,246 166,238 154,236" stroke="#f4f2ea" strokeWidth={24} fill="none" strokeLinecap="round" />
+        <circle cx={110} cy={236} r={15} fill="#f6d9be" stroke="#a5744a" strokeWidth={2.5} />
+        <circle cx={152} cy={236} r={15} fill="#f6d9be" stroke="#a5744a" strokeWidth={2.5} />
+
+        {/* Реплика Ольги (пузырь) */}
+        <g transform="translate(-64 -128)">
+          <rect x={-236} y={-58} width={266} height={92} rx={22} fill="#f7f1df" stroke="#c9b98f" strokeWidth={3.5} />
+          <path d="M 40,32 L 78,52 L 44,58 Z" fill="#f7f1df" stroke="#c9b98f" strokeWidth={3.5} strokeLinejoin="round" />
+          <path d="M 40,34 L 70,50 L 46,54 Z" fill="#f7f1df" />
+          <text x={-103} y={-20} textAnchor="middle" fontSize={21} fontWeight={900} fill="#5a4632">Я всегда мечтала</text>
+          <text x={-103} y={6} textAnchor="middle" fontSize={21} fontWeight={900} fill="#5a4632">о такой лягушке!</text>
+        </g>
       </g>
-      <g transform="rotate(7 960 140)">
-        <polygon points={starPoints(960, 140, 11, 96, 60)} fill="#fff1f1" stroke="#d98aa8" strokeWidth={4} strokeLinejoin="round" />
-        <text x={960} y={156} textAnchor="middle" fontSize={42} fontWeight={900} fill="#c2347a">КРИНЖ!</text>
-      </g>
+
+      {/* ── Заголовок «Оля съела лягушку» + призраки и блёстки ── */}
+      <circle cx={560} cy={200} r={150} fill="url(#fd-spook)" />
+      <text x={560} y={186} textAnchor="middle" fontSize={46} fontWeight={900} fill="#f5eed9" stroke="#2c4a41" strokeWidth={1.5}>
+        Оля съела
+      </text>
+      <text x={560} y={238} textAnchor="middle" fontSize={46} fontWeight={900} fill="#f5eed9" stroke="#2c4a41" strokeWidth={1.5}>
+        лягушку
+      </text>
+      <Ghost x={470} y={150} s={0.9} />
+      <Ghost x={655} y={130} s={0.7} tone="#e8f4f9" />
+      <Ghost x={530} y={290} s={0.55} tone="#eef7fb" />
+      <Sparkle x={420} y={210} s={0.9} />
+      <Sparkle x={700} y={230} s={0.75} />
+      <Sparkle x={600} y={110} s={0.6} />
+      <Sparkle x={380} y={140} s={0.55} tone="#fff3c4" />
 
       {/* светлячки и виньетка */}
-      <g transform="translate(360 120)">
+      <g transform="translate(300 120)">
         <circle r={26} fill="url(#fs-glow2)" />
         <circle r={5} fill="#ffe9a3" />
       </g>
-      <g transform="translate(760 90)">
+      <g transform="translate(840 80)">
         <circle r={22} fill="url(#fs-glow2)" />
         <circle r={4.4} fill="#ffe9a3" />
       </g>

@@ -111,13 +111,22 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
   const setGod = useGodMode((s) => s.setEnabled)
   const isGodOwner = isGodAccount(auth?.username)
   const [testInfo, setTestInfo] = useState<{ testCount: number; testPlayers: TestPlayerInfo[] } | null>(null)
+  const [godAuthStale, setGodAuthStale] = useState(false) // сохранённый пароль Li сервер отклонил (403)
   const [deletingTests, setDeletingTests] = useState(false)
 
   const loadTestInfo = () => {
     api
       .getGodInfo()
-      .then(setTestInfo)
-      .catch(() => setTestInfo(null))
+      .then((info) => {
+        setTestInfo(info)
+        setGodAuthStale(false) // вход подходит — god-запросы пройдут
+      })
+      .catch((e: unknown) => {
+        setTestInfo(null)
+        // 403 «God-режим доступен только аккаунту Li» = сохранённый пароль не подошёл:
+        // предупреждаем, что перед god-правками нужно перезайти в аккаунт
+        setGodAuthStale(e instanceof Error && e.message.includes('доступен только аккаунту'))
+      })
   }
 
   useEffect(() => {
@@ -653,6 +662,12 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
           {god && (
             <div className="mt-2 rounded-2xl bg-white px-3 py-2 text-xs font-semibold text-purple-700">
               Включён: панель правки появилась во вкладке «Профиль» и в чужих профилях из «Топа».
+            </div>
+          )}
+          {godAuthStale && (
+            <div className="mt-2 rounded-2xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-600">
+              ⚠️ Сохранённый пароль Li не подошёл — god-правки отклоняются. Выйдите из аккаунта и войдите заново
+              (раздел «Аккаунт» ниже), затем перезагрузите страницу.
             </div>
           )}
 

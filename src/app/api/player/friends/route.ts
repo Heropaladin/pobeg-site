@@ -1,23 +1,27 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 
-// /api/player/friends — список друзей и управление связками (Task 2-b).
+// /api/player/friends — друзья, заявки и управление связками.
 //
-// GET ?playerId=X → { friends, friendCount }
-//   Каждый друг: { id, name, avatar, online, lastSeen(ISO), activityKey, activityLabel, activityFresh }
-//   online        — lastSeen свежее 3 минут (считает сервер)
-//   lastSeen      — ISO-штамп: «был(а) N назад» клиент считает сам, чтобы не гонять текст
-//   activityFresh — активность подтверждалась менее 15 минут назад (иначе устарела)
-//   Сортировка: сначала кто онлайн, затем по свежести визита.
+// Дружба СИММЕТРИЧНА и появляется только после принятия заявки:
+//   1. Игрок A шлёт заявку (action 'request') — строка FriendRequest A→B.
+//   2. Игрок B принимает (action 'accept') — создаются ОБЕ ссылки FriendLink
+//      (A→B и B→A), заявка удаляется. Отклонил (action 'decline') — заявка
+//      просто удаляется, уведомлений о отказе нет.
 //
-// POST { playerId, action: 'add'|'remove', username?|friendId? }
-//   add    — добавить друга ПО ЛОГИНУ (username). Нормализация та же, что в
-//            normalizeUsernameClient на клиенте: trim, схлопнуть пробелы, lowercase.
-//            Себя добавить нельзя, дубликаты запрещены (unique playerId+friendId).
-//   remove — удалить друга по friendId (только СВОИ ссылки).
-//   ВАЖНО (выбран один способ удаления): DELETE-вариант не реализован — удаление
-//   выполняется ТОЛЬКО через POST action:'remove', чтобы вся логика связок жила
-//   в одном обработчике.
+// GET ?playerId=X → {
+//   friends: [ { …, unread } ],          — друзья (unread: непрочитанные сообщения от него)
+//   friendCount,
+//   incoming: [ { id, from: {...} } ],   — заявки, которые Я должен рассмотреть
+//   outgoing: [ { id, to: {...} } ],     — заявки, которые я отправил (ещё не решены)
+// }
+//
+// POST { playerId, action, ... }:
+//   request  { friendId? | username? } — отправить заявку (по id или по логину)
+//   accept   { requestId }             — принять входящую заявку
+//   decline  { requestId }             — отклонить входящую заявку
+//   cancel   { requestId }             — отозвать СВОЮ исходящую заявку
+//   remove   { friendId }              — удалить друга (обе ссылки)
 
 // Нормализация логина — как normalizeUsernameClient на клиенте. Дублируем локально:
 // god-mode.ts — клиентский zustand-модуль, тянуть его в серверный роут нельзя.
@@ -32,8 +36,8 @@ function normalizeUsername(raw: string | null | undefined): string {
 const ONLINE_MS = 3 * 60_000 // «онлайн» — был виден последние 3 минуты
 const ACTIVITY_FRESH_MS = 15 * 60_000 // активность показываем, если подтверждена за 15 минут
 
-// Поля друга, нужные карточке в списке друзей
-const FRIEND_SELECT = {
+// Поля игрока, нужные карточке в списке друзей/заявок/игроков
+const PLAYER_SELECT = {
   id: true,
   name: true,
   avatar: true,
@@ -41,11 +45,11 @@ const FRIEND_SELECT = {
   activityKey: true,
   activityLabel: true,
   activityAt: true,
-  // username — для фолбэк-поиска «без учёта регистра» при добавлении по логину
+  // username — для фолбэк-поиска «без учёта регистра» при отправке заявки по логину
   username: true,
 } as const
 
-type FriendRow = {
+type PlayerRow = {
   id: string
   name: string
   avatar: string
@@ -53,11 +57,11 @@ type FriendRow = {
   activityKey: string
   activityLabel: string
   activityAt: Date | null
-  username: string | null // нужен только для фолбэк-поиска без учёта регистра
+  username: string | null
 }
 
-// DTO друга для клиента — одна и та же форма для GET и для ответа на add
-function friendDto(r: FriendRow, nowMs: number) {
+// DTO друга/игрока — одна и та же форма для GET и для ответов на actions
+function playerDto(r: PlayerRow, nowMs: number, unread = 0) {
   const lastSeenMs = r.lastSeen.getTime()
   const activityMs = r.activityAt ? r.activityAt.getTime() : NaN
   return {
@@ -72,6 +76,7 @@ function friendDto(r: FriendRow, nowMs: number) {
     // «пустую» активность, записанную сервером при сбросе (key='')
     activityFresh:
       Boolean(r.activityKey) && Number.isFinite(activityMs) && nowMs - activityMs < ACTIVITY_FRESH_MS,
+    unread,
   }
 }
 
@@ -82,26 +87,41 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const links = await db.friendLink.findMany({
-      where: { playerId },
-      orderBy: { createdAt: 'asc' },
-    })
+    const [links, incoming, outgoing] = await Promise.all([
+      db.friendLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
+      db.friendRequest.findMany({
+        where: { toId: playerId },
+        orderBy: { createdAt: 'asc' },
+        include: { from: { select: PLAYER_SELECT } },
+      }),
+      db.friendRequest.findMany({
+        where: { fromId: playerId },
+        orderBy: { createdAt: 'asc' },
+        include: { to: { select: PLAYER_SELECT } },
+      }),
+    ])
 
-    const rows = links.length
-      ? await db.playerStats.findMany({
-          where: { id: { in: links.map((l) => l.friendId) } },
-          select: FRIEND_SELECT,
-        })
-      : []
+    const friendIds = links.map((l) => l.friendId)
+    const [rows, unreadRows] = await Promise.all([
+      friendIds.length
+        ? db.playerStats.findMany({ where: { id: { in: friendIds } }, select: PLAYER_SELECT })
+        : Promise.resolve([] as PlayerRow[]),
+      db.friendMessage.groupBy({
+        by: ['fromId'],
+        where: { toId: playerId, readAt: null, fromId: { in: friendIds } },
+        _count: { _all: true },
+      }),
+    ])
 
     const byId = new Map(rows.map((r) => [r.id, r]))
+    const unreadByFriend = new Map(unreadRows.map((u) => [u.fromId, u._count._all]))
     const nowMs = Date.now()
 
     // Битые ссылки (профиль друга удалён god-режимом) молча пропускаем
     const friends = links
       .map((l) => byId.get(l.friendId))
-      .filter((r): r is FriendRow => Boolean(r))
-      .map((r) => friendDto(r, nowMs))
+      .filter((r): r is PlayerRow => Boolean(r))
+      .map((r) => playerDto(r, nowMs, unreadByFriend.get(r.id) ?? 0))
       // Сначала те, кто онлайн, затем по свежести последнего визита
       .sort(
         (a, b) =>
@@ -109,7 +129,12 @@ export async function GET(req: NextRequest) {
           Date.parse(b.lastSeen) - Date.parse(a.lastSeen),
       )
 
-    return NextResponse.json({ friends, friendCount: friends.length })
+    return NextResponse.json({
+      friends,
+      friendCount: friends.length,
+      incoming: incoming.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
+      outgoing: outgoing.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
+    })
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Не удалось загрузить друзей' },
@@ -127,8 +152,132 @@ export async function POST(req: NextRequest) {
     }
 
     const action = String(body.action ?? '')
+    const nowMs = Date.now()
 
-    // ── Удаление друга ────────────────────────────────────────────────────────
+    // ── Отправить заявку в друзья ─────────────────────────────────────────────
+    if (action === 'request') {
+      // Цель: по id (клик «+» в списке игроков — надёжнее всего) или по логину (ручной ввод)
+      let target: PlayerRow | null = null
+      const friendId = String(body.friendId ?? '').trim()
+
+      if (friendId) {
+        target = await db.playerStats.findUnique({ where: { id: friendId }, select: PLAYER_SELECT })
+        if (!target) return NextResponse.json({ error: 'Игрок не найден' }, { status: 404 })
+      } else {
+        const username = normalizeUsername(String(body.username ?? ''))
+        if (!username) {
+          return NextResponse.json({ error: 'Укажите логин друга' }, { status: 400 })
+        }
+        const me = await db.playerStats.findUnique({
+          where: { id: playerId },
+          select: { id: true, username: true },
+        })
+        if (!me) {
+          return NextResponse.json({ error: 'Профиль не найден' }, { status: 404 })
+        }
+        if (me.username && normalizeUsername(me.username) === username) {
+          return NextResponse.json({ error: 'Это ваш собственный логин' }, { status: 400 })
+        }
+        // 1) Точное совпадение после нормализации (логины в БД хранятся нормализованными)
+        target = await db.playerStats.findUnique({ where: { username }, select: PLAYER_SELECT })
+        // 2) Фолбэк: ищем без учёта регистра (профилей в базе немного)
+        if (!target) {
+          const candidates = await db.playerStats.findMany({
+            where: { username: { not: null } },
+            select: PLAYER_SELECT,
+            take: 1000,
+          })
+          target = candidates.find((c) => normalizeUsername(c.username ?? '') === username) ?? null
+        }
+        if (!target) {
+          return NextResponse.json(
+            { error: `Игрок с логином «${String(body.username ?? '').trim()}» не найден` },
+            { status: 404 },
+          )
+        }
+      }
+
+      if (target.id === playerId) {
+        return NextResponse.json({ error: 'Себя в друзья не добавить' }, { status: 400 })
+      }
+
+      // Уже друзья (в любую сторону)? Заявка не нужна
+      const alreadyLinked = await db.friendLink.findFirst({
+        where: { OR: [{ playerId, friendId: target.id }, { playerId: target.id, friendId: playerId }] },
+        select: { id: true },
+      })
+      if (alreadyLinked) {
+        return NextResponse.json({ error: `${target.name} уже у вас в друзьях` }, { status: 400 })
+      }
+
+      // Заявка уже есть в любую сторону?
+      const pending = await db.friendRequest.findFirst({
+        where: {
+          OR: [
+            { fromId: playerId, toId: target.id },
+            { fromId: target.id, toId: playerId },
+          ],
+        },
+        select: { id: true, fromId: true, toId: true },
+      })
+      if (pending) {
+        if (pending.fromId === target.id) {
+          // Встречная заявка уже висит — принимаем её сразу: оба хотели дружить
+          return acceptRequest(playerId, pending.id, target, nowMs)
+        }
+        return NextResponse.json({ error: `Заявка для «${target.name}» уже отправлена` }, { status: 400 })
+      }
+
+      const created = await db.friendRequest.create({
+        data: { fromId: playerId, toId: target.id, message: String(body.message ?? '').slice(0, 200) },
+        include: { to: { select: PLAYER_SELECT } },
+      })
+      return NextResponse.json({
+        ok: true,
+        request: { id: created.id, createdAt: created.createdAt.toISOString(), player: playerDto(created.to, nowMs) },
+        message: `Заявка отправлена: «${target.name}» должен её принять`,
+      })
+    }
+
+    // ── Принять входящую заявку ───────────────────────────────────────────────
+    if (action === 'accept') {
+      const requestId = String(body.requestId ?? '').trim()
+      if (!requestId) return NextResponse.json({ error: 'requestId обязателен' }, { status: 400 })
+      const request = await db.friendRequest.findUnique({
+        where: { id: requestId },
+        include: { from: { select: PLAYER_SELECT } },
+      })
+      if (!request || request.toId !== playerId) {
+        return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 })
+      }
+      return acceptRequest(playerId, requestId, request.from, nowMs)
+    }
+
+    // ── Отклонить входящую заявку ─────────────────────────────────────────────
+    if (action === 'decline') {
+      const requestId = String(body.requestId ?? '').trim()
+      if (!requestId) return NextResponse.json({ error: 'requestId обязателен' }, { status: 400 })
+      const request = await db.friendRequest.findUnique({ where: { id: requestId }, select: { id: true, toId: true } })
+      if (!request || request.toId !== playerId) {
+        return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 })
+      }
+      await db.friendRequest.delete({ where: { id: requestId } })
+      return NextResponse.json({ ok: true })
+    }
+
+    // ── Отозвать свою исходящую заявку ────────────────────────────────────────
+    if (action === 'cancel') {
+      const requestId = String(body.requestId ?? '').trim()
+      if (!requestId) return NextResponse.json({ error: 'requestId обязателен' }, { status: 400 })
+      const request = await db.friendRequest.findUnique({ where: { id: requestId }, select: { id: true, fromId: true } })
+      if (!request || request.fromId !== playerId) {
+        return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 })
+      }
+      await db.friendRequest.delete({ where: { id: requestId } })
+      return NextResponse.json({ ok: true })
+    }
+
+    // ── Удаление друга (обе ссылки) ───────────────────────────────────────────
     if (action === 'remove') {
       const friendId = String(body.friendId ?? '').trim()
       if (!friendId) {
@@ -136,77 +285,33 @@ export async function POST(req: NextRequest) {
       }
       // deleteMany (а не delete): несуществующая связка не должна ронять запрос —
       // итог одинаков, друга в списке нет
-      await db.friendLink.deleteMany({ where: { playerId, friendId } })
+      await db.friendLink.deleteMany({ where: { OR: [{ playerId, friendId }, { playerId: friendId, friendId: playerId }] } })
       return NextResponse.json({ ok: true })
     }
 
-    // ── Добавление друга по логину ────────────────────────────────────────────
-    if (action === 'add') {
-      const rawUsername = String(body.username ?? '')
-      const username = normalizeUsername(rawUsername)
-      if (!username) {
-        return NextResponse.json({ error: 'Укажите логин друга' }, { status: 400 })
-      }
-
-      const me = await db.playerStats.findUnique({
-        where: { id: playerId },
-        select: { id: true, username: true },
-      })
-      if (!me) {
-        return NextResponse.json({ error: 'Профиль не найден' }, { status: 404 })
-      }
-      if (me.username && normalizeUsername(me.username) === username) {
-        return NextResponse.json({ error: 'Это ваш собственный логин' }, { status: 400 })
-      }
-
-      // 1) Точное совпадение после нормализации (логины в БД хранятся нормализованными)
-      let friend: FriendRow | null = await db.playerStats.findUnique({
-        where: { username },
-        select: FRIEND_SELECT,
-      })
-
-      // 2) Фолбэк: ищем без учёта регистра. Prisma+SQLite не умеет mode:'insensitive',
-      //    поэтому сравниваем нормализованные логины в памяти (профилей в базе немного)
-      if (!friend) {
-        const candidates = await db.playerStats.findMany({
-          where: { username: { not: null } },
-          select: FRIEND_SELECT,
-          take: 1000,
-        })
-        friend = candidates.find((c) => normalizeUsername(c.username ?? '') === username) ?? null
-      }
-
-      if (!friend) {
-        return NextResponse.json(
-          { error: `Игрок с логином «${rawUsername.trim()}» не найден` },
-          { status: 404 },
-        )
-      }
-      if (friend.id === playerId) {
-        return NextResponse.json({ error: 'Себя в друзья не добавить' }, { status: 400 })
-      }
-
-      // Дубликат связки: unique(playerId, friendId) — проверяем заранее, чтобы
-      // вернуть понятный текст ошибки вместо сырого P2002
-      const dup = await db.friendLink.findUnique({
-        where: { playerId_friendId: { playerId, friendId: friend.id } },
-        select: { id: true },
-      })
-      if (dup) {
-        return NextResponse.json({ error: `${friend.name} уже есть в друзьях` }, { status: 400 })
-      }
-
-      await db.friendLink.create({ data: { playerId, friendId: friend.id } })
-
-      // Возвращаем друга в той же форме, что и GET — карточка появится мгновенно
-      return NextResponse.json({ ok: true, friend: friendDto(friend, Date.now()) })
-    }
-
-    return NextResponse.json({ error: 'Неизвестное действие (action: add | remove)' }, { status: 400 })
+    return NextResponse.json(
+      { error: 'Неизвестное действие (action: request | accept | decline | cancel | remove)' },
+      { status: 400 },
+    )
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'Не удалось обновить список друзей' },
       { status: 400 },
     )
   }
+}
+
+// Принять заявку: обе ссылки + удалить заявку + вернуть друга в DTO
+async function acceptRequest(playerId: string, requestId: string, friend: PlayerRow, nowMs: number) {
+  // createMany без skipDuplicates недоступен на SQLite, поэтому по одной ссылке с
+  // игнорированием дублей: между проверкой и записью заявка могла принять себя
+  // параллельно на другом устройстве — дубликат просто не создастся
+  await db.friendLink
+    .create({ data: { playerId, friendId: friend.id } })
+    .catch(() => undefined) // P2002 — уже друзья
+  await db.friendLink
+    .create({ data: { playerId: friend.id, friendId: playerId } })
+    .catch(() => undefined)
+  await db.friendRequest.deleteMany({ where: { id: requestId } })
+  return NextResponse.json({ ok: true, friend: playerDto(friend, nowMs), message: `${friend.name} теперь в друзьях` })
 }

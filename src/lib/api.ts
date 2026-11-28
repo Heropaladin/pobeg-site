@@ -40,6 +40,31 @@ const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|question
 // Только-чтение POST-эндпоинты, которые не меняют контент
 const CONTENT_READONLY_POST = new Set(['/api/questions/by-ids'])
 
+// ─── Пуш аватара только при изменении ────────────────────────────────────────
+// Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
+// разошедшимися аватарами «воевали» — последний пуш перетирал чужой. Теперь аватар
+// уходит на сервер только когда он отличается от последнего отправленного:
+// конфликтов почти не остаётся, а ген-механика на сервере остаётся страховкой.
+let avatarPushed: { id: string; avatar: string } | null = null
+
+function filterAvatarPush(init?: RequestInit): RequestInit | undefined {
+  if (!init?.body || typeof init.body !== 'string') return init
+  try {
+    const parsed = JSON.parse(init.body) as Record<string, unknown>
+    if (typeof parsed.playerId === 'string' && typeof parsed.avatar === 'string' && parsed.avatar) {
+      if (avatarPushed?.id === parsed.playerId && avatarPushed.avatar === parsed.avatar) {
+        // Аватар без изменений — не пушим (сервер его не трогает)
+        const { avatar: _omit, ...rest } = parsed
+        return { ...init, body: JSON.stringify(rest) }
+      }
+      avatarPushed = { id: parsed.playerId, avatar: parsed.avatar }
+    }
+  } catch {
+    // тело не JSON (multipart и т.п.) — не трогаем
+  }
+  return init
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const method = init?.method ?? 'GET'
   const res = await fetch(url, {
@@ -54,7 +79,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
       'x-tz-offset': String(localTzOffset()),
     },
     cache: 'no-store',
-    ...init,
+    ...filterAvatarPush(init),
   })
   if (
     res.ok &&
@@ -418,7 +443,19 @@ export const api = {
     isTest?: boolean
     removeItem?: string
     avatar?: string
-  }) => json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', headers: api.godAuthHeaders(), body: JSON.stringify(data) }),
+  }) =>
+    // 403 сервера = «сохранённый вход не подходит»: вместо голого «God-режим доступен
+    // только аккаунту Li» даём понятную подсказку, что делать
+    json<{ stats: ServerStats }>('/api/player/god', { method: 'POST', headers: api.godAuthHeaders(), body: JSON.stringify(data) }).catch(
+      (e: unknown) => {
+        if (e instanceof Error && e.message.includes('доступен только аккаунту')) {
+          throw new Error(
+            'God-запрос отклонён: сохранённый пароль Li не подошёл. Выйдите из аккаунта и войдите заново (Настройки → Аккаунт), затем повторите.',
+          )
+        }
+        throw e
+      },
+    ),
 
   // Удалить один профиль (god-панель в чужом профиле)
   godDeletePlayer: (playerId: string) =>
@@ -549,27 +586,62 @@ export const api = {
       { method: 'POST', body: JSON.stringify(data) },
     ),
 
-  // ─── Друзья и активность (Task 2-b) ───────────────────────────────────────
+  // ─── Друзья, заявки и чат ─────────────────────────────────────────────────
 
-  // Список друзей: онлайн-статус, lastSeen (ISO) и свежая активность каждого.
+  // Список друзей + заявки + непрочитанные. Дружба появляется ТОЛЬКО после
+  // принятия заявки (обе стороны должны подтвердить).
   // «был(а) N назад» клиент считает сам из lastSeen — текст с сервера не гоняем.
   friends: (playerId: string) =>
-    json<{ friends: FriendDto[]; friendCount: number }>(
+    json<{ friends: FriendDto[]; friendCount: number; incoming: FriendRequestDto[]; outgoing: FriendRequestDto[] }>(
       `/api/player/friends?playerId=${encodeURIComponent(playerId)}`,
     ),
 
-  // Добавить друга по логину (нормализация логина — на сервере)
-  addFriend: (playerId: string, username: string) =>
-    json<{ ok: boolean; friend: FriendDto }>('/api/player/friends', {
+  // Отправить заявку в друзья: по id игрока (клик в списке) или по логину (ручной ввод)
+  requestFriend: (data: { playerId: string; friendId?: string; username?: string }) =>
+    json<{ ok: boolean; request: FriendRequestDto; message: string }>('/api/player/friends', {
       method: 'POST',
-      body: JSON.stringify({ playerId, action: 'add', username }),
+      body: JSON.stringify({ ...data, action: 'request' }),
     }),
 
-  // Удалить друга по id (только свои ссылки; удаление — POST action:'remove')
+  // Принять входящую заявку — обе стороны становятся друзьями
+  acceptFriendRequest: (playerId: string, requestId: string) =>
+    json<{ ok: boolean; friend: FriendDto; message: string }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'accept', requestId }),
+    }),
+
+  // Отклонить входящую заявку
+  declineFriendRequest: (playerId: string, requestId: string) =>
+    json<{ ok: boolean }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'decline', requestId }),
+    }),
+
+  // Отозвать свою исходящую заявку
+  cancelFriendRequest: (playerId: string, requestId: string) =>
+    json<{ ok: boolean }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'cancel', requestId }),
+    }),
+
+  // Удалить друга по id (обе стороны; удаление — POST action:'remove')
   removeFriend: (playerId: string, friendId: string) =>
     json<{ ok: boolean }>('/api/player/friends', {
       method: 'POST',
       body: JSON.stringify({ playerId, action: 'remove', friendId }),
+    }),
+
+  // Чат с другом: последние 100 сообщений (markRead — гасит бейдж непрочитанного)
+  chat: (playerId: string, peerId: string, markRead = false) =>
+    json<{ messages: ChatMessageDto[]; peer: FriendDto }>(
+      `/api/player/chat?playerId=${encodeURIComponent(playerId)}&peerId=${encodeURIComponent(peerId)}${markRead ? '&markRead=1' : ''}`,
+    ),
+
+  // Отправить сообщение другу (сервер проверяет взаимную дружбу)
+  sendChat: (playerId: string, peerId: string, text: string) =>
+    json<{ message: ChatMessageDto }>('/api/player/chat', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, peerId, text }),
     }),
 
   // Подтвердить текущую активность ('' — сбросить): сердцебиение хука useActivity
@@ -627,9 +699,9 @@ export const api = {
     }),
 }
 
-// ─── Друзья и активность (Task 2-b): типы ─────────────────────────────────────
+// ─── Друзья и чат: типы ───────────────────────────────────────────────────────
 
-// Друг в списке друзей (форма ответа GET/POST /api/player/friends)
+// Друг в списке друзей (форма ответа GET /api/player/friends)
 export interface FriendDto {
   id: string
   name: string
@@ -639,12 +711,31 @@ export interface FriendDto {
   activityKey: string // frog | study | duel | broccoli | quiz | ''
   activityLabel: string // напр. «играет в Побег», «учит Юнит 2…»
   activityFresh: boolean // активность подтверждалась менее 15 минут назад
+  unread: number // непрочитанные сообщения в чате с этим другом
 }
 
-// Строка «Все игроки» панели «знакомы?» — тот же статус, что у друга, плюс флаги
-export interface PlayerListItem extends FriendDto {
+// Заявка в друзья (входящая или исходящая) — игрок + id заявки
+export interface FriendRequestDto {
+  id: string
+  createdAt: string
+  player: Omit<FriendDto, 'unread'>
+}
+
+// Сообщение чата
+export interface ChatMessageDto {
+  id: string
+  fromId: string
+  mine: boolean
+  text: string
+  createdAt: string
+  read: boolean // для своих: доставлено/прочитано
+}
+
+// Строка «Все игроки» панели «знакомы?» — статус + флаги и состояние заявки
+export interface PlayerListItem extends Omit<FriendDto, 'unread'> {
   isFriend: boolean // уже в списке друзей у этого игрока
   isTest: boolean // тестовый профиль (god-режим) — помечаем серым чипом
+  requestState: 'none' | 'sent' | 'received' // заявка: отправлена мной / пришла от него / нет
 }
 
 // Диагностика хранилища (/api/system/storage): базовая часть — всем,

@@ -177,6 +177,7 @@ export interface AccountSyncResult {
   recovered: boolean // true — аккаунт пересоздан после сброса серверной базы
   switched: boolean // true — устройство переключилось на другой профиль (вход с нового устройства)
   deleted?: boolean // true — аккаунт удалён с сервера (не воскрешаем): устройство вышло в гости
+  stalePassword?: boolean // true — пароль сохранённого входа сервер отклонил: разлогинили, нужен повторный вход
 }
 
 /**
@@ -213,8 +214,16 @@ export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
+    if (msg.includes('Неверный пароль')) {
+      // Сохранённый вход протух (пароль сменили на другом устройстве или аккаунт
+      // пересоздавали): раньше молча оставались «входом без ключа» — игрок считал
+      // себя в аккаунте, но сервер отклонял god-запросы и любые проверки пароля.
+      // Теперь честно разлогиниваем — в Настройках сразу видно, что нужно войти заново.
+      logoutAccount()
+      return { username: auth.username, playerId: before, recovered: false, switched: false, stalePassword: true }
+    }
     if (!msg.includes('не найден')) {
-      // неверный пароль и т.п. — не выходим из аккаунта, просто пропускаем авто-вход
+      // прочие сбои (сеть и т.п.) — не выходим из аккаунта, просто пропускаем авто-вход
       return null
     }
     // Аккаунт исчез. Почему: деплой с перезаливкой базы или намеренное удаление?

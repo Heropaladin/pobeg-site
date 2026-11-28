@@ -1,26 +1,29 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { api, type FriendDto, type PlayerListItem } from '@/lib/api'
+import { api, type ChatMessageDto, type FriendDto, type FriendRequestDto, type PlayerListItem } from '@/lib/api'
 import { DEFAULT_NAV_BUTTONS, usePlayer } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { PlayerProfileDialog } from './buns-section'
-import { Loader2, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, Check, Clock, Loader2, MessageCircle, Send, UserPlus, X } from 'lucide-react'
 
 // ─── Панель «знакомы?» ────────────────────────────────────────────────────────
 // Плавающая панель над панелью задач (открывается пилюлей-лягушкой справа от
 // Настроек). Внутри:
-//   • Друзья — кто онлайн («лампочка»), был(а) N времени назад, чем занят
-//     («играет в Побег», «учит юнит 2…»), добавление по логину, удаление;
-//   • Все игроки сервера — тот же статус, добавление/удаление из друзей;
+//   • Заявки — входящие заявки в друзья: принять / отклонить. О новой заявке
+//     player узнаёт по уведомлению-тосту и красному бейджу на пилюле;
+//   • Друзья — кто онлайн («лампочка»), был(а) N времени назад, чем занят,
+//     чат (💬) и удаление;
+//   • Все игроки — «+» отправить заявку («заявка отправлена» — до решения),
+//     «✓» принять встречную заявку;
 //   • КЛИК ПО ИГРОКУ → панель профиля со статами, как из таблицы лидеров.
 // Обновление «оптимально быстро»: пока панель открыта, друзья перечитываются
-// каждые 10 секунд, все игроки — каждые 15; статус онлайна сервер считает из
-// lastSeen (окно 3 минуты), поэтому «человек зашёл» видно почти сразу.
+// каждые 10 секунд, чат — каждые 4; статус онлайна сервер считает из lastSeen
+// (окно 3 минуты), поэтому «человек зашёл» видно почти сразу.
 
 // Иконка активности по ключу (совпадает с useActivity)
 const ACTIVITY_ICONS: Record<string, string> = {
@@ -29,6 +32,7 @@ const ACTIVITY_ICONS: Record<string, string> = {
   duel: '⚔️',
   broccoli: '🥦',
   quiz: '🧠',
+  chat: '💬',
 }
 
 // «был(а) N назад» по ISO-штампу lastSeen: клиент считает сам, сервер гоняет только дату
@@ -49,11 +53,24 @@ export function lastSeenText(iso: string): string {
   return `был(а) ${new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}`
 }
 
-// ─── Глобальная лампочка пилюли «знакомы?» ───────────────────────────────────
-// Пока приложение открыто, раз в 15 секунд уточняем, сколько друзей онлайн —
-// пилюля загорается в пределах одного полла после входа друга.
-export function useFriendsOnline(playerId: string): number {
-  const [count, setCount] = useState(0)
+// ─── Бейдж пилюли «знакомы?» ──────────────────────────────────────────────────
+// Пока приложение открыто, раз в 15 секунд уточняем друзей/заявки/чат:
+//   • online   — лампочка на пилюле горит, ТОЛЬКО когда кто-то из друзей онлайн
+//     (без друзей в онлайне индикатора нет вовсе — пусто, а не серая точка);
+//   • requests — красный бейдж с числом входящих заявок + тост о новой заявке;
+//   • unread   — непрочитанные сообщения в чатах друзей (общий счётчик).
+export interface FriendsBadge {
+  online: number
+  requests: number
+  unread: number
+  incomingNames: string // имена авторов входящих заявок (для тоста)
+}
+
+export function useFriendsBadge(playerId: string): FriendsBadge {
+  const [badge, setBadge] = useState<FriendsBadge>({ online: 0, requests: 0, unread: 0, incomingNames: '' })
+  const prevRef = useRef<{ requests: number; names: string }>({ requests: 0, names: '' })
+  const { toast } = useToast()
+
   useEffect(() => {
     if (!playerId) return
     let alive = true
@@ -63,12 +80,28 @@ export function useFriendsOnline(playerId: string): number {
       api
         .friends(playerId)
         .then((res) => {
-          if (alive) setCount(res.friends.filter((f) => f.online).length)
+          if (!alive) return
+          const online = res.friends.filter((f) => f.online).length
+          const unread = res.friends.reduce((sum, f) => sum + (f.unread || 0), 0)
+          const names = res.incoming.map((r) => r.player.name).join(', ')
+          const requests = res.incoming.length
+          setBadge({ online, requests, unread, incomingNames: names })
+          // Новая заявка (которых раньше не было) → уведомление с именем автора
+          if (requests > prevRef.current.requests && names) {
+            toast({
+              title: '👥 Заявка в друзья',
+              description: `${names} прислал(а) вам заявку — принять можно в панели «знакомы?».`,
+            })
+          }
+          prevRef.current = { requests, names }
         })
         .catch(() => undefined) // сеть моргнула — следующий тик повторит
     }
     tick()
     const timer = window.setInterval(tick, 15_000)
+    // Приняли/отклонили заявку в панели — бейдж на пилюле обновляется немедленно
+    const onForce = () => tick()
+    window.addEventListener('galina:friends-badge-refresh', onForce)
     const onVisible = () => {
       if (document.visibilityState === 'visible') tick()
     }
@@ -76,13 +109,14 @@ export function useFriendsOnline(playerId: string): number {
     return () => {
       alive = false
       window.clearInterval(timer)
+      window.removeEventListener('galina:friends-badge-refresh', onForce)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [playerId])
-  return count
+  }, [playerId, toast])
+  return badge
 }
 
-// ─── Строка игрока (общая для «Друзей» и «Все игроки») ────────────────────────
+// ─── Строка игрока (общая для «Друзей», «Все игроки» и заявок) ────────────────
 interface PlayerRowProps {
   id: string
   name: string
@@ -93,26 +127,16 @@ interface PlayerRowProps {
   activityLabel: string
   activityFresh: boolean
   isTest?: boolean
+  unread?: number // непрочитанные сообщения (только у друзей)
   onOpen: () => void
-  action?: React.ReactNode // справа: крестик удаления / плюс добавления
+  onChat?: () => void // 💬 — открыть чат (только у друзей)
+  action?: React.ReactNode // справа: заявки/добавление/удаление
 }
 
-function PlayerRow({
-  id,
-  name,
-  avatar,
-  online,
-  lastSeen,
-  activityKey,
-  activityLabel,
-  activityFresh,
-  isTest,
-  onOpen,
-  action,
-}: PlayerRowProps) {
+function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLabel, activityFresh, isTest, unread = 0, onOpen, onChat, action }: PlayerRowProps) {
   void id // id используется родителем для action; здесь нужен только key
   return (
-    <li className="flex items-center gap-3 rounded-2xl border border-orange-50 bg-white px-3 py-2 transition hover:bg-orange-50/60">
+    <li className="flex items-center gap-1 rounded-2xl border border-orange-50 bg-white px-3 py-2 transition hover:bg-orange-50/60">
       <button
         type="button"
         onClick={onOpen}
@@ -123,19 +147,22 @@ function PlayerRow({
           <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
             <AvatarView avatar={avatar} fill={isImageAvatar(avatar)} />
           </span>
-          {/* Лампочка онлайна: горит зелёным и пульсирует, тусклая — офлайн */}
-          <span
-            aria-hidden
-            className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white ${
-              online ? 'animate-pulse bg-emerald-500 shadow-[0_0_6px_1px_rgba(16,185,129,0.7)]' : 'bg-gray-300'
-            }`}
-          />
+          {/* Лампочка онлайна: горит зелёным и пульсирует; офлайн — точки нет вовсе */}
+          {online && (
+            <span
+              aria-hidden
+              className="absolute -bottom-0.5 -right-0.5 h-3 w-3 animate-pulse rounded-full border-2 border-white bg-emerald-500 shadow-[0_0_6px_1px_rgba(16,185,129,0.7)]"
+            />
+          )}
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span className="truncate text-sm font-black text-gray-900">{name}</span>
             {isTest && (
               <span className="shrink-0 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-bold text-gray-400">тест</span>
+            )}
+            {unread > 0 && (
+              <span className="shrink-0 rounded-full bg-teal-500 px-1.5 py-0.5 text-[9px] font-black text-white">{unread}</span>
             )}
           </span>
           <span className="mt-0.5 block text-[11px] font-bold">
@@ -161,26 +188,213 @@ function PlayerRow({
           )}
         </span>
       </button>
+      {/* 💬 чат с другом (с бейджем непрочитанного) */}
+      {onChat && (
+        <button
+          type="button"
+          onClick={onChat}
+          aria-label={`Написать ${name}`}
+          title={`Написать ${name}`}
+          className="relative shrink-0 rounded-full bg-orange-50 p-1.5 text-orange-500 transition hover:bg-orange-100 hover:text-orange-600"
+        >
+          <MessageCircle className="h-4 w-4" aria-hidden />
+          {unread > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-red-500 px-1 text-[9px] font-black text-white">
+              {unread}
+            </span>
+          )}
+        </button>
+      )}
       {action}
     </li>
   )
 }
 
+// ─── Чат с другом (внутри панели) ─────────────────────────────────────────────
+function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDto; onBack: () => void }) {
+  const { toast } = useToast()
+  const [messages, setMessages] = useState<ChatMessageDto[] | null>(null)
+  const [peerInfo, setPeerInfo] = useState<FriendDto>(peer)
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  // Автофокус: панель чата открылась — ввод сразу ловит клавиатуру (без клика мышкой)
+  useEffect(() => {
+    const t = window.setTimeout(() => inputRef.current?.focus(), 60)
+    return () => window.clearTimeout(t)
+  }, [])
+
+  // Загрузка + полл каждые 4 секунды, пока чат открыт; первое открытие гасит бейдж
+  useEffect(() => {
+    let alive = true
+    const load = (markRead: boolean) =>
+      api
+        .chat(playerId, peer.id, markRead)
+        .then((res) => {
+          if (!alive) return
+          setMessages(res.messages)
+          setPeerInfo((cur) => ({ ...cur, ...res.peer, unread: markRead ? 0 : cur.unread }))
+        })
+        .catch(() => undefined)
+    load(true)
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') load(false)
+    }, 4_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [playerId, peer.id])
+
+  // Новые сообщения → прокрутка вниз
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [messages])
+
+  const send = useCallback(async () => {
+    const value = text.trim()
+    if (!value || sending) return
+    setSending(true)
+    const optimistic: ChatMessageDto = {
+      id: `tmp-${Date.now()}`,
+      fromId: playerId,
+      mine: true,
+      text: value,
+      createdAt: new Date().toISOString(),
+      read: false,
+    }
+    setMessages((cur) => [...(cur ?? []), optimistic]) // сообщение видно мгновенно
+    setText('')
+    try {
+      const res = await api.sendChat(playerId, peer.id, value)
+      setMessages((cur) => (cur ?? []).map((m) => (m.id === optimistic.id ? res.message : m)))
+    } catch (e) {
+      // Не вышло — убираем «оптимистичное» сообщение и объясняем
+      setMessages((cur) => (cur ?? []).filter((m) => m.id !== optimistic.id))
+      setText(value)
+      toast({
+        title: 'Чат',
+        description: e instanceof Error ? e.message : 'Сообщение не отправилось',
+        variant: 'destructive',
+      })
+    } finally {
+      setSending(false)
+      inputRef.current?.focus() // после отправки клавиатура снова в поле
+    }
+  }, [playerId, peer.id, sending, text, toast])
+
+  return (
+    <div className="flex max-h-[68vh] min-h-0 flex-col">
+      {/* Шапка чата: назад + собеседник */}
+      <div className="mb-2 flex items-center gap-2 border-b border-orange-100 pb-2">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Назад к списку"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-gray-500 transition hover:bg-orange-50 hover:text-gray-700"
+        >
+          <ArrowLeft className="h-5 w-5" aria-hidden />
+        </button>
+        <span className="relative shrink-0">
+          <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
+            <AvatarView avatar={peerInfo.avatar} fill={isImageAvatar(peerInfo.avatar)} />
+          </span>
+          {peerInfo.online && (
+            <span aria-hidden className="absolute -bottom-0.5 -right-0.5 h-3 w-3 animate-pulse rounded-full border-2 border-white bg-emerald-500" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-black text-gray-900">{peerInfo.name}</div>
+          <div className="text-[11px] font-bold text-gray-400">
+            {peerInfo.online ? 'сейчас онлайн' : lastSeenText(peerInfo.lastSeen)}
+          </div>
+        </div>
+      </div>
+
+      {/* Лента сообщений */}
+      <div ref={scrollRef} className="nice-scroll flex min-h-[180px] flex-1 flex-col gap-1.5 overflow-y-auto rounded-2xl bg-orange-50/50 p-2.5">
+        {messages === null ? (
+          <div className="grid place-items-center py-6 text-teal-500">
+            <Loader2 className="h-5 w-5 animate-spin" />
+          </div>
+        ) : messages.length === 0 ? (
+          <p className="py-8 text-center text-xs font-semibold text-gray-400">
+            Сообщений пока нет. Напишите первым!
+          </p>
+        ) : (
+          messages.map((m) => (
+            <div key={m.id} className={`flex ${m.mine ? 'justify-end' : 'justify-start'}`}>
+              <div
+                className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm font-semibold shadow-sm ${
+                  m.mine ? 'bg-teal-500 text-white' : 'border border-orange-100 bg-white text-gray-800'
+                }`}
+              >
+                <span className="block whitespace-pre-wrap break-words">{m.text}</span>
+                <span className={`mt-0.5 block text-right text-[9px] font-bold ${m.mine ? 'text-teal-100' : 'text-gray-300'}`}>
+                  {new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+                  {m.mine && (m.read ? ' ✓✓' : ' ✓')}
+                </span>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Ввод: Enter отправляет сообщение (без мышки) */}
+      <form
+        className="mt-2 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void send()
+        }}
+      >
+        <Input
+          ref={inputRef}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="сообщение…"
+          maxLength={1000}
+          aria-label="Текст сообщения"
+          className="h-11 min-w-0 flex-1 rounded-2xl"
+        />
+        <Button
+          type="submit"
+          disabled={!text.trim() || sending}
+          aria-label="Отправить сообщение"
+          className="h-11 w-11 shrink-0 rounded-2xl bg-teal-500 p-0 hover:bg-teal-600 disabled:opacity-40"
+        >
+          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+        </Button>
+      </form>
+    </div>
+  )
+}
+
+// ─── Основная панель ──────────────────────────────────────────────────────────
+
 interface FriendsPanelProps {
   open: boolean
   onClose: () => void
+  onBadgeRefresh?: () => void // уведомить пилюлю (после приёма/удаления заявок)
 }
 
-export function FriendsPanel({ open, onClose }: FriendsPanelProps) {
+export function FriendsPanel({ open, onClose, onBadgeRefresh }: FriendsPanelProps) {
   const { toast } = useToast()
   const playerId = usePlayer((s) => s.profile.id)
   const friendsLabel = usePlayer((s) => s.settings.navButtons.friends?.label ?? DEFAULT_NAV_BUTTONS.friends.label)
   const [friends, setFriends] = useState<FriendDto[] | null>(null)
+  const [incoming, setIncoming] = useState<FriendRequestDto[]>([])
+  const [outgoing, setOutgoing] = useState<FriendRequestDto[]>([])
   const [players, setPlayers] = useState<PlayerListItem[] | null>(null)
   const [login, setLogin] = useState('')
   const [adding, setAdding] = useState(false)
   const [viewId, setViewId] = useState<string | null>(null)
   const [viewOpen, setViewOpen] = useState(false)
+  // Чат: с кем переписываемся (openId=null → списки)
+  const [chatPeer, setChatPeer] = useState<FriendDto | null>(null)
 
   const openProfile = useCallback((id: string) => {
     setViewId(id)
@@ -188,62 +402,120 @@ export function FriendsPanel({ open, onClose }: FriendsPanelProps) {
   }, [])
 
   // Загрузка + быстрый полл, пока панель открыта
+  const loadFriends = useCallback(
+    (quiet = false) => {
+      if (!playerId) return
+      return api
+        .friends(playerId)
+        .then((res) => {
+          setFriends(res.friends)
+          setIncoming(res.incoming)
+          setOutgoing(res.outgoing)
+        })
+        .catch(() => {
+          if (!quiet) setFriends((cur) => cur ?? []) // сеть моргнула — ждём полла
+        })
+    },
+    [playerId],
+  )
+
   useEffect(() => {
     if (!open || !playerId) return
     let alive = true
-    const loadFriends = () =>
-      api
-        .friends(playerId)
-        .then((res) => {
-          if (alive) setFriends(res.friends)
-        })
-        .catch(() => {
-          if (alive) setFriends((cur) => cur ?? []) // сеть моргнула — ждём полла
-        })
     const loadPlayers = () =>
       api
         .players(playerId)
         .then((res) => {
           if (alive) setPlayers(res.players)
         })
-        .catch(() => {
-          if (alive) setPlayers((cur) => cur ?? null)
-        })
+        .catch(() => undefined)
     loadFriends()
     loadPlayers()
-    const friendsTimer = window.setInterval(loadFriends, 10_000)
+    const friendsTimer = window.setInterval(() => void loadFriends(true), 10_000)
     const playersTimer = window.setInterval(loadPlayers, 15_000)
     return () => {
       alive = false
       window.clearInterval(friendsTimer)
       window.clearInterval(playersTimer)
     }
-  }, [open, playerId])
+  }, [open, playerId, loadFriends])
 
-  const patchPlayer = (id: string, patch: { isFriend?: boolean }) => {
+  const patchPlayer = (id: string, patch: { isFriend?: boolean; requestState?: PlayerListItem['requestState'] }) => {
     setPlayers((cur) => (cur ? cur.map((p) => (p.id === id ? { ...p, ...patch } : p)) : cur))
   }
 
-  const addFriend = async (usernameRaw?: string) => {
-    const username = (usernameRaw ?? login).trim()
-    if (!username || adding || !playerId) return
+  // Отправить заявку: по id из списка игроков или по логину из поля ввода
+  const sendRequest = async (opts?: { friendId?: string; usernameRaw?: string }) => {
+    const username = (opts?.usernameRaw ?? login).trim()
+    if (!opts?.friendId && !username) return
+    if (adding || !playerId) return
     setAdding(true)
     try {
-      const res = await api.addFriend(playerId, username)
-      setFriends((cur) => {
-        const list = (cur ?? []).filter((f) => f.id !== res.friend.id)
-        return [res.friend, ...list]
-      })
-      patchPlayer(res.friend.id, { isFriend: true })
-      setLogin('')
-      toast({ title: 'Друг добавлен', description: `${res.friend.name} — теперь видно, кто онлайн и чем занят` })
+      const res = await api.requestFriend({ playerId, friendId: opts?.friendId, username: username || undefined })
+      setOutgoing((cur) => [...cur, res.request])
+      if (opts?.friendId) patchPlayer(opts.friendId, { requestState: 'sent' })
+      if (!opts?.friendId) setLogin('')
+      toast({ title: 'Заявка отправлена', description: res.message.replace(/^Заявка отправлена:\s*/, '') })
+      void loadFriends(true)
+      onBadgeRefresh?.()
     } catch (e) {
       toast({
-        title: e instanceof Error ? e.message : 'Не удалось добавить друга',
+        title: e instanceof Error ? e.message : 'Не удалось отправить заявку',
         variant: 'destructive',
       })
     } finally {
       setAdding(false)
+    }
+  }
+
+  // Принять заявку (из раздела «Заявки» или по ✓ в списке игроков)
+  const acceptRequest = async (requestId: string, playerHint?: { id: string; name: string }) => {
+    if (!playerId) return
+    try {
+      const res = await api.acceptFriendRequest(playerId, requestId)
+      setIncoming((cur) => cur.filter((r) => r.id !== requestId))
+      if (playerHint) patchPlayer(playerHint.id, { isFriend: true, requestState: 'none' })
+      setFriends((cur) => {
+        const list = (cur ?? []).filter((f) => f.id !== res.friend.id)
+        return [res.friend, ...list]
+      })
+      void loadFriends(true)
+      onBadgeRefresh?.()
+      toast({ title: 'Теперь вы друзья', description: res.message })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось принять заявку',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  // Отклонить заявку
+  const declineRequest = async (requestId: string) => {
+    if (!playerId) return
+    try {
+      await api.declineFriendRequest(playerId, requestId)
+      setIncoming((cur) => cur.filter((r) => r.id !== requestId))
+      onBadgeRefresh?.()
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось отклонить заявку',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  // Отозвать свою заявку
+  const cancelRequest = async (requestId: string, playerHint?: { id: string }) => {
+    if (!playerId) return
+    try {
+      await api.cancelFriendRequest(playerId, requestId)
+      setOutgoing((cur) => cur.filter((r) => r.id !== requestId))
+      if (playerHint) patchPlayer(playerHint.id, { requestState: 'none' })
+      onBadgeRefresh?.()
+    } catch {
+      // заявка уже решена другой стороной — просто перечитаем
+      void loadFriends(true)
     }
   }
 
@@ -253,6 +525,8 @@ export function FriendsPanel({ open, onClose }: FriendsPanelProps) {
       await api.removeFriend(playerId, f.id)
       setFriends((cur) => (cur ? cur.filter((x) => x.id !== f.id) : cur))
       patchPlayer(f.id, { isFriend: false })
+      void loadFriends(true)
+      onBadgeRefresh?.()
       toast({ title: 'Друг удалён', description: `${f.name} убран из списка` })
     } catch (e) {
       toast({
@@ -283,17 +557,12 @@ export function FriendsPanel({ open, onClose }: FriendsPanelProps) {
               🐸
             </span>
             <span className="truncate">{friendsLabel}</span>
-            <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
-                onlineCount > 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-400'
-              }`}
-            >
-              <span
-                aria-hidden
-                className={`h-2 w-2 rounded-full ${onlineCount > 0 ? 'animate-pulse bg-emerald-500' : 'bg-gray-300'}`}
-              />
-              {onlineCount} онлайн
-            </span>
+            {onlineCount > 0 && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700">
+                <span aria-hidden className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                {onlineCount} онлайн
+              </span>
+            )}
           </h2>
           <button
             type="button"
@@ -305,113 +574,229 @@ export function FriendsPanel({ open, onClose }: FriendsPanelProps) {
           </button>
         </div>
 
-        {/* Добавление друга по логину: Enter тоже работает */}
-        <form
-          className="mb-3 flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void addFriend()
-          }}
-        >
-          <Input
-            value={login}
-            onChange={(e) => setLogin(e.target.value)}
-            placeholder="логин друга"
-            maxLength={24}
-            aria-label="Логин друга"
-            className="h-10 min-w-0 flex-1 rounded-2xl"
-          />
-          <Button
-            type="submit"
-            disabled={!login.trim() || adding}
-            className="h-10 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
-          >
-            {adding ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <UserPlus className="mr-1 h-4 w-4" />} Добавить
-          </Button>
-        </form>
-
-        {/* Друзья */}
-        {friends === null ? (
-          <div className="grid place-items-center py-5 text-teal-500">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </div>
+        {chatPeer ? (
+          /* ── Чат с другом ── */
+          <ChatView playerId={playerId} peer={chatPeer} onBack={() => setChatPeer(null)} />
         ) : (
-          <ul className="space-y-1.5">
-            {friends.length === 0 && (
-              <li className="rounded-2xl bg-teal-50/60 px-3 py-2.5 text-center text-xs font-semibold text-teal-800">
-                Пока никого. Добавьте друга по логину или нажмите «+» в списке всех игроков.
-              </li>
+          <>
+            {/* Добавление друга по логину: Enter тоже работает */}
+            <form
+              className="mb-3 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                void sendRequest()
+              }}
+            >
+              <Input
+                value={login}
+                onChange={(e) => setLogin(e.target.value)}
+                placeholder="логин друга"
+                maxLength={24}
+                aria-label="Логин друга"
+                className="h-10 min-w-0 flex-1 rounded-2xl"
+              />
+              <Button
+                type="submit"
+                disabled={!login.trim() || adding}
+                className="h-10 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
+              >
+                {adding ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <UserPlus className="mr-1 h-4 w-4" />} Заявка
+              </Button>
+            </form>
+
+            {/* ── Заявки (входящие): принять или отклонить ── */}
+            {incoming.length > 0 && (
+              <div className="mb-3">
+                <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-700">
+                  Заявки в друзья
+                  <span className="rounded-full bg-teal-500 px-1.5 py-0.5 text-[10px] font-black text-white">{incoming.length}</span>
+                </h3>
+                <ul className="space-y-1.5">
+                  {incoming.map((r) => (
+                    <PlayerRow
+                      key={r.id}
+                      id={r.player.id}
+                      name={r.player.name}
+                      avatar={r.player.avatar}
+                      online={r.player.online}
+                      lastSeen={r.player.lastSeen}
+                      activityKey={r.player.activityKey}
+                      activityLabel={r.player.activityLabel}
+                      activityFresh={r.player.activityFresh}
+                      isTest={players?.find((p) => p.id === r.player.id)?.isTest}
+                      onOpen={() => openProfile(r.player.id)}
+                      action={
+                        <span className="flex shrink-0 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void acceptRequest(r.id, { id: r.player.id, name: r.player.name })}
+                            aria-label={`Принять заявку от ${r.player.name}`}
+                            title="Принять"
+                            className="rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
+                          >
+                            <Check className="h-4 w-4" aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void declineRequest(r.id)}
+                            aria-label={`Отклонить заявку от ${r.player.name}`}
+                            title="Отклонить"
+                            className="rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                          >
+                            <X className="h-4 w-4" aria-hidden />
+                          </button>
+                        </span>
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
             )}
-            {friends.map((f) => (
-              <PlayerRow
-                key={f.id}
-                id={f.id}
-                name={f.name}
-                avatar={f.avatar}
-                online={f.online}
-                lastSeen={f.lastSeen}
-                activityKey={f.activityKey}
-                activityLabel={f.activityLabel}
-                activityFresh={f.activityFresh}
-                onOpen={() => openProfile(f.id)}
-                action={
-                  <button
-                    type="button"
-                    onClick={() => void removeFriend(f)}
-                    aria-label={`Удалить из друзей ${f.name}`}
-                    title={`Удалить ${f.name} из друзей`}
-                    className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
-                  >
-                    <X className="h-4 w-4" aria-hidden />
-                  </button>
-                }
-              />
-            ))}
-          </ul>
-        )}
 
-        {/* Все игроки: клик — профиль со статами как в топе, «+» — добавить в друзья */}
-        <h3 className="mb-1.5 mt-4 text-xs font-black uppercase tracking-wide text-gray-400">Все игроки</h3>
-        {players === null ? (
-          <div className="grid place-items-center py-4 text-teal-500">
-            <Loader2 className="h-4 w-4 animate-spin" />
-          </div>
-        ) : others.length === 0 ? (
-          <p className="py-2 text-center text-xs font-semibold text-gray-400">Других игроков пока нет</p>
-        ) : (
-          <ul className="space-y-1.5">
-            {others.map((p) => (
-              <PlayerRow
-                key={p.id}
-                id={p.id}
-                name={p.name}
-                avatar={p.avatar}
-                online={p.online}
-                lastSeen={p.lastSeen}
-                activityKey={p.activityKey}
-                activityLabel={p.activityLabel}
-                activityFresh={p.activityFresh}
-                isTest={p.isTest}
-                onOpen={() => openProfile(p.id)}
-                action={
-                  <button
-                    type="button"
-                    onClick={() => void addFriend(p.name)}
-                    aria-label={`Добавить в друзей ${p.name}`}
-                    title={`Добавить ${p.name} в друзья`}
-                    className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
-                  >
-                    <UserPlus className="h-4 w-4" aria-hidden />
-                  </button>
-                }
-              />
-            ))}
-          </ul>
-        )}
-        {players && players.length > 0 && friendIds.size > 0 && (
-          <p className="mt-2 text-center text-[11px] font-semibold text-gray-300">
-            Друзья показаны в списке выше
-          </p>
+            {/* ── Друзья: чат + удаление ── */}
+            <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Друзья</h3>
+            {friends === null ? (
+              <div className="grid place-items-center py-5 text-teal-500">
+                <Loader2 className="h-5 w-5 animate-spin" />
+              </div>
+            ) : (
+              <ul className="space-y-1.5">
+                {friends.length === 0 && (
+                  <li className="rounded-2xl bg-teal-50/60 px-3 py-2.5 text-center text-xs font-semibold text-teal-800">
+                    Пока никого. Отправьте заявку по логину или нажмите «+» в списке всех игроков — друг должен её принять.
+                  </li>
+                )}
+                {friends.map((f) => (
+                  <PlayerRow
+                    key={f.id}
+                    id={f.id}
+                    name={f.name}
+                    avatar={f.avatar}
+                    online={f.online}
+                    lastSeen={f.lastSeen}
+                    activityKey={f.activityKey}
+                    activityLabel={f.activityLabel}
+                    activityFresh={f.activityFresh}
+                    unread={f.unread}
+                    onOpen={() => openProfile(f.id)}
+                    onChat={() => setChatPeer(f)}
+                    action={
+                      <button
+                        type="button"
+                        onClick={() => void removeFriend(f)}
+                        aria-label={`Удалить из друзей ${f.name}`}
+                        title={`Удалить ${f.name} из друзей`}
+                        className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                      >
+                        <X className="h-4 w-4" aria-hidden />
+                      </button>
+                    }
+                  />
+                ))}
+              </ul>
+            )}
+
+            {/* ── Отправленные заявки (ещё не решены) ── */}
+            {outgoing.length > 0 && (
+              <div className="mt-3">
+                <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Ждут ответа</h3>
+                <ul className="space-y-1.5">
+                  {outgoing.map((r) => (
+                    <PlayerRow
+                      key={r.id}
+                      id={r.player.id}
+                      name={r.player.name}
+                      avatar={r.player.avatar}
+                      online={r.player.online}
+                      lastSeen={r.player.lastSeen}
+                      activityKey={r.player.activityKey}
+                      activityLabel={r.player.activityLabel}
+                      activityFresh={r.player.activityFresh}
+                      onOpen={() => openProfile(r.player.id)}
+                      action={
+                        <button
+                          type="button"
+                          onClick={() => void cancelRequest(r.id, { id: r.player.id })}
+                          aria-label={`Отозвать заявку для ${r.player.name}`}
+                          title="Отозвать заявку"
+                          className="flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-1 text-[11px] font-bold text-orange-500 transition hover:bg-orange-100"
+                        >
+                          <Clock className="h-3.5 w-3.5" aria-hidden /> ждем…
+                        </button>
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* ── Все игроки: клик — профиль, «+» — заявка, «✓» — принять встречную ── */}
+            <h3 className="mb-1.5 mt-4 text-xs font-black uppercase tracking-wide text-gray-400">Все игроки</h3>
+            {players === null ? (
+              <div className="grid place-items-center py-4 text-teal-500">
+                <Loader2 className="h-4 w-4 animate-spin" />
+              </div>
+            ) : others.length === 0 ? (
+              <p className="py-2 text-center text-xs font-semibold text-gray-400">Других игроков пока нет</p>
+            ) : (
+              <ul className="space-y-1.5">
+                {others.map((p) => (
+                  <PlayerRow
+                    key={p.id}
+                    id={p.id}
+                    name={p.name}
+                    avatar={p.avatar}
+                    online={p.online}
+                    lastSeen={p.lastSeen}
+                    activityKey={p.activityKey}
+                    activityLabel={p.activityLabel}
+                    activityFresh={p.activityFresh}
+                    isTest={p.isTest}
+                    onOpen={() => openProfile(p.id)}
+                    action={
+                      p.requestState === 'received' ? (
+                        // Встречная заявка: прямо здесь можно принять
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const rid = incoming.find((r) => r.player.id === p.id)?.id
+                            if (rid) void acceptRequest(rid, { id: p.id, name: p.name })
+                          }}
+                          aria-label={`Принять заявку от ${p.name}`}
+                          title="Принять заявку"
+                          className="shrink-0 rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
+                        >
+                          <Check className="h-4 w-4" aria-hidden />
+                        </button>
+                      ) : p.requestState === 'sent' ? (
+                        <span
+                          className="flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-1 text-[11px] font-bold text-orange-400"
+                          title="Заявка отправлена — ждём ответа"
+                        >
+                          <Clock className="h-3.5 w-3.5" aria-hidden />
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void sendRequest({ friendId: p.id })}
+                          aria-label={`Отправить заявку ${p.name}`}
+                          title={`Отправить заявку ${p.name}`}
+                          className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
+                        >
+                          <UserPlus className="h-4 w-4" aria-hidden />
+                        </button>
+                      )
+                    }
+                  />
+                ))}
+              </ul>
+            )}
+            {players && players.length > 0 && friendIds.size > 0 && (
+              <p className="mt-2 text-center text-[11px] font-semibold text-gray-300">
+                Друзья показаны в списке выше
+              </p>
+            )}
+          </>
         )}
       </div>
 

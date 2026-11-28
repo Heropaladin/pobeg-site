@@ -11,11 +11,12 @@ import { FrogView } from './frog-view'
 import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
-import { FriendsPanel, useFriendsOnline } from './friends-panel'
+import { FriendsPanel, useFriendsBadge } from './friends-panel'
 import { GameLogo } from './game-logo'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
+import { useFrogStatusPoll } from '@/lib/frog-status'
 import { restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { restoreContent } from '@/lib/content-backup'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
@@ -61,11 +62,15 @@ export default function App() {
     mode: 'create',
   })
   const { toast } = useToast()
-  // ── Панель «знакомы?» (друзья + все игроки) и лампочка на пилюле ──
+  // ── Панель «знакомы?» (друзья + все игроки) и бейджи на пилюле ──
   const [friendsOpen, setFriendsOpen] = useState(false)
   const profileId = usePlayer((s) => s.profile.id)
-  // Глобальный полл онлайна (15с) — лампочка на пилюле «знакомы?» загорается в пределах одного полла
-  const friendsOnline = useFriendsOnline(profileId)
+  // Глобальный полл (15с): лампочка онлайна друзей, входящие заявки (тост + бейдж),
+  // непрочитанные чаты — всё в одном ответе /api/player/friends
+  const friendsBadge = useFriendsBadge(profileId)
+
+  // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
+  useFrogStatusPoll()
 
   useEffect(() => {
     warmUpVoices()
@@ -87,6 +92,14 @@ export default function App() {
           toast({
             title: 'Аккаунт удалён',
             description: `Профиль «${sync.username}» удалён с сервера — играем без аккаунта. Новый можно создать в Профиле или Настройках.`,
+          })
+        }
+        if (alive && sync?.stalePassword) {
+          // Сохранённый пароль сервер отклонил (сменили на другом устройстве?).
+          // Разлогинили честно — иначе игрок «в аккаунте», а god-режим и вход не работают.
+          toast({
+            title: 'Нужен повторный вход',
+            description: `Пароль аккаунта «${sync.username}» не подошёл. Войдите заново в Настройках → Аккаунт, иначе god-режим тоже не сработает.`,
           })
         }
       } catch {
@@ -240,6 +253,11 @@ export default function App() {
   // «В меню» с экрана смерти «Побега от Оли» — возврат на вкладку «Обучение»
   const exitFrogToMenu = useCallback(() => handleTabChange('study'), [handleTabChange])
 
+  // Обновить бейджи пилюли после действий в панели друзей (приняли/отклонили заявку и т.п.)
+  const refreshFriendsBadge = useCallback(() => {
+    window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
+  }, [])
+
   // Во время матча/лобби мини-игры прячем нижнюю навигацию: игровое окно крупнее,
   // а случайные тапы по вкладкам всё равно заблокированы гейтом
   const hideNav = duelBusy || broccoliBusy
@@ -290,11 +308,18 @@ export default function App() {
           active={tab}
           onTabChange={handleTabChange}
           onOpenFriends={() => setFriendsOpen(true)}
-          friendsOnline={friendsOnline}
+          friendsOnline={friendsBadge.online}
+          friendRequests={friendsBadge.requests}
         />
       )}
       {/* Панель «знакомы?» — плавающая над панелью задач (кроме режима игры во весь экран) */}
-      {!hideNav && !showAuthGate && <FriendsPanel open={friendsOpen} onClose={() => setFriendsOpen(false)} />}
+      {!hideNav && !showAuthGate && (
+        <FriendsPanel
+          open={friendsOpen}
+          onClose={() => setFriendsOpen(false)}
+          onBadgeRefresh={refreshFriendsBadge}
+        />
+      )}
       <AuthScreen
         variant="dialog"
         open={authDialog.open}

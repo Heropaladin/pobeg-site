@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import { PrismaClient } from '@prisma/client'
 import type { Prisma } from '@prisma/client'
 import { db, resolvedDatabasePath } from '@/lib/db'
@@ -556,6 +557,24 @@ async function mergeShopAvatars(candidates: DbCandidate[]): Promise<number> {
               url: String(s.url ?? `avatars/custom/merged-${id}.png`),
               name: String(s.name ?? 'Кастомный аватар'),
               price: Number(s.price) || 500,
+              imageData: String(s.imageData ?? ''),
+              createdAt: toDate(s.createdAt),
+            },
+          })
+          .catch(() => {})
+        n++
+      }
+      // «Свои аватарки» (base64-копии файлов): без переноса при пересоздании базы
+      // файл и копия пропадали вместе — аватарка игрока «скидывалась» на 404
+      for (const s of await rawAll(client, 'CustomAvatar')) {
+        const url = String(s.url ?? '')
+        if (!url) continue
+        if (await db.customAvatar.findUnique({ where: { url } })) continue
+        await db.customAvatar
+          .create({
+            data: {
+              id: String(s.id ?? randomUUID()),
+              url,
               imageData: String(s.imageData ?? ''),
               createdAt: toDate(s.createdAt),
             },

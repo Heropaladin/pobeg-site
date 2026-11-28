@@ -1,6 +1,8 @@
 'use client'
 
+import { useEffect, useState } from 'react'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
+import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
 import { Settings } from 'lucide-react'
 
 export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
@@ -10,16 +12,51 @@ export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'pr
 // Настроек, как просил игрок, и открывает панель друзей.
 const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'top', 'profile']
 
+// ─── Живой значок «Побега» на панели задач ────────────────────────────────────
+// Не кормил(а) — таймер до прихода Оли; покормил(а) — сытая жаба; съели — надгробие.
+function FrogNavIcon() {
+  const state = useFrogStatus((s) => s.state)
+  const [now, setNow] = useState<number | null>(null)
+
+  // Тикаем только пока лягушка жива и не сыта: таймер до полуночи
+  const needTimer = Boolean(state?.exists && state.alive && !state.rationDone)
+  useEffect(() => {
+    if (!needTimer) return
+    const tick = () => setNow(Date.now())
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [needTimer])
+
+  if (!state?.exists) return '🐇' // лягушки нет — обычный значок
+  if (!state.alive) return '⚰️' // съедена Олей — надгробие
+  if (state.rationDone) return '🐸' // сыта и рада — ждёт следующего дня
+  return (
+    <span className="font-mono text-[10px] font-black leading-none tracking-tight text-amber-600 sm:text-[11px]" aria-label="Таймер до прихода Оли">
+      {now === null ? '--:--' : formatNavCountdown(msUntilMidnight(new Date(now)))}
+    </span>
+  )
+}
+
+function formatNavCountdown(ms: number): string {
+  const total = Math.floor(ms / 1000)
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`
+  return `${m}:${String(total % 60).padStart(2, '0')}`
+}
+
 interface BottomNavProps {
   active: Tab
   onTabChange: (tab: Tab) => void
   onOpenFriends: () => void
   friendsOnline: number // сколько друзей онлайн — лампочка на пилюле «знакомы?»
+  friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
 }
 
 // Нижняя навигация. Кнопки настраиваются: видимость/имя/значок — в Настройках
 // («Панель задач»), настройки хранятся на устройстве (zustand persist).
-export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline }: BottomNavProps) {
+export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline, friendRequests }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
   const items = NAV_ORDER.filter((id) => navButtons[id]?.visible !== false).map((id) => ({
@@ -37,6 +74,7 @@ export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline }:
       <div className="nice-scroll mx-auto flex max-w-3xl items-stretch overflow-x-auto px-1">
         {items.map(({ id, label, icon }) => {
           const isActive = active === id
+          const isFrog = id === 'frog'
           return (
             <button
               key={id}
@@ -47,8 +85,8 @@ export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline }:
               }`}
             >
               {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-              <span className="text-xl leading-none" aria-hidden>
-                {icon}
+              <span className="flex h-6 items-center justify-center text-xl leading-none" aria-hidden>
+                {isFrog ? <FrogNavIcon /> : icon}
               </span>
               <span className="max-w-[58px] truncate">{label}</span>
             </button>
@@ -69,24 +107,31 @@ export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline }:
         </button>
 
         {/* «знакомы?» — пилюля с лягушкой (концепт-арт) справа от Настроек.
-            Лампочка загорается, когда хотя бы один друг онлайн. */}
+            Лампочка горит ТОЛЬКО когда кто-то из друзей онлайн (иначе индикатора нет),
+            а красный бейдж показывает входящие заявки в друзья. */}
         {friendsBtn.visible !== false && (
           <button
             onClick={onOpenFriends}
-            aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}`}
+            aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}`}
             className="relative mx-1.5 my-1 flex shrink-0 items-center gap-1.5 self-center rounded-full bg-teal-900 px-3 py-2 text-xs font-black text-white shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95"
           >
             <span className="text-xl leading-none" aria-hidden>
               {friendsBtn.icon}
             </span>
             <span className="max-w-[96px] truncate">{friendsBtn.label}</span>
-            {/* Лампочка: тускло-серая, когда все офлайн; зелёная и светится, когда кто-то онлайн */}
-            <span
-              aria-hidden
-              className={`absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white transition ${
-                lampOn ? 'animate-pulse bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.85)]' : 'bg-gray-300'
-              }`}
-            />
+            {/* Лампочка онлайна друзей: светится только когда кто-то есть в онлайне */}
+            {lampOn && (
+              <span
+                aria-hidden
+                className="absolute -right-0.5 -top-0.5 h-3 w-3 animate-pulse rounded-full border-2 border-white bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.85)]"
+              />
+            )}
+            {/* Бейдж входящих заявок (красный, с числом) */}
+            {friendRequests > 0 && (
+              <span className="absolute -left-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-black text-white">
+                {friendRequests}
+              </span>
+            )}
           </button>
         )}
       </div>

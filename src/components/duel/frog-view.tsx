@@ -17,6 +17,7 @@ import {
   type FrogStateDto,
 } from '@/lib/frog'
 import { FrogDeathScene, FrogScene, OlyaPeek } from './frog-scene'
+import { useFrogStatus } from '@/lib/frog-status'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -211,6 +212,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (!mountedRef.current) return 'ok'
       applyServerStats(res.stats)
       setState(res.state)
+      // Глобальный статус лягушки (значок «Побега» на панели задач) обновляется из игры мгновенно
+      useFrogStatus.getState().setState(res.state)
       captureFrogBackup(profile.id, res.state)
       if (!res.state.exists) {
         setPhase('new')
@@ -298,6 +301,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (!mountedRef.current) return
       applyServerStats(res.stats)
       setState(res.state)
+      useFrogStatus.getState().setState(res.state)
       captureFrogBackup(profile.id, res.state)
       setPhase('game')
       setCelebrate(null)
@@ -335,6 +339,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (res.stats) applyServerStats(res.stats)
       if (res.state) {
         setState(res.state)
+        // Значок на панели задач: сытая жаба/надгробие меняются сразу после кормления
+        useFrogStatus.getState().setState(res.state)
         captureFrogBackup(profile.id, res.state)
       }
       applyFeedResult(res.status, res.message, res.state)
@@ -452,6 +458,12 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 <p className="mt-2 text-center text-sm font-bold text-amber-200 sm:text-base">
                   Оля настигла и съела лягушку! Она погибла от кринжа…
                 </p>
+                {/* Реплика Ольги у надгробия (как на референсе) */}
+                <div className="relative mx-auto mt-3 max-w-[95%] rounded-2xl border-2 border-amber-200/70 bg-[#f7f1df] px-4 py-2.5 text-center shadow-[0_6px_20px_rgba(0,0,0,0.45)]">
+                  <span className="absolute -bottom-2 left-8 h-4 w-4 rotate-45 border-b-2 border-r-2 border-amber-200/70 bg-[#f7f1df]" aria-hidden />
+                  <p className="text-sm font-black text-[#5a4632] sm:text-base">«Я всегда мечтала о такой лягушке!»</p>
+                  <p className="mt-0.5 text-[11px] font-bold text-[#8a7358]">— Оля, забирая лягушку себе</p>
+                </div>
                 <div className="mt-4 space-y-1.5 rounded-xl border border-slate-400/20 bg-slate-800/60 p-3.5 text-sm">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-slate-300">Прожито дней:</span>
@@ -558,13 +570,16 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
       {/* ── Верхние панели: таймер + прогресс ── */}
       <div className="absolute left-0 right-0 top-0 z-20 flex flex-wrap items-start gap-2 p-3 sm:gap-3 sm:p-4 lg:right-[324px]">
-        {/* Таймер до прихода Оли */}
+        {/* Таймер: до прихода Оли, а после выполненного рациона — до следующего дня
+            (лягушка уже сбежала, Оля не придёт — осталось дождаться новой нормы) */}
         <div
           className={`shrink-0 rounded-xl border-sky-400/40 px-3 py-1.5 sm:px-4 sm:py-2 ${PANEL}`}
           style={{ boxShadow: 'inset 0 0 0 2px rgba(56,189,248,0.14), 0 8px 24px rgba(0,0,0,0.5)' }}
         >
           <div className="flex items-center gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-wide text-sky-200/90 sm:text-[11px]">До прихода Оли</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide text-sky-200/90 sm:text-[11px]">
+              {rationDone ? 'До следующего дня' : 'До прихода Оли'}
+            </span>
             <span className="rounded-full bg-sky-500/25 px-2 py-0.5 text-[10px] font-black text-sky-100">День {state.dayNumber}</span>
           </div>
           <div className="frog-timer-glow font-mono text-2xl font-black tabular-nums text-cyan-300 sm:text-3xl">

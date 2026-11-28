@@ -77,6 +77,18 @@ export async function POST(req: NextRequest) {
     }
     await writeFile(path.join(dir, filename), payload)
 
+    // Base64-копия в БД: файл на диске пропадает при пересоздании контейнера/базы
+    // («постоянно скидываются аватарки»), а из копии GET-список сам восстанавливает файл
+    try {
+      await db.customAvatar.upsert({
+        where: { url: `/avatars/custom/${filename}` },
+        create: { url: `/avatars/custom/${filename}`, imageData: `data:${ext === '.gif' ? 'image/gif' : 'image/png'};base64,${payload.toString('base64')}` },
+        update: { imageData: `data:${ext === '.gif' ? 'image/gif' : 'image/png'};base64,${payload.toString('base64')}` },
+      })
+    } catch {
+      // БД недоступна — файл всё равно сохранён на диске
+    }
+
     // Размеры картинки пригодятся в подсказке после загрузки, но не критичны:
     // если sharp не смог распарсить файл — отдаём ответ без width/height.
     const out: { url: string; size: number; width?: number; height?: number } = {
@@ -100,6 +112,29 @@ export async function POST(req: NextRequest) {
 
 export async function GET() {
   const dir = customAvatarsDir()
+  await mkdir(dir, { recursive: true }).catch(() => undefined)
+
+  // Самовосстановление: файлы пропали (пересоздали контейнер/базу), а base64-копии
+  // в БД живы — пишем файлы обратно, чтобы аватарки не «скидывались» на 404
+  try {
+    const copies = await db.customAvatar.findMany()
+    for (const copy of copies) {
+      const filename = copy.url.startsWith('/avatars/custom/') ? path.basename(copy.url) : ''
+      if (!filename || !IMAGE_EXT.has(path.extname(filename).toLowerCase()) || !copy.imageData) continue
+      const filePath = path.join(dir, filename)
+      if (!path.resolve(filePath).startsWith(path.resolve(dir) + path.sep)) continue
+      const exists = await stat(filePath).then(() => true).catch(() => false)
+      if (exists) continue
+      const m = /^data:[^;,]+;base64,(.+)$/.exec(copy.imageData)
+      if (!m) continue
+      const bytes = Buffer.from(m[1], 'base64')
+      if (bytes.length === 0 || bytes.length > MAX_BYTES) continue
+      await writeFile(filePath, bytes).catch(() => undefined)
+    }
+  } catch {
+    // БД недоступна — отдаём что есть на диске
+  }
+
   let entries: Dirent[]
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -150,9 +185,14 @@ export async function DELETE(req: NextRequest) {
       // Файла уже нет — удалять нечего, считаем успехом; остальное — наружу
       if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err
     }
-    // Файла больше нет — товар с этой картинкой обязан уйти из магазина
+    // Файла больше нет — убираем и base64-копию из БД, и товар с этой картинкой
     // (страховка: god-панель убирает его сама, но второй god-сеанс мог
     // пропустить публикацию — иначе в магазине остался бы мёртвый товар).
+    try {
+      await db.customAvatar.deleteMany({ where: { url: `${CUSTOM_PUBLIC_DIR}${filename}` } })
+    } catch {
+      // БД недоступна — файл всё равно удалён, это главное
+    }
     try {
       await db.shopAvatar.deleteMany({ where: { url: `${CUSTOM_PUBLIC_DIR}${filename}` } })
     } catch {

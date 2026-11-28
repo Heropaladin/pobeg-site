@@ -41,7 +41,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [rows, links] = await Promise.all([
+    const [rows, links, sent, got] = await Promise.all([
       db.playerStats.findMany({
         where: { id: { not: playerId } },
         select: PLAYERS_SELECT,
@@ -49,15 +49,28 @@ export async function GET(req: NextRequest) {
         take: 200,
       }),
       db.friendLink.findMany({ where: { playerId }, select: { friendId: true } }),
+      // Заявки, которые я отправил: у строк этих игроков показываем «заявка отправлена»
+      db.friendRequest.findMany({ where: { fromId: playerId }, select: { toId: true } }),
+      // Заявки, которые мне прислали: у строк этих игроков — кнопка «Принять»
+      db.friendRequest.findMany({ where: { toId: playerId }, select: { fromId: true } }),
     ])
 
     const friendIds = new Set(links.map((l) => l.friendId))
+    const sentIds = new Set(sent.map((r) => r.toId))
+    const gotIds = new Set(got.map((r) => r.fromId))
     const nowMs = Date.now()
 
     const players = rows
       .map((r) => {
         const lastSeenMs = r.lastSeen.getTime()
         const activityMs = r.activityAt ? r.activityAt.getTime() : NaN
+        const requestState = friendIds.has(r.id)
+          ? ('none' as const)
+          : gotIds.has(r.id)
+            ? ('received' as const)
+            : sentIds.has(r.id)
+              ? ('sent' as const)
+              : ('none' as const)
         return {
           id: r.id,
           name: r.name,
@@ -70,6 +83,7 @@ export async function GET(req: NextRequest) {
             Boolean(r.activityKey) && Number.isFinite(activityMs) && nowMs - activityMs < ACTIVITY_FRESH_MS,
           isFriend: friendIds.has(r.id),
           isTest: r.isTest,
+          requestState,
         }
       })
       // Сначала кто онлайн, затем по свежести визита; друзья и так видны сверху панели

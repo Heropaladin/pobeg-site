@@ -181,6 +181,10 @@ model PlayerStats {
   isTest         Boolean  @default(false)
   buns           GalinasBun[]
   frog           FrogEscape?
+  sentRequests   FriendRequest[] @relation("requestFrom")
+  gotRequests    FriendRequest[] @relation("requestTo")
+  sentMessages   FriendMessage[] @relation("msgFrom")
+  gotMessages    FriendMessage[] @relation("msgTo")
 
   @@index([rating])
   @@index([totalXp])
@@ -254,6 +258,16 @@ model ShopAvatar {
   createdAt DateTime @default(now())
 }
 
+// Загруженная «своя аватарка» (god-панель): файл в public/avatars/custom/ +
+// base64-копия в БД. Файл на диске пропадает при пересоздании контейнера/базы —
+// GET-список аватарок сам восстанавливает файлы из копии (см. /api/avatar/upload).
+model CustomAvatar {
+  id        String   @id @default(cuid())
+  url       String   @unique // публичный путь «/avatars/custom/<файл>»
+  imageData String   @default("") // копия картинки в base64 (data:…;base64,)
+  createdAt DateTime @default(now())
+}
+
 // Надгробие удалённых аккаунтов: god-режим удаляет профиль навсегда. Серверное
 // восстановление (merge из бэкапов/зеркал других копий базы) сверяется с этой
 // таблицей и НЕ воскрешает удалённые аккаунты — иначе удалённый игрок возвращался
@@ -265,8 +279,9 @@ model DeletedAccount {
   deletedAt DateTime @default(now())
 }
 
-// Ссылка на друга (односторонняя: «я добавил»). Список друзей показывает статус
-// друга: онлайн (lastSeen свежий), «был(а) N времени назад» и текущую активность.
+// Ссылка на друга (двусторонняя: при принятии заявки создаём обе строки).
+// Список друзей показывает статус друга: онлайн (lastSeen свежий),
+// «был(а) N времени назад» и текущую активность.
 model FriendLink {
   id        String   @id @default(cuid())
   playerId  String
@@ -275,6 +290,41 @@ model FriendLink {
 
   @@unique([playerId, friendId])
   @@index([playerId])
+  @@index([friendId])
+}
+
+// Заявка в друзья: игрок прислал — другой должен принять. После принятия обе
+// стороны получают FriendLink (дружба симметрична), заявка удаляется.
+model FriendRequest {
+  id        String      @id @default(cuid())
+  fromId    String
+  from      PlayerStats @relation("requestFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  toId      String
+  to        PlayerStats @relation("requestTo", fields: [toId], references: [id], onDelete: Cascade)
+  status    String      @default("PENDING") // PENDING — ждёт решения (решённые удаляются)
+  message   String      @default("") // необязательная сопроводительная фраза
+  createdAt DateTime    @default(now())
+
+  @@unique([fromId, toId])
+  @@index([toId])
+}
+
+// Личное сообщение между друзьями. readAt — когда получатель прочитал
+// (клиент открывает чат → сервер ставит штамп): непрочитанное считается
+// только с пустым readAt, «скидываются» бейджи при прочтении.
+model FriendMessage {
+  id        String      @id @default(cuid())
+  fromId    String
+  from      PlayerStats @relation("msgFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  toId      String
+  to        PlayerStats @relation("msgTo", fields: [toId], references: [id], onDelete: Cascade)
+  text      String // до 1000 символов, чистится на сервере
+  readAt    DateTime?
+  createdAt DateTime    @default(now())
+
+  @@index([fromId, toId])
+  @@index([toId, readAt])
+  @@index([createdAt])
 }
 
 // Маркер «эпохи» базы: случайный id в единственной строке. Если файл БД пересоздан
