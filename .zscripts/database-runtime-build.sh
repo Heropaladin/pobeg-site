@@ -87,9 +87,15 @@ console.log('эпоха сброшена');
 "
 
 # ─── Гарантия тестового аккаунта «бубочки галлины» / 1234 ─────────────────────
-# Если дев-базы не было (сборка из чистого клона) и сид пустой — создаём аккаунт
-# тем же алгоритмом, что и приложение (scrypt(NFKC, соль, 32) → hex), чтобы вход
-# работал всегда, даже после полной утилизации контейнера платформой.
+# Сид — это СТРАХОВКА первого запуска прода и глубокий фолбэк db.ts: в нём обязан
+# быть ЧИСТЫЙ рабочий аккаунт с валидным логином. Если дев-базы не было (сборка
+# из чистого клона) — создаём аккаунт алгоритмом приложения (scrypt(NFKC, соль, 32)
+# → hex). Если аккаунт пришёл из живой дев-базы ВМЕСТЕ с реальным прогрессом
+# (купленные аватары, пройденные юниты, булочки) — нормализуем его к эталону:
+# сид не должен разносить личный прогресс в новый прод, а верификация ниже
+# требует валидные пустые JSON-колонки. Реальные данные игрока живут в
+# /app/data/custom.db (переживает деплои) и восстанавливаются зеркалами
+# db-persistence.ts — сид им не конкурент.
 echo "🛡️  Проверяем гарантию тестового аккаунта в сиде..."
 bun -e "
 const { Database } = require('bun:sqlite');
@@ -107,7 +113,18 @@ if (!row) {
     console.log('  аккаунт «' + username + '» создан в сиде (пароль 1234)');
   } catch (e) { console.log('  не удалось создать аккаунт: ' + String(e)); }
 } else {
-  console.log('  аккаунт «' + username + '» уже есть в сиде');
+  // Аккаунт существует (снимок живой базы) — сбрасываем прогресс к эталону сида.
+  // Логин/пароль/имя не трогаем: вход обязан работать сразу после деплоя.
+  try {
+    db.prepare(\"UPDATE PlayerStats SET owned='[]', unitsDone='[]', xp=0, totalXp=0, rating=0, wins=0, losses=0, ties=0, streak=0, bestStreak=0, bestSpeedrun=0, weeklyPoints=0, league=0, studyStreak=0, bestStudyStreak=0, bips=0, bunsEarned=0, lastStudyDay='', unitsCompleted=0, wordsLearned=0, mmr=0, rankLeague=0, rankDiv=0, lp=0, demotionShield=0, promoBestOf=0, promoWins=0, promoLosses=0, activityKey='', activityLabel='', activityAt=NULL, avatar='🐔', avatarGen=1, isTest=0 WHERE username = ?\").run(username);
+    // Личный прогресс (булочки, лягушка, дуэльные счёты) в сид не попадает
+    db.prepare('DELETE FROM GalinasBun WHERE playerId = ?').run(row.id);
+    db.prepare('DELETE FROM FrogEscape WHERE playerId = ?').run(row.id);
+    db.prepare('DELETE FROM DuelRivalry WHERE aId = ? OR bId = ?').run(row.id, row.id);
+    db.prepare('DELETE FROM DuelRivalDay WHERE aId = ? OR bId = ?').run(row.id, row.id);
+    db.prepare(\"DELETE FROM FriendLink WHERE playerId = ? OR friendId = ?\").run(row.id, row.id);
+    console.log('  аккаунт «' + username + '» нормализован к эталону сида (прогресс сброшен, логин сохранён)');
+  } catch (e) { console.log('  не удалось нормализовать аккаунт: ' + String(e)); }
 }
 db.close();
 "
