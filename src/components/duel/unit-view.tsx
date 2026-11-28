@@ -10,11 +10,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
 import { playQuestionAudio, playWordAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
+import { useAuthState } from '@/lib/account'
+import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { formatAnswer } from '@/lib/utils'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
-import { Loader2, Music, Pencil, Plus, RotateCcw, Save, Trash2, Volume2, X } from 'lucide-react'
+import { UnitEditor } from './unit-editor'
+import { Loader2, Music, Pencil, Plus, RotateCcw, Save, Settings2, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
@@ -65,6 +68,13 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
   const [error, setError] = useState('')
   const { toast } = useToast()
 
+  // God-режим: кнопка полного редактора юнита видна только владельцу (аккаунт Li)
+  // при включённом переключателе — тот же паттерн, что в profile-view (godActive)
+  const godEnabled = useGodMode((s) => s.enabled)
+  const auth = useAuthState((s) => s.auth)
+  const godActive = godEnabled && isGodAccount(auth?.username)
+  const [editorOpen, setEditorOpen] = useState(false)
+
   const reload = useCallback(() => {
     api
       .getUnit(unitId)
@@ -94,6 +104,21 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
     )
   }
 
+  // Полноэкранная замена контента юнита: редактор для учителя (god-режим)
+  if (editorOpen) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 pb-6">
+        <UnitEditor
+          unitId={unitId}
+          onExit={() => {
+            setEditorOpen(false)
+            reload() // за время правки контент изменился — обновляем страницу юнита
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <button onClick={onBack} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
@@ -104,10 +129,23 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
           <span className="text-3xl" aria-hidden>
             {unit.course.emoji}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <h1 className="truncate text-xl font-black text-gray-900">{unit.title}</h1>
             {unit.subtitle && <p className="truncate text-sm italic text-gray-400">{unit.subtitle}</p>}
           </div>
+          {/* God-режим: компактная кнопка полного редактора юнита */}
+          {godActive && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setEditorOpen(true)}
+              aria-label="Открыть редактор юнита"
+              title="Редактор юнита (god-режим)"
+              className="h-9 shrink-0 rounded-2xl border-teal-200 px-3 font-black text-teal-600 hover:bg-teal-50"
+            >
+              <Settings2 className="mr-1 h-4 w-4" /> Редактор
+            </Button>
+          )}
         </div>
       </div>
 

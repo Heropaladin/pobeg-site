@@ -1,10 +1,14 @@
 // ─── Хук старта сервера ──────────────────────────────────────────────────────
-// При каждом запуске сервера (dev и прод): восстановить игроков из бэкапа,
-// если живая база потеряла их, и снять свежий снапшот базы (db/backups/).
+// При каждом запуске сервера (dev и прод):
+// 1) персистентность: заменить испорченную базу копией, слить данные из зеркал и
+//    бэкапов других копий проекта (защита от «отката до нуля» при ребуте),
+//    разложить свежие зеркала;
+// 2) восстановить игроков из бэкапа, если живая база потеряла их, и снять
+//    почасовой снапшот (db/backups/).
 //
 // ВАЖНО: register() обязан вернуть управление МГНОВЕННО. Next.js ожидает
 // завершения register() до готовности первого HTTP-ответа — тяжёлая рутина
-// (Prisma-клиенты по бэкапам + VACUUM INTO) задерживала старт, и health-check
+// (Prisma-клиенты по копиям + VACUUM INTO) задерживала старт, и health-check
 // деплоя мог не дождаться ответа. Рутина уходит в фон (setTimeout), ошибки
 // изолированы внутри неё.
 export async function register(): Promise<void> {
@@ -12,6 +16,12 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_PHASE === 'phase-production-build') return
   setTimeout(() => {
     void (async () => {
+      try {
+        const { runPersistenceRoutine } = await import('@/lib/server/db-persistence')
+        await runPersistenceRoutine()
+      } catch (error) {
+        console.error('[db-persistence] стартовая рутина упала:', error)
+      }
       try {
         const { runDbBackupRoutine } = await import('@/lib/server/db-backup')
         await runDbBackupRoutine()

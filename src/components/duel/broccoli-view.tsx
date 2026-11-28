@@ -9,6 +9,7 @@ import { BroccoliClient, type BroccoliCreateSettings, type BroccoliLobby } from 
 import { api } from '@/lib/api'
 import { captureBroccoliBackup, restoreBroccoliLists } from '@/lib/broccoli-backup'
 import { levelFromXp, usePlayer } from '@/lib/player'
+import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import type { BroccoliListSummary, CourseWithUnits } from '@/lib/types'
 import { Carrot, Check, Copy, Link2, Loader2, LogOut, Play, Plus, Settings2, Users } from 'lucide-react'
 import { Label } from '@/components/ui/label'
@@ -68,6 +69,8 @@ const RULES = [
 
 export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
   const profile = usePlayer((s) => s.profile)
+  // Task 2-b: пока открыта броуГалли, друзья видят активность «сидит на диете от Галлины»
+  useActivity('broccoli', 'сидит на диете от Галлины')
   const settings = usePlayer((s) => s.settings)
 
   const clientRef = useRef<BroccoliClient | null>(null)

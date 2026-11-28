@@ -119,7 +119,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   if (!unit) return NextResponse.json({ error: 'Юнит не найден' }, { status: 404 })
 
   const steps = unit.steps.length > 0 ? unit.steps.map(toStepItem) : composeFallbackSteps(unit)
-  return NextResponse.json({ unit: { ...unit, steps } })
+  // stepsAreFallback: шаги собраны автоматически из контента, в базе их нет.
+  // Редактор по этому флагу материализует их при первом открытии — иначе создание
+  // первого шага «прятало» бы весь авто-урок (в базе появился бы 1 шаг вместо 7).
+  const stepsAreFallback = unit.steps.length === 0
+  return NextResponse.json({ unit: { ...unit, steps }, stepsAreFallback })
 }
 
 // PATCH /api/units/[id]

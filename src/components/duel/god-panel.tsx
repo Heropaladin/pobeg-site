@@ -115,6 +115,8 @@ export function GodEditPanel({
         const p = usePlayer.getState().profile
         const sync = await api.playerState({ id: p.id, name: p.name, avatar: url })
         onStatsApplied?.(sync.stats)
+        // Task 2-b: топ обновится сразу (leaderboard-view слушает это событие)
+        window.dispatchEvent(new Event('galina:profile-updated'))
       } catch {
         // автосинк подхватит позже
       }

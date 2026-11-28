@@ -4,6 +4,24 @@ import { db } from '@/lib/db'
 const TYPES = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
 
+// ─── Требования к текстовому ответу (Task 2-a) ───
+// requiredTokens приходят в форматах «a|b|c» или «a,b,c» — нормализуем в «a|b|c»
+// (trim + lowercase), чтобы проверка ответа сравнивала их по единым правилам
+function normalizeRequiredTokens(raw: unknown): string {
+  return String(raw ?? '')
+    .split(/[|,]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .join('|')
+    .slice(0, 500)
+}
+
+// minWords: целое ≥ 0 (0 — не проверять)
+function normalizeMinWords(raw: unknown): number {
+  const n = Math.floor(Number(raw) || 0)
+  return Math.min(50, Math.max(0, n))
+}
+
 // POST /api/units/[id]/questions — добавить вопрос
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -52,6 +70,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         audioText,
         audioUrl,
         imageUrl,
+        // Требования к минимуму ответа (смысл имеет только для TEXT_INPUT):
+        // сохраняем как есть — учитель сам решает, где они нужны
+        minWords: normalizeMinWords(body.minWords),
+        requiredTokens: normalizeRequiredTokens(body.requiredTokens),
       },
     })
     return NextResponse.json({ question }, { status: 201 })

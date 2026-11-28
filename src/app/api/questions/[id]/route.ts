@@ -5,6 +5,23 @@ import { db } from '@/lib/db'
 const QUESTION_TYPES = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
 
+// ─── Требования к текстовому ответу (Task 2-a) ───
+// requiredTokens: форматы «a|b|c» или «a,b,c» → нормализуем в «a|b|c» (trim + lowercase)
+function normalizeRequiredTokens(raw: unknown): string {
+  return String(raw ?? '')
+    .split(/[|,]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .join('|')
+    .slice(0, 500)
+}
+
+// minWords: целое ≥ 0 (0 — не проверять)
+function normalizeMinWords(raw: unknown): number {
+  const n = Math.floor(Number(raw) || 0)
+  return Math.min(50, Math.max(0, n))
+}
+
 // DELETE /api/questions/[id]
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -44,6 +61,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       audioUrl?: string
       audioText?: string
       imageUrl?: string
+      minWords?: number
+      requiredTokens?: string
     } = {}
 
     // ── Медиа-поля (строки, '' сбрасывает audioUrl/imageUrl) ──
@@ -87,6 +106,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (body.explanation !== undefined) {
       data.explanation = String(body.explanation ?? '').trim().slice(0, 1000)
     }
+
+    // ── Требования к минимуму ответа (Task 2-a) ──
+    if (body.minWords !== undefined) data.minWords = normalizeMinWords(body.minWords)
+    if (body.requiredTokens !== undefined) data.requiredTokens = normalizeRequiredTokens(body.requiredTokens)
 
     // ── Варианты ответа: массив строк | null (очистить) ──
     let options: string[] | null | undefined

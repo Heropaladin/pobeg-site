@@ -6,7 +6,7 @@ import { QuestionCard } from './question-card'
 import { GameLogo } from './game-logo'
 import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
-import { isTextAnswerCorrect } from './quiz-runner'
+import { evaluateTextAnswerWithRequirements, textRequirementsOf } from '@/lib/answer-match'
 import { sfx } from '@/lib/sound'
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { X } from 'lucide-react'
@@ -186,7 +186,11 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
           disabled={false}
           onSelect={(opt) => settle(opt === q.correctAnswer)}
           onTypedChange={setTyped}
-          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''))}
+          // Спринт: требования учителя учитываются в верности ответа (подсказку не показываем —
+          // в спринте нет экрана разбора, ошибка просто завершает забег)
+          onSubmitTyped={() =>
+            settle(evaluateTextAnswerWithRequirements(typed, q.correctAnswer ?? '', textRequirementsOf(q)).correct)
+          }
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, speechRate)}
         />
       </div>

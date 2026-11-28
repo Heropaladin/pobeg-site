@@ -6,6 +6,8 @@ interface IncomingWord {
   translation?: unknown
   transcription?: unknown
   example?: unknown
+  audioUrl?: unknown
+  kind?: unknown
 }
 
 // POST /api/units/[id]/words — пакетное добавление слов
@@ -20,6 +22,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         translation: String(w.translation ?? '').trim(),
         transcription: String(w.transcription ?? '').trim(),
         example: String(w.example ?? '').trim(),
+        // Свой звук слова (пусто — синтез речи по TTS)
+        audioUrl: String(w.audioUrl ?? '').trim().slice(0, 500),
+        // WORD — слово словаря юнита (идёт в тест слов); PHRASE — фраза-карточка
+        kind: String(w.kind ?? 'WORD') === 'PHRASE' ? 'PHRASE' : 'WORD',
       }))
       .filter((w) => w.term && w.translation)
     if (!clean.length) {

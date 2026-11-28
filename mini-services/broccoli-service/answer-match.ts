@@ -172,3 +172,131 @@ export function isTextAnswerCorrect(typed: string, correctAnswer: string): boole
   }
   return false
 }
+
+// ─── Требования к ответу: минимум слов и обязательные слова (Task 2-a) ────────
+// Синхронизированная копия новой логики из src/lib/answer-match.ts. Сервисы
+// продолжают вызывать isTextAnswerCorrect — поведение дуэлей/брокколи НЕ меняется;
+// функция оставлена здесь (самодостаточная копия) на случай будущих проверок
+// требований к минимуму ответа.
+
+export interface AnswerRequirements {
+  /** Минимальное количество слов в ответе (0/undefined — не проверять) */
+  minWords?: number
+  /** Обязательные слова: достаточно одного из списка (каждое — целым словом) */
+  requiredTokens?: string[]
+}
+
+export interface AnswerEvaluationWithRequirements {
+  correct: boolean
+  strict: boolean
+  matched: string | null
+  requirementsMet: boolean
+  requirementHint?: string
+}
+
+// Русское склонение после числа: 1 слово / 2 слова / 5 слов
+function wordsPluralRu(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'слово'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'слова'
+  return 'слов'
+}
+
+// Слова обязательного токена присутствуют в ответе ЦЕЛЫМИ словами подряд
+// (requiredNorm уже нормализован: «I'm» → «i am» — те же правила, что у ответа)
+function requiredWordsPresent(answerTokens: string[], requiredNorm: string): boolean {
+  const need = requiredNorm.split(/\s+/).filter(Boolean)
+  if (need.length === 0) return true
+  for (let i = 0; i + need.length <= answerTokens.length; i++) {
+    let ok = true
+    for (let j = 0; j < need.length; j++) {
+      if (answerTokens[i + j] !== need[j]) {
+        ok = false
+        break
+      }
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+// Список через запятую с «или» перед последним элементом: „am“, „is“ или „are“
+function joinOrList(items: string[]): string {
+  if (items.length === 1) return items[0]
+  return `${items.slice(0, -1).join(', ')} или ${items[items.length - 1]}`
+}
+
+// Сырой эталон, с которым совпал ответ (первый подходящий вариант)
+function findMatchedAlt(typed: string, correctAnswer: string): string | null {
+  for (const alt of String(correctAnswer ?? '').split('|')) {
+    if (isTextAnswerCorrect(typed, alt)) return alt
+  }
+  return null
+}
+
+// Строгое совпадение без мягких допущений: нормализованные строки равны
+function isStrictMatchLite(typed: string, correctAnswer: string): boolean {
+  const typedNorm = normalizeAnswer(typed)
+  if (!typedNorm) return false
+  for (const alt of String(correctAnswer ?? '').split('|')) {
+    if (typedNorm === normalizeAnswer(alt)) return true
+  }
+  return false
+}
+
+export function evaluateTextAnswerWithRequirements(
+  typed: string,
+  correctAnswer: string,
+  req?: AnswerRequirements,
+): AnswerEvaluationWithRequirements {
+  const correct = isTextAnswerCorrect(typed, correctAnswer)
+  if (!correct) return { correct: false, strict: false, matched: null, requirementsMet: false }
+
+  const minWords = Math.max(0, Math.floor(Number(req?.minWords ?? 0)))
+  const required = (req?.requiredTokens ?? []).map((t) => normalizeAnswer(t)).filter(Boolean)
+  if (minWords === 0 && required.length === 0) {
+    return {
+      correct: true,
+      strict: isStrictMatchLite(typed, correctAnswer),
+      matched: findMatchedAlt(typed, correctAnswer),
+      requirementsMet: true,
+    }
+  }
+
+  // Требования проверяем по нормализованному ответу (краткие формы раскрыты:
+  // «i'm» → «i am», регистр/пунктуация сняты)
+  const tokens = normalizeAnswer(typed).split(/\s+/).filter(Boolean)
+
+  if (minWords > 0 && tokens.length < minWords) {
+    return {
+      correct: false,
+      strict: false,
+      matched: null,
+      requirementsMet: false,
+      requirementHint: `В ответе должно быть минимум ${minWords} ${wordsPluralRu(minWords)} — сейчас ${tokens.length}`,
+    }
+  }
+
+  const missing = required.filter((t) => !requiredWordsPresent(tokens, t))
+  if (required.length > 0 && missing.length === required.length) {
+    const list = missing.map((t) => `„${t}“`)
+    return {
+      correct: false,
+      strict: false,
+      matched: null,
+      requirementsMet: false,
+      requirementHint:
+        required.length === 1
+          ? `В ответе должно быть слово ${list[0]}`
+          : `В ответе должно быть одно из слов: ${joinOrList(list)}`,
+    }
+  }
+
+  return {
+    correct: true,
+    strict: isStrictMatchLite(typed, correctAnswer),
+    matched: findMatchedAlt(typed, correctAnswer),
+    requirementsMet: true,
+  }
+}

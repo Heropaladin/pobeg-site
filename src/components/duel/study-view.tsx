@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
+import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { UnitView } from './unit-view'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits } from '@/lib/types'
@@ -75,6 +76,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const [deleteCourseId, setDeleteCourseId] = useState<string | null>(null)
   const [deleteUnitId, setDeleteUnitId] = useState<string | null>(null)
   const { toast } = useToast()
+
+  // Task 2-b: активность для списка друзей — пока открыт конкретный юнит,
+  // друзья видят «учит <название юнита>» (курс ещё не загрузился — общий «проходит урок»)
+  const activityUnit = courseId && unitId ? courses?.find((c) => c.id === courseId)?.units.find((u) => u.id === unitId) : null
+  useActivity(courseId && unitId ? 'study' : '', activityUnit?.title ? `учит ${activityUnit.title}` : 'проходит урок')
 
   const load = useCallback(() => {
     api

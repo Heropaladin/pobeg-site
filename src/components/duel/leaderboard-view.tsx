@@ -1,8 +1,9 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { api } from '@/lib/api'
+import { Input } from '@/components/ui/input'
+import { api, type FriendDto } from '@/lib/api'
 import { applyServerStats, usePlayer, type PromoState } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
 import { LP_MAX, PROMO_FAIL_LP, promoWinsNeeded } from '@/lib/ranked'
@@ -10,7 +11,8 @@ import { useMounted } from '@/lib/use-mounted'
 import { AvatarView } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { PlayerProfileDialog } from './buns-section'
-import { Crown, Flame, Loader2, RefreshCw, Trophy, Zap } from 'lucide-react'
+import { useToast } from '@/hooks/use-toast'
+import { Crown, Flame, Loader2, RefreshCw, Trophy, UserPlus, Users, X, Zap } from 'lucide-react'
 
 type Mode = 'ranked' | 'rating' | 'xp' | 'bips' | 'bipsBest' | 'units' | 'words'
 
@@ -49,11 +51,213 @@ const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: 'words', label: 'Слова', hint: 'сколько слов выучено в пройденных юнитах' },
 ]
 
+// ─── Друзья (Task 2-b) ─────────────────────────────────────────────────────
+
+// Иконка активности по ключу (frog/study/duel/broccoli/quiz — совпадает с useActivity)
+const ACTIVITY_ICONS: Record<string, string> = {
+  frog: '🐸',
+  study: '📚',
+  duel: '⚔️',
+  broccoli: '🥦',
+  quiz: '🧠',
+}
+
+// «был(а) N назад» по ISO-штампу lastSeen: клиент считает сам, сервер гоняет только дату
+function lastSeenText(iso: string): string {
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return 'давно не заходил(а)'
+  const diff = Date.now() - t
+  if (diff <= 0) return 'онлайн' // часы разошлись — считаем, что только что был
+  const min = Math.floor(diff / 60_000)
+  if (min < 1) return 'только что'
+  if (min < 60) return `был(а) ${min} мин назад`
+  const hours = Math.floor(min / 60)
+  if (hours < 24) return `был(а) ${hours} ч назад`
+  const days = Math.floor(hours / 24)
+  if (days === 1) return 'был(а) вчера'
+  if (days < 7) return `был(а) ${days} дн. назад`
+  // Старше недели — просто дата
+  return `был(а) ${new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}`
+}
+
+// Карточка «Друзья» во вкладке «Топ»: кто онлайн и чем занят.
+// Полл раз в 30 секунд; добавление по логину, удаление — крестиком справа.
+function FriendsCard({ playerId }: { playerId: string }) {
+  const { toast } = useToast()
+  const [friends, setFriends] = useState<FriendDto[] | null>(null)
+  const [login, setLogin] = useState('')
+  const [adding, setAdding] = useState(false)
+
+  const loadFriends = useCallback(() => {
+    api
+      .friends(playerId)
+      .then((res) => setFriends(res.friends))
+      .catch(() => {
+        // Сеть моргнула: при первой загрузке показываем пустой список, иначе тихо ждём полла
+        setFriends((cur) => cur ?? [])
+      })
+  }, [playerId])
+
+  useEffect(() => {
+    if (!playerId) return
+    loadFriends()
+    const timer = window.setInterval(loadFriends, 30_000)
+    return () => window.clearInterval(timer)
+  }, [playerId, loadFriends])
+
+  const addFriend = async () => {
+    const username = login.trim()
+    if (!username || adding) return
+    setAdding(true)
+    try {
+      const res = await api.addFriend(playerId, username)
+      setFriends((cur) => {
+        const list = cur ? cur.filter((f) => f.id !== res.friend.id) : []
+        return [res.friend, ...list]
+      })
+      setLogin('')
+      toast({ title: 'Друг добавлен', description: `${res.friend.name} — теперь видно, кто онлайн и чем занят` })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось добавить друга',
+        variant: 'destructive',
+      })
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  const removeFriend = async (f: FriendDto) => {
+    try {
+      await api.removeFriend(playerId, f.id)
+      setFriends((cur) => (cur ? cur.filter((x) => x.id !== f.id) : cur))
+      toast({ title: 'Друг удалён', description: `${f.name} убран из списка` })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось удалить друга',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  const onlineCount = friends?.filter((f) => f.online).length ?? 0
+
+  return (
+    <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-1.5 text-base font-black text-gray-900">
+          <Users className="h-4.5 w-4.5 text-teal-500" aria-hidden />
+          Друзья
+          {friends && friends.length > 0 && (
+            <span className="rounded-full bg-teal-50 px-2 py-0.5 text-xs font-bold text-teal-700">{friends.length}</span>
+          )}
+        </h2>
+        {onlineCount > 0 && (
+          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" aria-hidden />
+            {onlineCount} онлайн
+          </span>
+        )}
+      </div>
+
+      {/* Добавление по логину: Enter тоже работает */}
+      <form
+        className="mb-3 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void addFriend()
+        }}
+      >
+        <Input
+          value={login}
+          onChange={(e) => setLogin(e.target.value)}
+          placeholder="логин друга"
+          maxLength={24}
+          aria-label="Логин друга"
+          className="h-10 min-w-0 flex-1 rounded-2xl"
+        />
+        <Button
+          type="submit"
+          disabled={!login.trim() || adding}
+          className="h-10 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
+        >
+          {adding ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <UserPlus className="mr-1 h-4 w-4" />} Добавить
+        </Button>
+      </form>
+
+      {friends === null ? (
+        <div className="grid place-items-center py-5 text-teal-500">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : friends.length === 0 ? (
+        <p className="py-3 text-center text-sm font-semibold text-gray-400">
+          Пока нет друзей. Добавьте по логину — увидите, кто онлайн и чем занят
+        </p>
+      ) : (
+        <ul className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto pr-1">
+          {friends.map((f) => (
+            <li key={f.id} className="flex items-center gap-3 rounded-2xl border border-orange-50 bg-white px-3 py-2 transition hover:bg-orange-50/50">
+              <span className="relative shrink-0">
+                <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
+                  <AvatarView avatar={f.avatar} fill={isImageAvatar(f.avatar)} />
+                </span>
+                {f.online && (
+                  <span
+                    className="absolute -bottom-0.5 -right-0.5 h-3 w-3 animate-pulse rounded-full border-2 border-white bg-emerald-500"
+                    title="онлайн"
+                  />
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-black text-gray-900">{f.name}</div>
+                <div className="mt-0.5 text-[11px] font-bold">
+                  {f.online ? (
+                    <span className="inline-flex items-center gap-1 text-emerald-600">
+                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" aria-hidden />
+                      онлайн
+                    </span>
+                  ) : (
+                    <span className="text-gray-400">{lastSeenText(f.lastSeen)}</span>
+                  )}
+                </div>
+                {f.activityFresh && f.activityLabel && (
+                  <div className="mt-1">
+                    <span
+                      className="inline-flex max-w-full items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-bold text-orange-600"
+                      title={f.activityLabel}
+                    >
+                      <span aria-hidden>{ACTIVITY_ICONS[f.activityKey] ?? '✨'}</span>
+                      <span className="truncate">{f.activityLabel}</span>
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void removeFriend(f)}
+                aria-label={`Удалить из друзей ${f.name}`}
+                title={`Удалить ${f.name} из друзей`}
+                className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 // Вкладка «Топ»: дуальные (ранг, рейтинг, опыт) и учебные (бипки, рекорд, юниты, слова) лидерборды
 export function LeaderboardView() {
   const mounted = useMounted()
   const profile = usePlayer((s) => s.profile)
   const [mode, setMode] = useState<Mode>('ranked')
+  // Актуальный режим для слушателей событий (Task 2-b): не добавляем mode в их
+  // зависимости, чтобы тихий синк/событие не дёргали лишнюю перезагрузку при смене режима
+  const modeRef = useRef(mode)
+  modeRef.current = mode
   const [rows, setRows] = useState<Row[] | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -83,14 +287,30 @@ export function LeaderboardView() {
     void load(mode)
   }, [mode, mounted, load])
 
-  // Тихая синхронизация своего профиля (для бейджа ранга и шкалы LP)
+  // Task 2-b: профиль игрока обновился на сервере (кнопка «Сохранить» в профиле,
+  // смена аватара) — сразу перечитываем строки топа, чтобы новые имя/аватар
+  // появились без ожидания следующего синка. load не меняет профиль — цикла нет.
+  useEffect(() => {
+    if (!mounted) return
+    const onProfileUpdated = () => void load(modeRef.current)
+    window.addEventListener('galina:profile-updated', onProfileUpdated)
+    return () => window.removeEventListener('galina:profile-updated', onProfileUpdated)
+  }, [mounted, load])
+
+  // Тихая синхронизация своего профиля (для бейджа ранга и шкалы LP).
+  // Task 2-b: синк мог ДОЛЕТЕТЬ до сервера с новым именем/аватаром (пуш из профиля
+  // был неудачным) — после него тоже перечитываем строки топа. load стабилен и
+  // не меняет profile.name/avatar, поэтому бесконечного цикла не будет.
   useEffect(() => {
     if (!mounted || !profile.id) return
     api
       .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
-      .then((res) => applyServerStats(res.stats))
+      .then((res) => {
+        applyServerStats(res.stats)
+        void load(modeRef.current)
+      })
       .catch(() => undefined)
-  }, [mounted, profile.id, profile.name, profile.avatar])
+  }, [mounted, profile.id, profile.name, profile.avatar, load])
 
   const valueOf = (r: Row) =>
     mode === 'xp'
@@ -129,6 +349,9 @@ export function LeaderboardView() {
         <h1 className="text-2xl font-black text-gray-900">🏆 Таблица лидеров</h1>
         <p className="text-sm text-gray-500">Ранг, рейтинг, опыт, бипки, юниты и слова — 7 способов сравнить прогресс</p>
       </div>
+
+      {/* Task 2-b: Друзья — кто онлайн, чем занят; добавление по логину */}
+      {profile.id && <FriendsCard playerId={profile.id} />}
 
       {/* Мой ранг и прогресс LP */}
       <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">

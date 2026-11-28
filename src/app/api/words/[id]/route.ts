@@ -5,11 +5,21 @@ import { db } from '@/lib/db'
 //  - term, translation, transcription, example — текстовые поля
 //    (в translation варианты перевода можно хранить через «|» — засчитывается любой)
 //  - audioUrl: "/audio/xxx.mp3" — свой звук вместо синтеза речи; "" — убрать аудио
+//  - kind: WORD (слово словаря юнита) | PHRASE (фраза-карточка вокабуляра)
+const WORD_KINDS = ['WORD', 'PHRASE']
+
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
   try {
     const body = (await req.json()) as Record<string, unknown>
-    const data: { term?: string; translation?: string; transcription?: string; example?: string; audioUrl?: string } = {}
+    const data: {
+      term?: string
+      translation?: string
+      transcription?: string
+      example?: string
+      audioUrl?: string
+      kind?: string
+    } = {}
 
     if (body.term !== undefined) {
       const term = String(body.term ?? '').trim().slice(0, 200)
@@ -28,6 +38,13 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
         return NextResponse.json({ error: 'Ожидается поле audioUrl (строка)' }, { status: 400 })
       }
       data.audioUrl = body.audioUrl.trim().slice(0, 500)
+    }
+    if (body.kind !== undefined) {
+      const kind = String(body.kind ?? '')
+      if (!WORD_KINDS.includes(kind)) {
+        return NextResponse.json({ error: 'kind должен быть WORD или PHRASE' }, { status: 400 })
+      }
+      data.kind = kind
     }
 
     if (Object.keys(data).length === 0) {

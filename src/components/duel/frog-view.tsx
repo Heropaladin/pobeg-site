@@ -28,6 +28,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { sfx } from '@/lib/sound'
+import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { BookOpen, Dices, Egg, Loader2, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
@@ -163,6 +164,8 @@ function VocabPanel({
 
 export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const profile = usePlayer((s) => s.profile)
+  // Task 2-b: пока открыт «Побег», друзья видят активность «играет в Побег»
+  useActivity('frog', 'играет в Побег')
   const mountedRef = useRef(true)
   const [phase, setPhase] = useState<Phase>('loading')
   const [state, setState] = useState<FrogStateDto | null>(null)

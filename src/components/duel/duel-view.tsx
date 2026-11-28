@@ -17,6 +17,7 @@ import { emotesForPlayer, FX_STYLES, isImageAvatar, WAGER_OPTIONS } from '@/lib/
 import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
 import { promoWinsNeeded, rankChangeMessage, rankIndexOf, rankShortName, type RankedState } from '@/lib/ranked'
 import { formatAnswer } from '@/lib/utils'
+import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { RankBadge, RankProgress } from './rank-badge'
 import { useToast } from '@/hooks/use-toast'
 import { useMounted } from '@/lib/use-mounted'
@@ -111,6 +112,8 @@ function RivalryLobbyBanner({ opponentId, opponentName }: { opponentId: string; 
 
 export function DuelView({ onBusyChange }: DuelViewProps) {
   const profile = usePlayer((s) => s.profile)
+  // Task 2-b: пока открыта вкладка дуэлей, друзья видят активность «играет дуэль»
+  useActivity('duel', 'играет дуэль')
   const settings = usePlayer((s) => s.settings)
   const updateSettings = usePlayer((s) => s.updateSettings)
   const registerDuel = usePlayer((s) => s.registerDuel)

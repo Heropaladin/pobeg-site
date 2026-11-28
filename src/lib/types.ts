@@ -61,6 +61,10 @@ export interface QuestionItem {
   imageUrl: string
   /** Тег правила для адаптивных пулов (QUIZ с batchSize) — при ошибке показываем правило с этим тегом */
   ruleTag?: string
+  /** Минимум слов ответа (0 — не проверять). Задача учителя в редакторе юнита */
+  minWords?: number
+  /** Обязательные слова через «|» (напр. "am|is|are"): достаточно одного целым словом */
+  requiredTokens?: string
   /** Язык озвучки курса — приходит из /api/questions/by-ids */
   speechLang?: string
 }
@@ -178,6 +182,9 @@ export interface QuizQuestion {
   correctAnswer?: string
   explanation?: string
   ruleTag?: string
+  /** Требования к текстовому ответу (Task 2-a): приходят из полей вопроса */
+  minWords?: number
+  requiredTokens?: string
 }
 
 export interface GeneratedSet {

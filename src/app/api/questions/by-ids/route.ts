@@ -41,6 +41,9 @@ export async function POST(req: NextRequest) {
         explanation: q.explanation,
         audioText: q.audioText,
         audioUrl: q.audioUrl,
+        // Требования к текстовому ответу (Task 2-a) — для проверки на клиенте
+        minWords: q.minWords,
+        requiredTokens: q.requiredTokens,
         speechLang: q.unit?.course?.speechLang || 'es-ES',
       }
     })

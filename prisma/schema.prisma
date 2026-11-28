@@ -96,6 +96,8 @@ model Question {
   audioUrl      String   @default("") // путь к своему аудиофайлу (иначе TTS по audioText)
   imageUrl      String   @default("") // картинка к вопросу (например, лого булочной «Галлины»)
   ruleTag       String   @default("") // тег правила для адаптивных пулов (QUIZ с batchSize): при ошибке показываем это правило
+  minWords      Int      @default(0) // минимальное количество слов ответа (0 — не проверять): требование к минимуму для засчёта
+  requiredTokens String  @default("") // слова, которые ОБЯЗАНЫ быть в ответе, через «|» (пусто — не проверять): напр. "am|is|are" для present continuous
   createdAt     DateTime @default(now())
 
   @@index([unitId])
@@ -171,6 +173,10 @@ model PlayerStats {
   promoBestOf    Int      @default(0) // 0 — серии нет; 3 — Bo3 (дивизион); 5 — Bo5 (лига)
   promoWins      Int      @default(0) // победы в открытой промо-серии
   promoLosses    Int      @default(0) // поражения в открытой промо-серии
+  // ── Текущая активность (для списка друзей): ключ и человекочитаемая подпись ──
+  activityKey    String   @default("") // frog | study | duel | broccoli | quiz | "" — нет активности
+  activityLabel  String   @default("") // напр. «играет в Побег», «учит Юнит 2: Present Continuous»
+  activityAt     DateTime? // когда активность последний раз подтверждалась (heartbeat)
   // ── Тестовый профиль: помечается при ручном тестировании и чистится кнопкой ──
   isTest         Boolean  @default(false)
   buns           GalinasBun[]
@@ -246,6 +252,29 @@ model ShopAvatar {
   // (деплой) файлы public/avatars/custom/ пропадают — аватарку восстанавливаем
   // из клиентского бэкапа вместе с этой копией, и файл пишется обратно на диск.
   createdAt DateTime @default(now())
+}
+
+// Надгробие удалённых аккаунтов: god-режим удаляет профиль навсегда. Серверное
+// восстановление (merge из бэкапов/зеркал других копий базы) сверяется с этой
+// таблицей и НЕ воскрешает удалённые аккаунты — иначе удалённый игрок возвращался
+// бы при каждом перезапуске сервера.
+model DeletedAccount {
+  id        String   @id // playerId удалённого профиля
+  username  String   @default("") // логин на момент удаления (справочно)
+  name      String   @default("") // отображаемое имя на момент удаления (справочно)
+  deletedAt DateTime @default(now())
+}
+
+// Ссылка на друга (односторонняя: «я добавил»). Список друзей показывает статус
+// друга: онлайн (lastSeen свежий), «был(а) N времени назад» и текущую активность.
+model FriendLink {
+  id        String   @id @default(cuid())
+  playerId  String
+  friendId  String
+  createdAt DateTime @default(now())
+
+  @@unique([playerId, friendId])
+  @@index([playerId])
 }
 
 // Маркер «эпохи» базы: случайный id в единственной строке. Если файл БД пересоздан

@@ -10,7 +10,13 @@ import { api } from '@/lib/api'
 import { applyServerStats, BUN_STREAK_AT, bunKind, localDayKey, localTzOffset, usePlayer, type BunDto } from '@/lib/player'
 import { queueStudyDay } from '@/lib/study-day-queue'
 import { useToast } from '@/hooks/use-toast'
-import { evaluateTextAnswer, type AnswerEvaluation } from '@/lib/answer-match'
+import {
+  evaluateTextAnswer,
+  evaluateTextAnswerWithRequirements,
+  textRequirementsOf,
+  type AnswerEvaluation,
+  type AnswerEvaluationWithRequirements,
+} from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import type {
@@ -686,6 +692,7 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     )
   }
 
+  // Вопрос для карточки: у VOCAB_TEST нет требований к минимуму — просто слово/перевод
   const quizQuestion: QuizQuestion = {
     id: q.key,
     type: q.kind === 'EN_RU_CHOICE' ? 'MULTIPLE_CHOICE' : 'TEXT_INPUT',
@@ -771,13 +778,15 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
   const total = questions.length
   const soundOn = settings.sound
 
-  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluationWithRequirements | null = null) => {
     if (phase === 'revealed' || !q) return
+    // Подсказка о требованиях (минимум слов / обязательные слова) — рядом с пояснением
+    const explanation = [q.explanation ?? '', evaluation?.requirementHint].filter(Boolean).join(' ')
     setReveal({
       correct: isCorrect,
       strict: evaluation ? evaluation.strict : true,
       answer: q.correctAnswer ?? '',
-      explanation: q.explanation ?? '',
+      explanation,
       typed: answer,
       evaluation,
     })
@@ -856,7 +865,10 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => {
-            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+            // Проверка с требованиями учителя (минимум слов / обязательные слова);
+            // у вопросов без требований textRequirementsOf вернёт undefined —
+            // функция поведёт себя как обычная evaluateTextAnswer
+            const ev = evaluateTextAnswerWithRequirements(typed, q.correctAnswer ?? '', textRequirementsOf(q))
             settle(ev.correct, typed, ev)
           }}
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
@@ -1047,13 +1059,15 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   const q = queue[index]
   const soundOn = settings.sound
 
-  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
+  const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluationWithRequirements | null = null) => {
     if (phase !== 'answering' || !q) return
+    // Подсказка о требованиях (минимум слов / обязательные слова) — рядом с пояснением
+    const explanation = [q.explanation ?? '', evaluation?.requirementHint].filter(Boolean).join(' ')
     setReveal({
       correct: isCorrect,
       strict: evaluation ? evaluation.strict : true,
       answer: q.correctAnswer ?? '',
-      explanation: q.explanation ?? '',
+      explanation,
       typed: answer,
       evaluation,
     })
@@ -1228,7 +1242,8 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
           }}
           onTypedChange={setTyped}
           onSubmitTyped={() => {
-            const ev = evaluateTextAnswer(typed, q.correctAnswer ?? '')
+            // Проверка с требованиями учителя (минимум слов / обязательные слова)
+            const ev = evaluateTextAnswerWithRequirements(typed, q.correctAnswer ?? '', textRequirementsOf(q))
             settle(ev.correct, typed, ev)
           }}
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, settings.speechRate)}
@@ -1423,6 +1438,9 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
       correctAnswer: q.correctAnswer,
       explanation: q.explanation,
       ruleTag: q.ruleTag,
+      // Требования к текстовому ответу (Task 2-a) — едут в проверку вместе с вопросом
+      minWords: q.minWords,
+      requiredTokens: q.requiredTokens,
       speechLang,
     }),
     [speechLang],

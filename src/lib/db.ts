@@ -42,6 +42,12 @@ function resolveDatabaseUrl(): string {
   return `file:${candidates[0]}`
 }
 
+// Путь к файлу активной базы (без префикса file:). Нужен серверным утилитам
+// (бэкапы, зеркала, восстановление), чтобы работать с той же базой, что и клиент.
+export function resolvedDatabasePath(): string {
+  return resolveDatabaseUrl().replace(/^file:/, '')
+}
+
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }

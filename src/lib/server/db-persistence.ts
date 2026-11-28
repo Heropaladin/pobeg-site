@@ -1,0 +1,658 @@
+import fs from 'fs'
+import path from 'path'
+import { PrismaClient } from '@prisma/client'
+import type { Prisma } from '@prisma/client'
+import { db, resolvedDatabasePath } from '@/lib/db'
+
+// ─── Персистентность базы: зеркала + слияние копий при старте ────────────────
+//
+// Проблема, из-за которой аккаунт «Бубочки Галлины» откатился до нуля без деплоя:
+// платформа песочницы при перезагрузке восстанавливает проект из снимка, который
+// НЕ включает db/custom.db (файл в .gitignore — это защищает прод от затирания
+// дев-копией). Вдобавок дев-сервер в разные сессии запускается из разных копий
+// проекта (/home/z/my-project или /tmp/my-project) — база «жила» то в одной, то в
+// другой, и после ребута оказывалась в копии, которой больше нет. Выглядело как
+// «всё хранилось в кэше и стёрлось при выключении компьютера».
+//
+// Решение — база больше не привязана к одной копии проекта:
+// 1. ЗЕРКАЛА: раз в 10 минут живая база снимается (VACUUM INTO — консистентный
+//    снапшот, безопасен при открытых соединениях) и раскладывается по нескольким
+//    независимым местам: /home/z/my-project/db, /tmp/my-project/db, /tmp/zruntime,
+//    /app/data. Куда бы платформа ни перенесла проект и что бы ни стёрла — хотя бы
+//    одно зеркало с последними данными выживает. Зеркало НИКОГДА не затирает копию,
+//    в которой есть данные, отсутствующие в живой базе (иначе один неудачный запуск
+//    слияния уничтожил бы последний источник).
+// 2. СЛИЯНИЕ: при старте сервера (и раз в 10 минут вместе с зеркалами) сканируем
+//    все известные места (живая база + зеркала + бэкапы) и добавляем в живую базу
+//    то, чего в ней нет: игроков (с их булочками, лягушкой, дуэлями), а если
+//    контент (курсы/юниты) пуст — и его. Игрок с бОльшим totalXp и свежим lastSeen
+//    «побеждает»: прогресс только растёт, поэтому берём самую свежую версию строки.
+//    ВАЖНО: копии читаются «сырыми» SELECT-ами (SELECT * FROM …), а не типизированным
+//    клиентом — старые копии базы имеют старую схему (без свежих колонок), и
+//    PrismaClient.findMany() на них падает с «column does not exist».
+// 3. НАДГРОБИЯ: god-режим при удалении профиля пишет строку в DeletedAccount, и
+//    слияние никогда не воскрешает удалённые аккаунты (иначе удалённый игрок
+//    возвращался бы при каждом перезапуске).
+// 4. ПОРЧА ФАЙЛА: если живая база не читается (сбой диска/обрыв), она убирается в
+//    карантин, а на её место копируется самая полная из копий.
+
+const MIRROR_INTERVAL_MS = 10 * 60 * 1000
+const MAX_CANDIDATES = 16 // сколько копий максимум берём в слияние (свежие первыми)
+
+// Каталоги, в которых может лежать другая копия базы (активная база, зеркала, бэкапы)
+function candidateDirs(): string[] {
+  const dirs = new Set<string>()
+  const add = (p: string | undefined) => {
+    if (p) dirs.add(p)
+  }
+  const active = resolvedDatabasePath()
+  add(path.dirname(active))
+  add(path.join(process.cwd(), 'db'))
+  add('/home/z/my-project/db')
+  add('/tmp/my-project/db')
+  add('/tmp/zruntime')
+  add('/app/data')
+  add(path.join(process.cwd(), '.next', 'standalone', 'db'))
+  return [...dirs]
+}
+
+const ACTIVE_DB = resolvedDatabasePath()
+
+interface DbCandidate {
+  path: string
+  mtime: number
+  source: string // человекочитаемое имя для логов
+}
+
+function listCandidates(): DbCandidate[] {
+  const out: DbCandidate[] = []
+  for (const dir of candidateDirs()) {
+    // зеркало/копия: custom.db в каталоге (не сама активная база)
+    const main = path.join(dir, 'custom.db')
+    try {
+      if (path.resolve(main) !== path.resolve(ACTIVE_DB) && fs.existsSync(main)) {
+        out.push({ path: main, mtime: fs.statSync(main).mtimeMs, source: main })
+      }
+    } catch {
+      // недоступен — пропускаем
+    }
+    // почасовые снапшоты рядом с этой копией
+    const backupsDir = path.join(dir, 'backups')
+    try {
+      if (fs.existsSync(backupsDir)) {
+        for (const f of fs.readdirSync(backupsDir)) {
+          if (!f.endsWith('.db')) continue
+          const full = path.join(backupsDir, f)
+          out.push({ path: full, mtime: fs.statSync(full).mtimeMs, source: full })
+        }
+      }
+    } catch {
+      // нет каталога бэкапов — ок
+    }
+  }
+  return out.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_CANDIDATES)
+}
+
+function openClient(file: string): PrismaClient {
+  return new PrismaClient({ datasourceUrl: `file:${file}`, log: [] })
+}
+
+async function countPlayers(client: PrismaClient): Promise<number> {
+  const rows = await client.$queryRawUnsafe<{ n: bigint }[]>(`SELECT COUNT(*) as n FROM PlayerStats`)
+  return Number(rows[0]?.n ?? 0)
+}
+
+async function sumTotalXp(client: PrismaClient): Promise<number> {
+  try {
+    const rows = await client.$queryRawUnsafe<{ s: bigint | null }[]>(`SELECT SUM(totalXp) as s FROM PlayerStats`)
+    return Number(rows[0]?.s ?? 0)
+  } catch {
+    return 0
+  }
+}
+
+// «Сырое» чтение таблицы: SELECT * возвращает ровно те колонки, что есть в копии.
+// Старые копии не знают новых колонок (activityKey и т.п.) — типизированный
+// findMany() на них падает, поэтому только raw.
+async function rawAll(client: PrismaClient, table: string): Promise<Record<string, unknown>[]> {
+  try {
+    return (await client.$queryRawUnsafe(`SELECT * FROM "${table}"`)) as Record<string, unknown>[]
+  } catch {
+    return [] // таблицы нет в старой копии — считаем пустой
+  }
+}
+
+function toDate(v: unknown, fallback = new Date()): Date {
+  if (v instanceof Date) return v
+  if (typeof v === 'number') return new Date(v)
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v)
+    if (Number.isFinite(n) && n > 0) return new Date(n)
+    const parsed = new Date(v)
+    if (!Number.isNaN(parsed.getTime())) return parsed
+  }
+  return fallback
+}
+
+// Json-колонки: сырой SELECT возвращает строку, типизированный create ждёт объект
+function toJson<T>(v: unknown, fallback: T): T {
+  if (v === null || v === undefined) return fallback
+  if (typeof v === 'string') {
+    try {
+      return JSON.parse(v) as T
+    } catch {
+      return fallback
+    }
+  }
+  return v as T
+}
+
+// Json-поля для Prisma: строка/объект → допустимый InputJsonValue (null недопустим —
+// такие колонки в схеме обязательны, подставляем пустой массив)
+function jsonInput(v: unknown): Prisma.InputJsonValue {
+  const parsed = toJson<unknown>(v, [])
+  return (parsed ?? []) as Prisma.InputJsonValue
+}
+
+// ── Защита от испорченного файла базы ─────────────────────────────────────────
+async function quarantineIfBroken(): Promise<boolean> {
+  try {
+    await countPlayers(db)
+    return false // живая база читается
+  } catch {
+    console.error('[db-persistence] живая база не читается — пробую заменить копией')
+  }
+  const candidates = listCandidates()
+  const best = await pickRichest(candidates)
+  if (!best) return false
+  const stamp = new Date().toISOString().replace(/[:T.]/g, '-')
+  try {
+    fs.renameSync(ACTIVE_DB, `${ACTIVE_DB}.broken-${stamp}`)
+    for (const suffix of ['-wal', '-shm']) {
+      const side = ACTIVE_DB + suffix
+      if (fs.existsSync(side)) {
+        try {
+          fs.renameSync(side, side + `.broken-${stamp}`)
+        } catch {
+          // занят — не критично
+        }
+      }
+    }
+    fs.copyFileSync(best.path, ACTIVE_DB)
+    console.error(`[db-persistence] база заменена копией ${best.source}; старый файл в карантине (.broken-${stamp}). Требуется перезапуск сервера.`)
+    return true
+  } catch (e) {
+    console.error('[db-persistence] не удалось заменить испорченную базу:', e instanceof Error ? e.message : e)
+    return false
+  }
+}
+
+async function pickRichest(candidates: DbCandidate[]): Promise<DbCandidate | null> {
+  let best: { cand: DbCandidate; players: number; xp: number } | null = null
+  for (const cand of candidates) {
+    const client = openClient(cand.path)
+    try {
+      const players = await countPlayers(client)
+      if (players === 0) continue
+      const xp = await sumTotalXp(client)
+      if (!best || players > best.players || (players === best.players && xp > best.xp)) {
+        best = { cand, players, xp }
+      }
+    } catch {
+      // не читается — пропускаем
+    } finally {
+      await client.$disconnect().catch(() => {})
+    }
+  }
+  return best?.cand ?? null
+}
+
+// ── Слияние копий в живую базу ────────────────────────────────────────────────
+// Возвращает число добавленных/обновлённых игроков (для лога).
+async function mergeFromCandidates(): Promise<number> {
+  // 1. Надгробия: union из живой базы и всех кандидатов (удаление могло быть
+  //    в прошлой сессии, когда активной была другая копия базы).
+  const tombstones = new Set<string>()
+  for (const row of await rawAll(db, 'DeletedAccount')) {
+    if (typeof row.id === 'string') tombstones.add(row.id)
+  }
+
+  const livePlayers = await db.playerStats.findMany()
+  const liveById = new Map(livePlayers.map((p) => [p.id, p]))
+  const liveUsernames = new Set(livePlayers.map((p) => p.username).filter(Boolean) as string[])
+  let touched = 0
+  let addedContent = 0
+
+  const candidates = listCandidates()
+
+  // 2. Контент: если в живой базе нет ни одного курса — переносим контент из самой
+  //    полной копии. При живом контенте ничего не трогаем (иначе удалённые юниты
+  //    воскресли бы из старых бэкапов).
+  try {
+    const liveCourses = await db.course.count()
+    if (liveCourses === 0) {
+      addedContent = await mergeContent(candidates)
+    }
+  } catch (e) {
+    console.error('[db-persistence] проверка контента не удалась:', e instanceof Error ? e.message : e)
+  }
+
+  // 3. Игроки и их данные — из каждой копии, свежие первыми.
+  for (const cand of candidates) {
+    if (path.resolve(cand.path) === path.resolve(ACTIVE_DB)) continue
+    const client = openClient(cand.path)
+    try {
+      for (const row of await rawAll(client, 'DeletedAccount')) {
+        if (typeof row.id === 'string') tombstones.add(row.id)
+      }
+      const players = await rawAll(client, 'PlayerStats')
+      if (players.length === 0) continue
+
+      for (const r of players) {
+        const id = typeof r.id === 'string' ? r.id : null
+        if (!id || tombstones.has(id)) continue
+        const candXp = Number(r.totalXp) || 0
+        const candLastSeen = toDate(r.lastSeen, new Date(0))
+        const live = liveById.get(id)
+        if (!live) {
+          // Копируем username только если он не занят другим живым игроком
+          const username = typeof r.username === 'string' && r.username && !liveUsernames.has(r.username) ? r.username : null
+          if (username) liveUsernames.add(username)
+          await db.playerStats.create({ data: playerCreateData(r, username) as Prisma.PlayerStatsUncheckedCreateInput })
+          liveById.set(id, { id, totalXp: candXp, lastSeen: candLastSeen } as never)
+          touched++
+          await mergePlayerBelongings(client, id)
+        } else if (candXp > live.totalXp && candLastSeen.getTime() >= live.lastSeen.getTime() - 60_000) {
+          // Копия с бОльшим XP и не более чем на минуту «старее» — берём её версию
+          // строки (прогресс только растёт; god-правки, снизившие XP, защищены
+          // проверкой lastSeen). username не трогаем: логин — идентичность, а не
+          // статистика.
+          await db.playerStats.update({ where: { id }, data: playerUpdateData(r) as Prisma.PlayerStatsUncheckedUpdateInput })
+          liveById.set(id, { ...live, totalXp: candXp, lastSeen: candLastSeen } as never)
+          touched++
+          await mergePlayerBelongings(client, id)
+        }
+      }
+
+      // Дуэльные счёты и соперничества: добавляем недостающие строки
+      await mergeRivalTables(client)
+    } catch (e) {
+      console.error(`[db-persistence] копия ${cand.source} не подошла:`, e instanceof Error ? e.message || JSON.stringify(e) : e)
+    } finally {
+      await client.$disconnect().catch(() => {})
+    }
+  }
+
+  if (touched > 0) console.log(`[db-persistence] слияние: перенесено/обновлено игроков: ${touched}`)
+  if (addedContent > 0) console.log(`[db-persistence] контент восстановлен из копии: ${addedContent} строк`)
+  return touched
+}
+
+// Строка PlayerStats из сырой копии → данные для create в живой базе.
+// Новые колонки (activityKey и т.п.) в старых копиях отсутствуют — их не задаём,
+// Prisma подставит дефолты из схемы.
+function playerCreateData(r: Record<string, unknown>, username: string | null) {
+  const num = (v: unknown, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d)
+  return {
+    id: String(r.id),
+    username,
+    passwordHash: typeof r.passwordHash === 'string' ? r.passwordHash : '',
+    passwordSalt: typeof r.passwordSalt === 'string' ? r.passwordSalt : '',
+    name: typeof r.name === 'string' && r.name ? r.name : 'Игрок',
+    avatar: typeof r.avatar === 'string' && r.avatar ? r.avatar : '🦙',
+    avatarGen: num(r.avatarGen),
+    xp: num(r.xp),
+    totalXp: num(r.totalXp),
+    rating: num(r.rating),
+    wins: num(r.wins),
+    losses: num(r.losses),
+    ties: num(r.ties),
+    streak: num(r.streak),
+    bestStreak: num(r.bestStreak),
+    bestSpeedrun: num(r.bestSpeedrun),
+    weeklyPoints: num(r.weeklyPoints),
+    league: num(r.league),
+    owned: jsonInput(r.owned ?? []),
+    studyStreak: num(r.studyStreak),
+    bestStudyStreak: num(r.bestStudyStreak),
+    bips: num(r.bips),
+    bunsEarned: num(r.bunsEarned),
+    lastStudyDay: typeof r.lastStudyDay === 'string' ? r.lastStudyDay : '',
+    tzOffsetMinutes: num(r.tzOffsetMinutes),
+    unitsCompleted: num(r.unitsCompleted),
+    wordsLearned: num(r.wordsLearned),
+    unitsDone: jsonInput(r.unitsDone ?? []),
+    weekStart: toDate(r.weekStart),
+    lastSeen: toDate(r.lastSeen),
+    createdAt: toDate(r.createdAt),
+    mmr: num(r.mmr),
+    rankLeague: num(r.rankLeague),
+    rankDiv: num(r.rankDiv),
+    lp: num(r.lp),
+    demotionShield: num(r.demotionShield),
+    promoBestOf: num(r.promoBestOf),
+    promoWins: num(r.promoWins),
+    promoLosses: num(r.promoLosses),
+    isTest: Boolean(r.isTest),
+  }
+}
+
+// Обновление существующего игрока более свежей версией из копии (без username)
+function playerUpdateData(r: Record<string, unknown>) {
+  const data = playerCreateData(r, null) as Record<string, unknown>
+  delete data.id
+  delete data.username
+  delete data.createdAt
+  return data
+}
+
+// Булочки и лягушка конкретного игрока: добавляем недостающие строки.
+async function mergePlayerBelongings(from: PrismaClient, playerId: string): Promise<void> {
+  for (const b of await rawAll(from, 'GalinasBun')) {
+    if (b.playerId !== playerId) continue
+    const id = typeof b.id === 'string' ? b.id : null
+    if (!id) continue
+    const exists = await db.galinasBun.findUnique({ where: { id } })
+    if (exists) continue
+    await db.galinasBun
+      .create({
+        data: {
+          id,
+          playerId,
+          index: Number(b.index) || 0,
+          source: typeof b.source === 'string' ? b.source : 'streak',
+          giftText: typeof b.giftText === 'string' ? b.giftText : '',
+          giftState: typeof b.giftState === 'string' ? b.giftState : 'WISH',
+          giftUpdatedAt: b.giftUpdatedAt ? toDate(b.giftUpdatedAt) : null,
+          createdAt: toDate(b.createdAt),
+        },
+      })
+      .catch(() => {})
+  }
+  for (const f of await rawAll(from, 'FrogEscape')) {
+    if (f.playerId !== playerId) continue
+    const exists = await db.frogEscape.findUnique({ where: { playerId } })
+    if (exists) continue
+    await db.frogEscape
+      .create({
+        data: {
+          playerId,
+          frogName: typeof f.frogName === 'string' && f.frogName ? f.frogName : 'Лягушка',
+          alive: Boolean(f.alive),
+          dayNumber: Number(f.dayNumber) || 1,
+          dailyNorm: Number(f.dailyNorm) || 10,
+          fedToday: Number(f.fedToday) || 0,
+          totalWords: Number(f.totalWords) || 0,
+          escapes: Number(f.escapes) || 0,
+          deaths: Number(f.deaths) || 0,
+          bestTotalWords: Number(f.bestTotalWords) || 0,
+          lastDayKey: typeof f.lastDayKey === 'string' ? f.lastDayKey : '',
+          tzOffsetMinutes: Number(f.tzOffsetMinutes) || 0,
+          fedWords: jsonInput(f.fedWords ?? []),
+          createdAt: toDate(f.createdAt),
+          updatedAt: toDate(f.updatedAt),
+        },
+      })
+      .catch(() => {})
+  }
+}
+
+// Дуэльные таблицы: добавить недостающие строки по ключам
+async function mergeRivalTables(from: PrismaClient): Promise<void> {
+  for (const r of await rawAll(from, 'DuelRivalry')) {
+    const pairKey = typeof r.pairKey === 'string' ? r.pairKey : null
+    if (!pairKey) continue
+    const exists = await db.duelRivalry.findUnique({ where: { pairKey } })
+    if (exists) continue
+    await db.duelRivalry
+      .create({
+        data: {
+          pairKey,
+          aId: String(r.aId ?? ''),
+          bId: String(r.bId ?? ''),
+          startedAt: toDate(r.startedAt),
+          lastDuelAt: toDate(r.lastDuelAt),
+          bunsA: Number(r.bunsA) || 0,
+          bunsB: Number(r.bunsB) || 0,
+          updatedAt: toDate(r.updatedAt),
+        },
+      })
+      .catch(() => {})
+  }
+  for (const d of await rawAll(from, 'DuelRivalDay')) {
+    const id = typeof d.id === 'string' ? d.id : null
+    if (!id) continue
+    const exists = await db.duelRivalDay.findUnique({ where: { id } })
+    if (exists) continue
+    await db.duelRivalDay
+      .create({
+        data: {
+          id,
+          pairKey: String(d.pairKey ?? ''),
+          day: String(d.day ?? ''),
+          aId: String(d.aId ?? ''),
+          bId: String(d.bId ?? ''),
+          aWins: Number(d.aWins) || 0,
+          bWins: Number(d.bWins) || 0,
+          beepGiven: typeof d.beepGiven === 'string' ? d.beepGiven : '',
+          beepAt: d.beepAt ? toDate(d.beepAt) : null,
+          settledAt: d.settledAt ? toDate(d.settledAt) : null,
+        },
+      })
+      .catch(() => {})
+  }
+}
+
+// Контент (курсы, юниты, слова, вопросы, шаги, грамматика, списки брокколи, магазин).
+async function mergeContent(candidates: DbCandidate[]): Promise<number> {
+  let bestClient: PrismaClient | null = null
+  let bestSource = ''
+  let bestUnits = -1
+  for (const cand of candidates) {
+    const client = openClient(cand.path)
+    try {
+      const units = await client.unit.count()
+      if (units > bestUnits) {
+        if (bestClient) await bestClient.$disconnect().catch(() => {})
+        bestClient = client
+        bestSource = cand.source
+        bestUnits = units
+        continue
+      }
+    } catch {
+      // не читается
+    }
+    await client.$disconnect().catch(() => {})
+  }
+  if (!bestClient || bestUnits === 0) return 0
+
+  let n = 0
+  try {
+    for (const c of await rawAll(bestClient, 'Course')) {
+      const id = String(c.id ?? '')
+      if (!id || (await db.course.findUnique({ where: { id } }))) continue
+      await db.course.create({ data: { id, name: String(c.name ?? 'Курс'), emoji: String(c.emoji ?? '🌍'), speechLang: String(c.speechLang ?? 'en-US'), description: String(c.description ?? ''), order: Number(c.order) || 0, createdAt: toDate(c.createdAt) } }).catch(() => {})
+      n++
+    }
+    for (const u of await rawAll(bestClient, 'Unit')) {
+      const id = String(u.id ?? '')
+      if (!id || (await db.unit.findUnique({ where: { id } }))) continue
+      await db.unit.create({ data: { id, courseId: String(u.courseId ?? ''), title: String(u.title ?? 'Юнит'), subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
+      n++
+    }
+    for (const s of await rawAll(bestClient, 'LessonStep')) {
+      const id = String(s.id ?? '')
+      if (!id || (await db.lessonStep.findUnique({ where: { id } }))) continue
+      await db.lessonStep.create({ data: { id, unitId: String(s.unitId ?? ''), order: Number(s.order) || 0, kind: String(s.kind ?? 'THEORY'), title: String(s.title ?? ''), subtitle: String(s.subtitle ?? ''), body: jsonInput(s.body ?? {}) } }).catch(() => {})
+      n++
+    }
+    for (const w of await rawAll(bestClient, 'Word')) {
+      const id = String(w.id ?? '')
+      if (!id || (await db.word.findUnique({ where: { id } }))) continue
+      await db.word.create({ data: { id, unitId: String(w.unitId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), transcription: String(w.transcription ?? ''), example: String(w.example ?? ''), audioUrl: String(w.audioUrl ?? ''), kind: String(w.kind ?? 'WORD'), order: Number(w.order) || 0 } }).catch(() => {})
+      n++
+    }
+    for (const g of await rawAll(bestClient, 'GrammarRule')) {
+      const id = String(g.id ?? '')
+      if (!id || (await db.grammarRule.findUnique({ where: { id } }))) continue
+      await db.grammarRule.create({ data: { id, unitId: String(g.unitId ?? ''), title: String(g.title ?? ''), explanation: String(g.explanation ?? ''), examples: jsonInput(g.examples ?? []), order: Number(g.order) || 0 } }).catch(() => {})
+      n++
+    }
+    for (const q of await rawAll(bestClient, 'Question')) {
+      const id = String(q.id ?? '')
+      if (!id || (await db.question.findUnique({ where: { id } }))) continue
+      await db.question
+        .create({
+          data: {
+            id,
+            unitId: String(q.unitId ?? ''),
+            type: String(q.type ?? 'TEXT_INPUT'),
+            topic: String(q.topic ?? 'VOCABULARY'),
+            prompt: String(q.prompt ?? ''),
+            options: (toJson<string[] | null>(q.options, null) ?? undefined) as Prisma.InputJsonValue | undefined,
+            correctAnswer: String(q.correctAnswer ?? ''),
+            explanation: String(q.explanation ?? ''),
+            audioText: String(q.audioText ?? ''),
+            audioUrl: String(q.audioUrl ?? ''),
+            imageUrl: String(q.imageUrl ?? ''),
+            ruleTag: String(q.ruleTag ?? ''),
+            minWords: Number(q.minWords) || 0,
+            requiredTokens: String(q.requiredTokens ?? ''),
+            createdAt: toDate(q.createdAt),
+          },
+        })
+        .catch(() => {})
+      n++
+    }
+    for (const l of await rawAll(bestClient, 'BroccoliList')) {
+      const id = String(l.id ?? '')
+      if (!id || (await db.broccoliList.findUnique({ where: { id } }))) continue
+      await db.broccoliList.create({ data: { id, name: String(l.name ?? ''), emoji: String(l.emoji ?? '🥦'), createdAt: toDate(l.createdAt), updatedAt: toDate(l.updatedAt) } }).catch(() => {})
+      n++
+    }
+    for (const w of await rawAll(bestClient, 'BroccoliWord')) {
+      const id = String(w.id ?? '')
+      if (!id || (await db.broccoliWord.findUnique({ where: { id } }))) continue
+      await db.broccoliWord.create({ data: { id, listId: String(w.listId ?? ''), term: String(w.term ?? ''), translation: String(w.translation ?? ''), altTranslations: String(w.altTranslations ?? ''), order: Number(w.order) || 0 } }).catch(() => {})
+      n++
+    }
+    for (const s of await rawAll(bestClient, 'ShopAvatar')) {
+      const id = String(s.id ?? '')
+      if (!id || (await db.shopAvatar.findUnique({ where: { id } }))) continue
+      await db.shopAvatar.create({ data: { id, url: String(s.url ?? `avatars/custom/merged-${id}.png`), name: String(s.name ?? 'Кастомный аватар'), price: Number(s.price) || 500, imageData: String(s.imageData ?? ''), createdAt: toDate(s.createdAt) } }).catch(() => {})
+      n++
+    }
+    console.log(`[db-persistence] контент взят из ${bestSource}`)
+  } catch (e) {
+    console.error('[db-persistence] перенос контента прерван:', e instanceof Error ? e.message : e)
+  } finally {
+    await bestClient.$disconnect().catch(() => {})
+  }
+  return n
+}
+
+// Есть ли в копии данные, которых нет в живой базе (и которые слияние бы перенесло)?
+// Если да — зеркало эту копию НЕ затирает.
+async function copyHasUnmergedData(copy: string): Promise<boolean> {
+  const client = openClient(copy)
+  try {
+    const tombstones = new Set<string>()
+    for (const row of await rawAll(client, 'DeletedAccount')) {
+      if (typeof row.id === 'string') tombstones.add(row.id)
+    }
+    for (const row of await rawAll(db, 'DeletedAccount')) {
+      if (typeof row.id === 'string') tombstones.add(row.id)
+    }
+    const livePlayers = await db.playerStats.findMany()
+    const liveById = new Map(livePlayers.map((p) => [p.id, p]))
+    for (const r of await rawAll(client, 'PlayerStats')) {
+      const id = typeof r.id === 'string' ? r.id : null
+      if (!id || tombstones.has(id)) continue
+      const live = liveById.get(id)
+      if (!live) return true
+      const candXp = Number(r.totalXp) || 0
+      const candLastSeen = toDate(r.lastSeen, new Date(0))
+      if (candXp > live.totalXp && candLastSeen.getTime() >= live.lastSeen.getTime() - 60_000) return true
+    }
+    return false
+  } catch {
+    return false // нечитаемую копию затирать можно — данных из неё всё равно не достать
+  } finally {
+    await client.$disconnect().catch(() => {})
+  }
+}
+
+// ── Зеркала: раскладываем снапшот живой базы по независимым местам ────────────
+async function mirrorOnce(): Promise<void> {
+  if (!fs.existsSync(ACTIVE_DB)) return
+  const targets = candidateDirs().filter((d) => path.resolve(d) !== path.dirname(path.resolve(ACTIVE_DB)))
+  for (const dir of targets) {
+    try {
+      const target = path.join(dir, 'custom.db')
+      // Защита: не затираем копию, в которой есть неперенесённые данные
+      if (fs.existsSync(target) && (await copyHasUnmergedData(target))) {
+        console.warn(`[db-persistence] зеркало пропущено, в копии есть неперенесённые данные: ${target}`)
+        continue
+      }
+      fs.mkdirSync(dir, { recursive: true })
+      const tmp = path.join(dir, `.custom-mirror-${process.pid}.tmp`)
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // не было
+      }
+      await db.$queryRawUnsafe(`VACUUM INTO '${tmp}'`)
+      fs.renameSync(tmp, target)
+      // Старые WAL-файлы чужой версии базы больше неактуальны — убираем, чтобы
+      // следующий открывший не применил их к новому файлу.
+      for (const suffix of ['-wal', '-shm']) {
+        try {
+          fs.unlinkSync(target + suffix)
+        } catch {
+          // не было
+        }
+      }
+    } catch {
+      // каталог не записываем (например /app в песочнице) — зеркала в остальных местах хватит
+    }
+  }
+}
+
+const ROUTINE_KEY = '__galinaDbPersistenceRoutine'
+
+/** Запускается один раз при старте сервера (src/instrumentation.ts). */
+export async function runPersistenceRoutine(): Promise<void> {
+  const g = globalThis as Record<string, unknown>
+  if (g[ROUTINE_KEY]) return // уже запущено (переживает hot-reload)
+  g[ROUTINE_KEY] = true
+
+  const quarantined = await quarantineIfBroken().catch(() => false)
+  if (quarantined) return // база заменена — ждём перезапуск сервера
+
+  try {
+    await mergeFromCandidates()
+  } catch (e) {
+    console.error('[db-persistence] слияние не удалось:', e instanceof Error ? e.message : e)
+  }
+  try {
+    await mirrorOnce()
+  } catch (e) {
+    console.error('[db-persistence] зеркала не удались:', e instanceof Error ? e.message : e)
+  }
+
+  const timer = setInterval(() => {
+    void (async () => {
+      try {
+        await mergeFromCandidates()
+      } catch {
+        // слияние не удалось — зеркала всё равно обновим (защита копий включена)
+      }
+      try {
+        await mirrorOnce()
+      } catch {
+        // попробуем в следующий раз
+      }
+    })()
+  }, MIRROR_INTERVAL_MS)
+  if (typeof timer.unref === 'function') timer.unref()
+}

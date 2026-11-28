@@ -8,6 +8,8 @@ import type {
   WordItem,
   QuestionTopic,
   QuestionType,
+  LessonStepItem,
+  LessonStepKind,
   BroccoliListSummary,
   BroccoliListDetail,
 } from './types'
@@ -15,6 +17,7 @@ import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player
 import type { RivalrySummary } from './server/rivalry'
 import type { FrogFeedStatus, FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
+import type { CustomShopAvatar } from './shop'
 import {
   captureStatsBackup,
   captureBunsBackup,
@@ -33,7 +36,7 @@ export function setContentChangedHook(fn: () => void): void {
 }
 
 // URL-префиксы мутирующих контент-эндпоинтов (после успешного вызова — снапшот)
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|words|grammar|questions|import|content\/restore)/
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|import|content\/restore)/
 // Только-чтение POST-эндпоинты, которые не меняют контент
 const CONTENT_READONLY_POST = new Set(['/api/questions/by-ids'])
 
@@ -94,7 +97,7 @@ export const api = {
   createUnit: (courseId: string, data: { title: string; subtitle?: string }) =>
     json<{ unit: { id: string } }>(`/api/courses/${courseId}/units`, { method: 'POST', body: JSON.stringify(data) }),
 
-  getUnit: (id: string) => json<{ unit: UnitDetail }>(`/api/units/${id}`),
+  getUnit: (id: string) => json<{ unit: UnitDetail; stepsAreFallback?: boolean }>(`/api/units/${id}`),
 
   updateUnit: (id: string, data: { title?: string; subtitle?: string }) =>
     json<{ unit: { id: string } }>(`/api/units/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
@@ -110,7 +113,7 @@ export const api = {
   deleteWord: (id: string) => json<{ ok: boolean }>(`/api/words/${id}`, { method: 'DELETE' }),
 
   // Правка слова: текстовые поля + аудио (свой звук вместо синтеза речи, '' — убрать)
-  updateWord: (id: string, data: { term?: string; translation?: string; transcription?: string; example?: string; audioUrl?: string }) =>
+  updateWord: (id: string, data: { term?: string; translation?: string; transcription?: string; example?: string; audioUrl?: string; kind?: string }) =>
     json<{ word: unknown }>(`/api/words/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Правка вопроса: все поля редактора (тип/тема/текст/варианты/эталон/пояснение) + медиа.
@@ -127,6 +130,10 @@ export const api = {
       audioUrl?: string
       audioText?: string
       imageUrl?: string
+      ruleTag?: string
+      // Требования к текстовому ответу (Task 2-a): минимум слов и обязательные слова
+      minWords?: number
+      requiredTokens?: string
     },
   ) => json<{ question: unknown }>(`/api/questions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
@@ -190,6 +197,10 @@ export const api = {
       audioText?: string
       audioUrl?: string
       imageUrl?: string
+      ruleTag?: string
+      // Требования к текстовому ответу (Task 2-a): минимум слов и обязательные слова
+      minWords?: number
+      requiredTokens?: string
     },
   ) =>
     json<{ question: QuestionItem }>(`/api/units/${unitId}/questions`, {
@@ -537,6 +548,86 @@ export const api = {
       '/api/frog/feed',
       { method: 'POST', body: JSON.stringify(data) },
     ),
+
+  // ─── Друзья и активность (Task 2-b) ───────────────────────────────────────
+
+  // Список друзей: онлайн-статус, lastSeen (ISO) и свежая активность каждого.
+  // «был(а) N назад» клиент считает сам из lastSeen — текст с сервера не гоняем.
+  friends: (playerId: string) =>
+    json<{ friends: FriendDto[]; friendCount: number }>(
+      `/api/player/friends?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  // Добавить друга по логину (нормализация логина — на сервере)
+  addFriend: (playerId: string, username: string) =>
+    json<{ ok: boolean; friend: FriendDto }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'add', username }),
+    }),
+
+  // Удалить друга по id (только свои ссылки; удаление — POST action:'remove')
+  removeFriend: (playerId: string, friendId: string) =>
+    json<{ ok: boolean }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'remove', friendId }),
+    }),
+
+  // Подтвердить текущую активность ('' — сбросить): сердцебиение хука useActivity
+  setActivity: (playerId: string, key: string, label: string) =>
+    json<{ ok: boolean }>('/api/player/activity', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, key, label }),
+    }),
+
+  // ─── Редактор юнитов (Task 2-a) ───────────────────────────────────────────
+
+  // Список шагов урока юнита (в порядке order сверху вниз)
+  getUnitSteps: (unitId: string) => json<{ steps: LessonStepItem[] }>(`/api/units/${unitId}/steps`),
+
+  // Создать шаг урока: { kind, title, subtitle?, body? } — без order ставится последним
+  createStep: (unitId: string, data: { kind: LessonStepKind; title: string; subtitle?: string; body?: unknown }) =>
+    json<{ step: LessonStepItem }>(`/api/units/${unitId}/steps`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Правка шага: title / subtitle / kind / body (JSON, структура зависит от kind)
+  updateStep: (id: string, data: { kind?: LessonStepKind; title?: string; subtitle?: string; body?: unknown }) =>
+    json<{ step: LessonStepItem }>(`/api/steps/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  // Удалить шаг урока
+  deleteStep: (id: string) => json<{ ok: boolean }>(`/api/steps/${id}`, { method: 'DELETE' }),
+
+  // Порядок шагов: ids сверху вниз — каждый шаг получит order = индекс в списке
+  reorderSteps: (unitId: string, ids: string[]) =>
+    json<{ ok: boolean }>(`/api/units/${unitId}/steps/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    }),
+
+  // Правка правила грамматики: заголовок, объяснение, примеры [{ text, translation }]
+  updateGrammar: (
+    id: string,
+    data: { title?: string; explanation?: string; examples?: { text: string; translation: string }[] },
+  ) =>
+    json<{ rule: GrammarItem }>(`/api/grammar/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    }),
+}
+
+// ─── Друзья и активность (Task 2-b): типы ─────────────────────────────────────
+
+// Друг в списке друзей (форма ответа GET/POST /api/player/friends)
+export interface FriendDto {
+  id: string
+  name: string
+  avatar: string
+  online: boolean // lastSeen свежее 3 минут
+  lastSeen: string // ISO — «был(а) N назад» клиент считает сам
+  activityKey: string // frog | study | duel | broccoli | quiz | ''
+  activityLabel: string // напр. «играет в Побег», «учит Юнит 2…»
+  activityFresh: boolean // активность подтверждалась менее 15 минут назад
 }
 
 export function distributionToPayload(distribution: Partial<Record<QuestionTopic, number>>) {

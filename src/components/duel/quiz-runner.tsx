@@ -12,7 +12,7 @@ import { api } from '@/lib/api'
 import { applyServerStats, usePlayer } from '@/lib/player'
 import { X } from 'lucide-react'
 
-import { isTextAnswerCorrect } from '@/lib/answer-match'
+import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, textRequirementsOf } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 
 // Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
@@ -75,7 +75,7 @@ function QuizStep({
   const deadlineRef = useRef(Date.now() + timePerQuestion * 1000)
 
   const settle = useCallback(
-    (isCorrect: boolean, answer: string) => {
+    (isCorrect: boolean, answer: string, requirementHint?: string) => {
       if (answeredRef.current) return
       answeredRef.current = true
       const gained = isCorrect
@@ -87,7 +87,8 @@ function QuizStep({
       setReveal({
         correct: isCorrect,
         revealedAnswer: q.correctAnswer ?? '',
-        explanation: q.explanation ?? '',
+        // Подсказка о требованиях (минимум слов / обязательные слова) — рядом с пояснением
+        explanation: [q.explanation ?? '', requirementHint].filter(Boolean).join(' '),
         gained,
       })
       setPhase('revealed')
@@ -137,7 +138,12 @@ function QuizStep({
             settle(option === q.correctAnswer, option)
           }}
           onTypedChange={setTyped}
-          onSubmitTyped={() => settle(isTextAnswerCorrect(typed, q.correctAnswer ?? ''), typed)}
+          onSubmitTyped={() => {
+            // Проверка с требованиями учителя (минимум слов / обязательные слова);
+            // у вопросов без требований поведение прежнее
+            const ev = evaluateTextAnswerWithRequirements(typed, q.correctAnswer ?? '', textRequirementsOf(q))
+            settle(ev.correct, typed, ev.requirementHint)
+          }}
           onReplay={() => q.type === 'LISTENING' && playQuestionAudio(q, q.speechLang, speechRate)}
         />
 

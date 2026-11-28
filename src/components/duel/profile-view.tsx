@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -72,8 +72,58 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const [expanded, setExpanded] = useState<string | null>(null)
   // Кастомные аватарки, опубликованные в магазине из god-режима (появляются во вкладке «Аватары»)
   const [customShop, setCustomShop] = useState<CustomShopAvatar[]>([])
+  const [savingName, setSavingName] = useState(false)
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
+
+  // ─── Task 2-b: тихий пуш патча профиля на сервер ─────────────────────────────
+  // Имя/аватар меняются локально мгновенно; сервер узнаёт об этом тихим
+  // playerState-пушем (без await, ошибки глотаем — автосинк подхватит позже).
+  // Пуш дебаунсится: пользователь может постучать по нескольким аватарам подряд.
+  // Успешный пуш дёргает событие galina:profile-updated — топ (leaderboard-view)
+  // слушает его и сразу перечитывает строки ладдера.
+  const pushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pushProfilePatch = useCallback((patch?: { name?: string; avatar?: string }) => {
+    if (pushTimerRef.current) clearTimeout(pushTimerRef.current)
+    pushTimerRef.current = setTimeout(() => {
+      pushTimerRef.current = null
+      const p = usePlayer.getState().profile
+      void api
+        .playerState({ id: p.id, name: patch?.name ?? p.name, avatar: patch?.avatar ?? p.avatar })
+        .then((res) => {
+          applyServerStats(res.stats)
+          // Топ обновится сразу: leaderboard-view слушает это событие
+          window.dispatchEvent(new Event('galina:profile-updated'))
+        })
+        .catch(() => undefined)
+    }, 700)
+  }, [])
+
+  // Сохранение имени (кнопка «Сохранить»): локально сохраняем всегда, затем
+  // ожидаем пула на сервер — после успеха топ обновляется мгновенно (Task 2-b)
+  const saveProfile = async () => {
+    const newName = name.trim() || 'Игрок'
+    // Локально имя сохраняем ДО сервера: даже при сбое сети остаёмся с новым именем
+    updateProfile({ name: newName })
+    if (savingName) return
+    setSavingName(true)
+    try {
+      const p = usePlayer.getState().profile
+      const res = await api.playerState({ id: p.id, name: newName, avatar: p.avatar })
+      applyServerStats(res.stats)
+      // Топ обновится сразу: leaderboard-view слушает это событие (Task 2-b)
+      window.dispatchEvent(new Event('galina:profile-updated'))
+      toast({ title: 'Профиль сохранён', description: 'Имя и аватар уже видны в таблице лидеров' })
+    } catch {
+      toast({
+        title: 'Профиль сохранён локально',
+        description: 'Сервер недоступен — изменения догрузятся при следующей синхронизации',
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingName(false)
+    }
+  }
 
   const handleLogout = () => {
     logoutAccount()
@@ -198,7 +248,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         const item = allShopItems.find((i) => i.id === itemId)
         if (item?.type === 'frame') updateProfile({ frame: itemId })
         if (item?.type === 'fx') updateProfile({ victoryFx: itemId })
-        if (item?.type === 'avatar') updateProfile({ avatar: item.data })
+        if (item?.type === 'avatar') {
+          updateProfile({ avatar: item.data })
+          // Task 2-b: новый аватар сразу на сервер — топ увидит его без ожидания синка
+          pushProfilePatch({ avatar: item.data })
+        }
         // Покупка — сразу в бэкап аватарок (инвентарь мог обновиться прямо перед деплоем)
         if (item?.type === 'avatar' && itemId.startsWith('custom-')) {
           window.dispatchEvent(new Event('shop-avatars-changed'))
@@ -213,7 +267,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         setBuying(null)
       }
     },
-    [updateProfile, toast, allShopItems],
+    [updateProfile, toast, allShopItems, pushProfilePatch],
   )
 
   // God-режим: вернуть предмет в магазин — он уходит из инвентаря (без возврата XP),
@@ -236,6 +290,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           try {
             const sync = await api.playerState({ id: p.id, name: p.name, avatar: fallback })
             applyServerStats(sync.stats)
+            // Task 2-b: топ обновится сразу (leaderboard слушает это событие)
+            window.dispatchEvent(new Event('galina:profile-updated'))
           } catch {
             // автосинк подхватит позже
           }
@@ -375,7 +431,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           {allAvatars.map((a) => (
             <button
               key={a}
-              onClick={() => updateProfile({ avatar: a })}
+              onClick={() => {
+                updateProfile({ avatar: a })
+                // Task 2-b: аватар сразу на сервер — в топе сменится без ожидания синка
+                pushProfilePatch({ avatar: a })
+              }}
               aria-label="Выбрать аватар"
               aria-pressed={profile.avatar === a}
               className={`relative grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
@@ -393,13 +453,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
             <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} className="h-11 rounded-2xl" />
           </div>
           <Button
-            onClick={() => {
-              updateProfile({ name: name.trim() || 'Игрок' })
-              toast({ title: 'Профиль сохранён' })
-            }}
-            className="h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+            onClick={() => void saveProfile()}
+            disabled={savingName}
+            className="h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-60"
           >
-            <Save className="mr-1 h-4 w-4" /> Сохранить
+            {savingName ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Save className="mr-1 h-4 w-4" />} Сохранить
           </Button>
         </div>
       </div>
@@ -669,7 +727,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
                       <Button
                         size="sm"
                         variant={equipped ? 'secondary' : 'outline'}
-                        onClick={() => updateProfile({ avatar: item.data })}
+                        onClick={() => {
+                          updateProfile({ avatar: item.data })
+                          // Task 2-b: аватар сразу на сервер — топ увидит без ожидания синка
+                          pushProfilePatch({ avatar: item.data })
+                        }}
                         className="w-full rounded-full font-black"
                       >
                         {equipped ? '✓ надет' : 'Надеть'}

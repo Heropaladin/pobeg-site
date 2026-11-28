@@ -43,11 +43,29 @@ function clampInt(v: unknown, min: number, max: number): number {
   return Math.max(min, Math.min(max, n))
 }
 
-// Удалить профиль и следы в дуэльных таблицах (счётчики пар не имеют FK — чистим вручную)
+// Удалить профиль и следы в дуэльных таблицах (счётчики пар не имеют FK — чистим вручную).
+// Перед удалением пишем «надгробия» (DeletedAccount): серверное восстановление из
+// бэкапов/зеркал (db-persistence.ts) сверяется с ними и не воскрешает удалённые аккаунты.
 async function deletePlayersWithRivalry(ids: string[]): Promise<number> {
   if (ids.length === 0) return 0
   await db.duelRivalDay.deleteMany({ where: { OR: [{ aId: { in: ids } }, { bId: { in: ids } }] } })
   await db.duelRivalry.deleteMany({ where: { OR: [{ aId: { in: ids } }, { bId: { in: ids } }] } })
+  try {
+    const doomed = await db.playerStats.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, username: true, name: true },
+    })
+    for (const p of doomed) {
+      await db.deletedAccount.upsert({
+        where: { id: p.id },
+        create: { id: p.id, username: p.username ?? '', name: p.name },
+        update: { username: p.username ?? '', name: p.name, deletedAt: new Date() },
+      })
+    }
+  } catch {
+    // без надгробий восстановление могло бы воскресить удалённого — но удаление важнее
+  }
+  await db.friendLink.deleteMany({ where: { OR: [{ playerId: { in: ids } }, { friendId: { in: ids } }] } })
   const res = await db.playerStats.deleteMany({ where: { id: { in: ids } } })
   return res.count
 }

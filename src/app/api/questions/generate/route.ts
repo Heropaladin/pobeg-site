@@ -23,6 +23,8 @@ interface Picked {
   audioText: string
   audioUrl: string
   imageUrl: string
+  minWords: number
+  requiredTokens: string
 }
 
 // POST /api/questions/generate
@@ -157,6 +159,9 @@ export async function POST(req: NextRequest) {
           audioText: q.audioText,
           audioUrl: q.audioUrl,
           imageUrl: q.imageUrl,
+          // Требования к текстовому ответу (Task 2-a) — для проверки на клиенте
+          minWords: q.minWords,
+          requiredTokens: q.requiredTokens,
         }
       })
 

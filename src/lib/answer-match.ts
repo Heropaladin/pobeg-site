@@ -339,3 +339,128 @@ export function evaluateTextAnswer(typed: string, correctAnswer: string): Answer
     return result
   }
 }
+
+// ─── Требования к ответу: минимум слов и обязательные слова (Task 2-a) ────────
+// Учитель выставляет на текстовый вопрос дополнительные требования, чтобы ответ
+// засчитывался только при их выполнении:
+//  - minWords — минимум слов в ответе (0 — не проверять);
+//  - requiredTokens — обязательные слова через «|» (напр. «am|is|are» для
+//    present continuous): достаточно ОДНОГО из перечисленных слов целым словом.
+//    Формат «|» — как в эталоне: перечень равнозначных вариантов (вспомогательный
+//    глагол зависит от подлежащего: I→am, he→is, they→are).
+// Проверка идёт ПОСЛЕ мягкого сравнения: если костяк ответа не совпал с эталоном,
+// требования даже не рассматриваются (показывается обычная ошибка).
+
+export interface AnswerRequirements {
+  /** Минимальное количество слов в ответе (0/undefined — не проверять) */
+  minWords?: number
+  /** Обязательные слова: достаточно одного из списка (каждое — целым словом) */
+  requiredTokens?: string[]
+}
+
+// Результат оценки с учётом требований: requirementsMet — выполнены ли требования
+// (true и когда требований нет), requirementHint — человеческое объяснение по-русски,
+// если требования не выполнены (показывается ученику вместо/вместе с explanation)
+export type AnswerEvaluationWithRequirements = AnswerEvaluation & {
+  requirementsMet: boolean
+  requirementHint?: string
+}
+
+// Русское склонение после числа: 1 слово / 2 слова / 5 слов
+function wordsPluralRu(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'слово'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'слова'
+  return 'слов'
+}
+
+// Присутствуют ли слова обязательного токена в ответе ЦЕЛЫМИ словами подряд.
+// requiredNorm уже нормализован (normalizeAnswer раскрывает краткие формы:
+// «I'm» → «i am» — сравниваем по этим же правилам, что и ответ ученика)
+function requiredWordsPresent(answerTokens: string[], requiredNorm: string): boolean {
+  const need = tokensOf(requiredNorm)
+  if (need.length === 0) return true
+  for (let i = 0; i + need.length <= answerTokens.length; i++) {
+    let ok = true
+    for (let j = 0; j < need.length; j++) {
+      if (answerTokens[i + j] !== need[j]) {
+        ok = false
+        break
+      }
+    }
+    if (ok) return true
+  }
+  return false
+}
+
+// Список через запятую с «или» перед последним элементом: „am“, „is“ или „are“
+function joinOrList(items: string[]): string {
+  if (items.length === 1) return items[0]
+  return `${items.slice(0, -1).join(', ')} или ${items[items.length - 1]}`
+}
+
+export function evaluateTextAnswerWithRequirements(
+  typed: string,
+  correctAnswer: string,
+  req?: AnswerRequirements,
+): AnswerEvaluationWithRequirements {
+  const ev = evaluateTextAnswer(typed, correctAnswer)
+  // Ответ не совпал с эталоном даже мягко — требования не проверяем
+  if (!ev.correct) return { ...ev, requirementsMet: false }
+
+  const minWords = Math.max(0, Math.floor(Number(req?.minWords ?? 0)))
+  const required = (req?.requiredTokens ?? [])
+    .map((t) => normalizeAnswer(t))
+    .filter(Boolean)
+  if (minWords === 0 && required.length === 0) return { ...ev, requirementsMet: true }
+
+  // Требования проверяем по нормализованному ответу (краткие формы раскрыты:
+  // «i'm» → «i am», регистр/пунктуация сняты)
+  const tokens = tokensOf(normalizeAnswer(typed))
+
+  if (minWords > 0 && tokens.length < minWords) {
+    return {
+      ...ev,
+      correct: false,
+      requirementsMet: false,
+      requirementHint: `В ответе должно быть минимум ${minWords} ${wordsPluralRu(minWords)} — сейчас ${tokens.length}`,
+    }
+  }
+
+  const missing = required.filter((t) => !requiredWordsPresent(tokens, t))
+  if (required.length > 0 && missing.length === required.length) {
+    // Ни одно из обязательных слов не найдено
+    const list = missing.map((t) => `„${t}“`)
+    return {
+      ...ev,
+      correct: false,
+      requirementsMet: false,
+      requirementHint:
+        required.length === 1
+          ? `В ответе должно быть слово ${list[0]}`
+          : `В ответе должно быть одно из слов: ${joinOrList(list)}`,
+    }
+  }
+
+  return { ...ev, requirementsMet: true }
+}
+
+// Достаёт требования из полей вопроса БД (minWords: число, requiredTokens: строка
+// «a|b|c»). Если требований нет — возвращает undefined (проверка не нужна),
+// чтобы вызывающий код мог просто вызвать старую функцию сравнения.
+export function textRequirementsOf(
+  q: { minWords?: number; requiredTokens?: string } | null | undefined,
+): AnswerRequirements | undefined {
+  if (!q) return undefined
+  const minWords = Math.max(0, Math.floor(Number(q.minWords ?? 0)))
+  const tokens = String(q.requiredTokens ?? '')
+    .split('|')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (minWords <= 0 && tokens.length === 0) return undefined
+  return {
+    minWords: minWords > 0 ? minWords : undefined,
+    requiredTokens: tokens.length > 0 ? tokens : undefined,
+  }
+}
