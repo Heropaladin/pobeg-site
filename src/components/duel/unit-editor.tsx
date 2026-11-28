@@ -1,18 +1,19 @@
 'use client'
 
-// ─── Редактор юнита для учителя (god-режим) — Task 2-a ────────────────────────
-// Полноэкранная замена контента юнита: внутренние табы «Шаги урока», «Вопросы»,
-// «Слова», «Грамматика». Открывается компактной кнопкой в шапке страницы юнита
-// ТОЛЬКО для god-аккаунта при включённом god-режиме (см. unit-view.tsx).
-// Все операции через api.ts; после каждого сохранения юнит перезагружается.
+// ─── Редактор юнита-мастер (god-режим) — редизайн по концепт-арту ──────────────
+// Линейный мастер вместо табов: Обзор → Шаг 1 → Шаг 2 → … → Грамматика.
+// Сверху — прогресс («N% · X/Y шагов») и чипсы шагов, снизу — «Назад / Дальше».
+// Каждая страница — шаблон шага: переименование, контент по виду шага,
+// «Создать слово» с аудио, Word-подобный текст (курсив, заливка, цвет).
+// Клавиатура: Enter отправляет слово/пункт, Enter вне полей жмёт «Дальше»,
+// появившиеся поля ввода сразу в фокусе — мышку тянуть не нужно.
+// Автосохранение шага — дебаунс 800 мс + сброс при уходе со страницы.
 
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import {
@@ -36,32 +37,29 @@ import {
   textRequirementsOf,
   type AnswerEvaluationWithRequirements,
 } from '@/lib/answer-match'
+import { RichTextEditor } from './rich-text-editor'
+import { useSyncedRef } from '@/hooks/use-synced-ref'
 import {
   TYPE_LABELS,
   type GrammarItem,
   type IntroBody,
+  type LessonExample,
   type LessonStepItem,
   type LessonStepKind,
   type QuestionItem,
   type QuestionTopic,
   type QuestionType,
   type QuizBody,
-  type TheorySection,
+  type TheoryBody,
   type UnitDetail,
   type VocabTestBody,
   type VocabWord,
   type WordItem,
 } from '@/lib/types'
 import {
-  ArrowDown,
   ArrowLeft,
-  ArrowUp,
-  BookOpen,
-  ClipboardCheck,
+  ChevronDown,
   FlaskConical,
-  Flag,
-  GraduationCap,
-  Layers,
   Loader2,
   Music,
   Pencil,
@@ -70,7 +68,6 @@ import {
   Trash2,
   Volume2,
   X,
-  type LucideIcon,
 } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
@@ -79,23 +76,96 @@ const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 
 const inputCls = 'h-11 rounded-2xl'
 const iconBtnCls = 'h-9 w-9 shrink-0 rounded-full'
 
+const KIND_EMOJI: Record<LessonStepKind, string> = {
+  INTRO: '🎯',
+  THEORY: '📘',
+  QUIZ: '✏️',
+  VOCABULARY: '📖',
+  VOCAB_TEST: '🔤',
+}
+
+const KIND_LABEL: Record<LessonStepKind, string> = {
+  INTRO: 'Обзор',
+  THEORY: 'Теория',
+  QUIZ: 'Проверка',
+  VOCABULARY: 'Слова',
+  VOCAB_TEST: 'Тест слов',
+}
+
+const KIND_DEFAULT_TITLE: Record<LessonStepKind, string> = {
+  INTRO: 'Обзор юнита',
+  THEORY: 'Теория',
+  QUIZ: 'Проверка',
+  VOCABULARY: 'Слова юнита',
+  VOCAB_TEST: 'Тест слов',
+}
+
+// Виды шагов, которые можно добавить в мастер (Обзор — отдельная первая страница)
+const ADDABLE_KINDS: LessonStepKind[] = ['THEORY', 'VOCABULARY', 'QUIZ', 'VOCAB_TEST']
+
 // Клонирование JSON-объекта (body шага) — правки черновика не должны трогать оригинал
 function jsonClone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v ?? {})) as T
 }
 
-// Метаданные видов шагов урока: подпись, иконка, название по умолчанию, подсказка
-const STEP_KIND_META: Record<LessonStepKind, { label: string; icon: LucideIcon; defaultTitle: string; hint: string }> = {
-  INTRO: { label: 'Обзор', icon: Flag, defaultTitle: 'Обзор юнита', hint: 'Цели урока и где применить знания' },
-  THEORY: { label: 'Теория', icon: BookOpen, defaultTitle: 'Теория', hint: 'Секции: абзацы, примеры, врезка' },
-  QUIZ: { label: 'Проверка', icon: ClipboardCheck, defaultTitle: 'Проверка', hint: 'Вопросы юнита, адаптивные раунды' },
-  VOCABULARY: { label: 'Слова', icon: Layers, defaultTitle: 'Слова юнита', hint: 'Карточки слов и фраз юнита' },
-  VOCAB_TEST: { label: 'Тест слов', icon: GraduationCap, defaultTitle: 'Тест слов', hint: 'Проверка слов перед заданиями' },
+// ─── Страницы мастера ──────────────────────────────────────────────────────────
+
+type EditorPage =
+  | { type: 'OVERVIEW'; step: LessonStepItem | null }
+  | { type: 'STEP'; step: LessonStepItem; num: number }
+  | { type: 'GRAMMAR' }
+
+function buildPages(unit: UnitDetail): EditorPage[] {
+  const intro = unit.steps.find((s) => s.kind === 'INTRO') ?? null
+  const rest = unit.steps.filter((s) => s.kind !== 'INTRO')
+  return [
+    { type: 'OVERVIEW', step: intro },
+    ...rest.map((s, i) => ({ type: 'STEP' as const, step: s, num: i + 1 })),
+    { type: 'GRAMMAR' },
+  ]
+}
+
+function chipLabelOf(page: EditorPage): string {
+  if (page.type === 'OVERVIEW') return 'Обзор'
+  if (page.type === 'GRAMMAR') return 'Грамматика'
+  if (page.step.kind === 'QUIZ') return `Шаг ${page.num} · Проверка`
+  if (page.step.kind === 'VOCAB_TEST') return `Шаг ${page.num} · Слова`
+  return `Шаг ${page.num}`
+}
+
+function chipEmojiOf(page: EditorPage): string {
+  if (page.type === 'OVERVIEW') return KIND_EMOJI.INTRO
+  if (page.type === 'GRAMMAR') return '🧩'
+  return KIND_EMOJI[page.step.kind]
+}
+
+// Заполнен ли шаг контентом — из этого считается «N% · X/Y шагов»
+function stepFilled(step: LessonStepItem, unitWordsCount: number): boolean {
+  const body = (step.body ?? {}) as Record<string, unknown>
+  switch (step.kind) {
+    case 'INTRO':
+      return (
+        (Array.isArray(body.objectives) && body.objectives.some((x) => String(x).trim())) ||
+        (Array.isArray(body.applications) && body.applications.some((x) => String(x).trim()))
+      )
+    case 'THEORY': {
+      const tb = body as unknown as TheoryBody
+      return Boolean(tb.html?.trim()) || (tb.sections?.length ?? 0) > 0 || (tb.examples?.length ?? 0) > 0
+    }
+    case 'QUIZ':
+      return Array.isArray(body.questionIds) && body.questionIds.length > 0
+    case 'VOCABULARY':
+      return unitWordsCount > 0
+    case 'VOCAB_TEST': {
+      const vb = body as unknown as VocabTestBody
+      return (vb.words?.length ?? 0) > 0 || unitWordsCount > 0
+    }
+    default:
+      return false
+  }
 }
 
 // ─── Хук загрузки аудиофайла (общий для всех форм редактора) ───────────────────
-// Один скрытый <input type=file> на компонент; pick() открывает выбор файла,
-// afterUpload получает публичный URL загруженного файла.
 function useAudioUploader(afterUpload: (url: string) => void, onError: (msg: string) => void) {
   const pickRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -117,7 +187,6 @@ function useAudioUploader(afterUpload: (url: string) => void, onError: (msg: str
     }
   }
 
-  // Скрытый input нужно отрендерить рядом с кнопками вызова
   const input = (
     <input
       ref={pickRef}
@@ -183,53 +252,6 @@ function AudioField({
   )
 }
 
-// ─── Редактор списка строк: input в каждой строке + добавить/удалить ───────────
-function StringListEditor({
-  items,
-  onChange,
-  placeholder,
-  addLabel,
-}: {
-  items: string[]
-  onChange: (items: string[]) => void
-  placeholder?: string
-  addLabel: string
-}) {
-  const update = (i: number, v: string) => onChange(items.map((x, j) => (j === i ? v : x)))
-  return (
-    <div className="space-y-1.5">
-      {items.map((item, i) => (
-        <div key={i} className="flex gap-2">
-          <Input
-            value={item}
-            onChange={(e) => update(i, e.target.value)}
-            placeholder={placeholder}
-            className={`${inputCls} min-w-0 flex-1`}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={() => onChange(items.filter((_, j) => j !== i))}
-            aria-label="Удалить строку"
-            className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
-          >
-            <X className="h-4 w-4" />
-          </Button>
-        </div>
-      ))}
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() => onChange([...items, ''])}
-        className="h-10 w-full rounded-2xl border-teal-200 font-bold text-teal-600 hover:bg-teal-50"
-      >
-        <Plus className="mr-1 h-4 w-4" /> {addLabel}
-      </Button>
-    </div>
-  )
-}
-
 // ─── Кнопка удаления с подтверждением (AlertDialog) ────────────────────────────
 function ConfirmDeleteButton({
   title,
@@ -257,19 +279,14 @@ function ConfirmDeleteButton({
           <Trash2 className="h-4 w-4" />
         </Button>
       </AlertDialogTrigger>
-      <AlertDialogContent className="rounded-3xl border-orange-100">
+      <AlertDialogContent className="rounded-3xl">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {description ?? 'Действие нельзя отменить.'}
-          </AlertDialogDescription>
+          {description && <AlertDialogDescription>{description}</AlertDialogDescription>}
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel className="rounded-2xl">Отмена</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={onConfirm}
-            className="rounded-2xl bg-red-500 font-black text-white hover:bg-red-600"
-          >
+          <AlertDialogAction className="rounded-2xl bg-red-500 hover:bg-red-600" onClick={onConfirm}>
             Удалить
           </AlertDialogAction>
         </AlertDialogFooter>
@@ -278,756 +295,935 @@ function ConfirmDeleteButton({
   )
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ТАБ «ШАГИ УРОКА»
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Автосохранение шага: дебаунс + сброс при размонтировании ──────────────────
+// Каждая страница-шаг держит черновик локально; schedule() помечает несохранённое
+// и через 800 мс тихо патчит шаг. При уходе со страницы («Дальше», чипс, выход)
+// несохранённое дожимается — ничего не теряется.
+function useAutosaveStep(
+  stepId: string,
+  getPayload: () => { title: string; subtitle: string; body: unknown } | null,
+  onSaved: (payload: { title: string; subtitle: string; body: unknown }) => void,
+  onError: (msg: string) => void,
+) {
+  const getRef = useSyncedRef(getPayload)
+  const savedRef = useSyncedRef(onSaved)
+  const errRef = useSyncedRef(onError)
+  const pendingRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-// Черновик THEORY-секции: поля формы (конвертируются в TheorySection при сохранении)
-interface SectionDraft {
-  heading: string
-  paragraphsText: string // каждая строка = абзац
-  examplesText: string // строки «text | translation»
-  // Пункты списка: редактируем lead/text, существующие examples внутри пункта
-  // сохраняются как есть (не теряются при правке)
-  bullets: { lead: string; text: string; examples?: { text: string; translation?: string }[] }[]
-  calloutTitle: string
-  calloutText: string
-  tableText: string // первая строка — заголовки, дальше — строки; ячейки через «|»
-}
-
-function sectionToDraft(s: TheorySection): SectionDraft {
-  return {
-    heading: s.heading ?? '',
-    paragraphsText: (s.paragraphs ?? []).join('\n'),
-    examplesText: (s.examples ?? []).map((e) => [e.text, e.translation ?? ''].join(' | ')).join('\n'),
-    bullets: (s.bullets ?? []).map((b) => ({
-      lead: b.lead ?? '',
-      text: b.text ?? '',
-      examples: b.examples,
-    })),
-    calloutTitle: s.callout?.title ?? '',
-    calloutText: s.callout?.text ?? '',
-    tableText: s.table ? [s.table.headers.join(' | '), ...s.table.rows.map((r) => r.join(' | '))].join('\n') : '',
-  }
-}
-
-function draftToSection(d: SectionDraft): TheorySection | null {
-  const heading = d.heading.trim()
-  const paragraphs = d.paragraphsText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-  const examples = d.examplesText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const [text, translation] = l.split('|')
-      return { text: (text ?? '').trim(), translation: (translation ?? '').trim() }
-    })
-    .filter((e) => e.text)
-  const bullets = d.bullets
-    .map((b) => ({
-      lead: b.lead.trim(),
-      text: b.text.trim(),
-      examples: b.examples,
-    }))
-    .filter((b) => b.lead || b.text)
-  const calloutText = d.calloutText.trim()
-  const callout = calloutText
-    ? { title: d.calloutTitle.trim() || undefined, text: calloutText }
-    : undefined
-
-  // Таблица: первая строка — заголовки, остальные — строки данных
-  let table: TheorySection['table'] | undefined
-  const tableLines = d.tableText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-  if (tableLines.length > 0) {
-    const cells = (line: string) => line.split('|').map((c) => c.trim())
-    const headers = cells(tableLines[0]).filter(Boolean)
-    if (headers.length > 0) {
-      table = {
-        headers,
-        rows: tableLines.slice(1).map((l) => cells(l)).filter((r) => r.some(Boolean)),
+  // Обычные функции (без memoization): всё состояние читается через refs,
+  // поэтому функции безопасно пересоздаются на каждый рендер.
+  const schedule = () => {
+    pendingRef.current = true
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      if (!pendingRef.current) return
+      const payload = getRef.current()
+      if (!payload) {
+        pendingRef.current = false
+        return
       }
+      pendingRef.current = false
+      api
+        .updateStep(stepId, payload)
+        .then(() => savedRef.current(payload))
+        .catch((e: unknown) => {
+          // вернём в очередь: следующее изменение/уход со страницы повторит попытку
+          pendingRef.current = true
+          errRef.current(e instanceof Error ? e.message : 'Не удалось сохранить шаг')
+        })
+    }, 800)
+  }
+
+  // Несохранённое дожимается при уходе со страницы шага (unmount)
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      if (!pendingRef.current) return
+      pendingRef.current = false
+      const payload = getRef.current()
+      if (!payload) return
+      api
+        .updateStep(stepId, payload)
+        .then(() => savedRef.current(payload))
+        .catch(() => undefined)
     }
-  }
+  }, [stepId, getRef, savedRef, errRef])
 
-  // Полностью пустую секцию не сохраняем
-  if (!heading && !paragraphs.length && !examples.length && !bullets.length && !callout && !table) return null
-  return {
-    heading: heading || undefined,
-    paragraphs: paragraphs.length ? paragraphs : undefined,
-    examples: examples.length ? examples : undefined,
-    bullets: bullets.length ? bullets : undefined,
-    callout,
-    table,
-  }
+  return { schedule }
 }
 
-// Общая секция диалога шага: title + subtitle
-function StepTitleFields({
-  title,
-  subtitle,
-  setTitle,
-  setSubtitle,
+// ─── Редактор списка строк: строки-инпуты + добавление по Enter ────────────────
+// Появившееся поле ввода сразу в фокусе; Enter в поле добавления добавляет пункт
+// и оставляет фокус в нём — можно вводить пункты подряд, не трогая мышку.
+function ChecklistEditor({
+  items,
+  onChange,
+  placeholder,
+  addLabel,
+  autoFocusAdd = false,
+  itemAriaLabel = 'Пункт',
 }: {
-  title: string
-  subtitle: string
-  setTitle: (v: string) => void
-  setSubtitle: (v: string) => void
+  items: string[]
+  onChange: (items: string[]) => void
+  placeholder?: string
+  addLabel: string
+  autoFocusAdd?: boolean
+  itemAriaLabel?: string
 }) {
-  return (
-    <div className="grid gap-2 sm:grid-cols-2">
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Название шага</Label>
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} className={inputCls} />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Подзаголовок (необязательно)</Label>
-        <Input value={subtitle} onChange={(e) => setSubtitle(e.target.value)} className={inputCls} />
-      </div>
-    </div>
-  )
-}
+  const [draft, setDraft] = useState('')
+  const addRef = useRef<HTMLInputElement>(null)
 
-// ─── INTRO-шаг: objectives, applications, аудио ────────────────────────────────
-// Пустые строки в списках — черновики в процессе ввода; фильтруются при сохранении
-// (см. StepEditDialog), чтобы «Добавить цель» не стирала пустую строку на лету
-function IntroBodyEditor({
-  body,
-  setBody,
-}: {
-  body: Record<string, unknown>
-  setBody: (patch: Record<string, unknown>) => void
-}) {
-  const objectives = Array.isArray(body.objectives) ? body.objectives.map(String) : []
-  const applications = Array.isArray(body.applications) ? body.applications.map(String) : []
-  const audioUrl = typeof body.audioUrl === 'string' ? body.audioUrl : ''
-  return (
-    <div className="space-y-4">
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Чему научится ученик (objectives)</Label>
-        <StringListEditor
-          items={objectives}
-          onChange={(items) => setBody({ objectives: items })}
-          placeholder="Запомнить слова юнита и строить present continuous"
-          addLabel="Добавить цель"
-        />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Где применить (applications, необязательно)</Label>
-        <StringListEditor
-          items={applications}
-          onChange={(items) => setBody({ applications: items })}
-          placeholder="В дуэлях: быстрые вопросы на скорость"
-          addLabel="Добавить пункт"
-        />
-      </div>
-      <AudioField value={audioUrl} onChange={(v) => setBody({ audioUrl: v })} label="Аудио к шагу «Обзор» (mp3)" />
-    </div>
-  )
-}
-
-// ─── THEORY-шаг: секции со стрелками ↑↓, абзацы, примеры, врезка, таблица ──────
-function TheoryBodyEditor({
-  body,
-  setBody,
-}: {
-  body: Record<string, unknown>
-  setBody: (patch: Record<string, unknown>) => void
-}) {
-  const sections: TheorySection[] = Array.isArray(body.sections) ? (body.sections as TheorySection[]) : []
-  const [drafts, setDrafts] = useState<SectionDraft[]>(() => sections.map(sectionToDraft))
-
-  const sync = (next: SectionDraft[]) => {
-    setDrafts(next)
-    // Конвертируем черновики обратно в секции (пустые отбрасываем) на каждый чендж —
-    // при сохранении body.sections уже актуален
-    const converted = next.map(draftToSection).filter((s): s is TheorySection => s !== null)
-    setBody({ sections: converted })
+  const add = () => {
+    const v = draft.trim()
+    if (!v) {
+      addRef.current?.focus()
+      return
+    }
+    onChange([...items, v])
+    setDraft('')
+    // Фокус остаётся в поле добавления — вводим следующий пункт сразу
+    requestAnimationFrame(() => addRef.current?.focus())
   }
 
-  const update = (i: number, patch: Partial<SectionDraft>) => {
-    sync(drafts.map((d, j) => (j === i ? { ...d, ...patch } : d)))
-  }
-  const move = (i: number, dir: -1 | 1) => {
-    const target = i + dir
-    if (target < 0 || target >= drafts.length) return
-    const next = [...drafts]
-    ;[next[i], next[target]] = [next[target], next[i]]
-    sync(next)
-  }
-
-  // Аудио шага теории (body.audioUrl) — озвучка объяснения учителем
-  const audioUrl = typeof body.audioUrl === 'string' ? body.audioUrl : ''
-
   return (
-    <div className="space-y-3">
-      <AudioField value={audioUrl} onChange={(v) => setBody({ audioUrl: v })} label="Аудио шага теории (mp3)" />
-      <p className="text-xs font-semibold text-gray-400">
-        Каждая секция — блок теории: заголовок, абзацы, примеры, врезка-подсказка и таблица.{' '}
-        <b>Жирный</b> в абзацах выделяется двойными звёздочками: <code>**спасибо**</code>.
-      </p>
-      {drafts.map((d, i) => (
-        <div key={i} className="space-y-2 rounded-2xl border border-orange-100 bg-orange-50/40 p-3">
-          <div className="flex items-center gap-1.5">
-            <span className="flex-1 text-xs font-black uppercase tracking-wide text-orange-500">
-              Секция {i + 1}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={i === 0}
-              onClick={() => move(i, -1)}
-              aria-label="Секцию выше"
-              className={iconBtnCls}
-            >
-              <ArrowUp className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              disabled={i === drafts.length - 1}
-              onClick={() => move(i, 1)}
-              aria-label="Секцию ниже"
-              className={iconBtnCls}
-            >
-              <ArrowDown className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              onClick={() => sync(drafts.filter((_, j) => j !== i))}
-              aria-label="Удалить секцию"
-              className={`${iconBtnCls} text-gray-300 hover:bg-red-50 hover:text-red-500`}
-            >
-              <X className="h-4 w-4" />
-            </Button>
-          </div>
+    <div className="space-y-1.5">
+      {items.map((item, i) => (
+        <div key={i} className="flex gap-2">
           <Input
-            value={d.heading}
-            onChange={(e) => update(i, { heading: e.target.value })}
-            placeholder="Заголовок секции (необязательно)"
-            className={inputCls}
+            value={item}
+            onChange={(e) => onChange(items.map((x, j) => (j === i ? e.target.value : x)))}
+            placeholder={placeholder}
+            className={`${inputCls} min-w-0 flex-1`}
+            aria-label={`${itemAriaLabel} ${i + 1}`}
           />
-          <Textarea
-            value={d.paragraphsText}
-            onChange={(e) => update(i, { paragraphsText: e.target.value })}
-            placeholder={'Абзацы — каждый с новой строки.\n**Жирный** — в двойных звёздочках.'}
-            rows={3}
-            className="rounded-2xl border-orange-100"
-          />
-          <Textarea
-            value={d.examplesText}
-            onChange={(e) => update(i, { examplesText: e.target.value })}
-            placeholder={'Примеры — «текст | перевод», по одному в строке:\nI am working. | Я работаю.'}
-            rows={2}
-            className="rounded-2xl border-orange-100"
-          />
-          {/* Пункты с выделенным началом (lead): напр. lead «am», text — описание */}
-          <div className="space-y-1.5">
-            <Label className="text-xs text-gray-500">Пункты-списки (необязательно): выделенное слово + описание</Label>
-            {d.bullets.map((b, bi) => (
-              <div key={bi} className="flex gap-1.5">
-                <Input
-                  value={b.lead}
-                  onChange={(e) =>
-                    update(i, {
-                      bullets: d.bullets.map((x, bj) => (bj === bi ? { ...x, lead: e.target.value } : x)),
-                    })
-                  }
-                  placeholder="Слово: am"
-                  className={`${inputCls} w-28 shrink-0`}
-                />
-                <Input
-                  value={b.text}
-                  onChange={(e) =>
-                    update(i, {
-                      bullets: d.bullets.map((x, bj) => (bj === bi ? { ...x, text: e.target.value } : x)),
-                    })
-                  }
-                  placeholder="Описание: для «я» — I am working"
-                  className={`${inputCls} min-w-0 flex-1`}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => update(i, { bullets: d.bullets.filter((_, bj) => bj !== bi) })}
-                  aria-label="Удалить пункт"
-                  className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
-            ))}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => update(i, { bullets: [...d.bullets, { lead: '', text: '' }] })}
-              className="h-9 w-full rounded-2xl border-teal-200 text-xs font-bold text-teal-600 hover:bg-teal-50"
-            >
-              <Plus className="mr-1 h-3.5 w-3.5" /> Добавить пункт
-            </Button>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Input
-              value={d.calloutTitle}
-              onChange={(e) => update(i, { calloutTitle: e.target.value })}
-              placeholder="Врезка: заголовок (необязательно)"
-              className={inputCls}
-            />
-            <Input
-              value={d.calloutText}
-              onChange={(e) => update(i, { calloutText: e.target.value })}
-              placeholder="Врезка: текст подсказки (необязательно)"
-              className={inputCls}
-            />
-          </div>
-          <Textarea
-            value={d.tableText}
-            onChange={(e) => update(i, { tableText: e.target.value })}
-            placeholder={'Таблица (необязательно): первая строка — заголовки, ячейки через «|»\nФорма | Пример\nam | I am working'}
-            rows={2}
-            className="rounded-2xl border-orange-100 font-mono text-xs"
-          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => onChange(items.filter((_, j) => j !== i))}
+            aria-label={`Удалить: ${item.slice(0, 40) || 'пункт'}`}
+            className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
+          >
+            <X className="h-4 w-4" />
+          </Button>
         </div>
       ))}
-      <Button
-        type="button"
-        variant="outline"
-        onClick={() =>
-          sync([
-            ...drafts,
-            {
-              heading: '',
-              paragraphsText: '',
-              examplesText: '',
-              bullets: [],
-              calloutTitle: '',
-              calloutText: '',
-              tableText: '',
-            },
-          ])
-        }
-        className="h-10 w-full rounded-2xl border-teal-200 font-bold text-teal-600 hover:bg-teal-50"
-      >
-        <Plus className="mr-1 h-4 w-4" /> Добавить секцию
-      </Button>
-    </div>
-  )
-}
-
-// ─── QUIZ-шаг: intro, batchSize, выбор вопросов чекбоксами ─────────────────────
-function QuizBodyEditor({
-  unit,
-  body,
-  setBody,
-}: {
-  unit: UnitDetail
-  body: Record<string, unknown>
-  setBody: (patch: Record<string, unknown>) => void
-}) {
-  const intro = typeof body.intro === 'string' ? body.intro : ''
-  const batchSizeRaw = body.batchSize
-  const batchSize = typeof batchSizeRaw === 'number' && batchSizeRaw > 0 ? String(batchSizeRaw) : ''
-  const ids: string[] = Array.isArray(body.questionIds) ? body.questionIds.map(String) : []
-
-  const toggle = (id: string, on: boolean) => {
-    setBody({ questionIds: on ? [...ids, id] : ids.filter((x) => x !== id) })
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Вступление перед проверкой (необязательно)</Label>
+      <div className="flex gap-2">
         <Input
-          value={intro}
-          onChange={(e) => setBody({ intro: e.target.value })}
-          placeholder="Пройдите проверку, чтобы завершить урок."
-          className={inputCls}
-        />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">
-          Размер адаптивного раунда (необязательно; пусто — все вопросы подряд)
-        </Label>
-        <Input
-          type="number"
-          min={1}
-          value={batchSize}
-          onChange={(e) => {
-            const n = Math.floor(Number(e.target.value) || 0)
-            setBody({ batchSize: n > 0 ? n : undefined })
+          ref={addRef}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              add()
+            }
           }}
-          placeholder="5"
-          className={inputCls}
+          placeholder={placeholder ?? 'Введите и нажмите Enter'}
+          autoFocus={autoFocusAdd}
+          className={`${inputCls} min-w-0 flex-1 border-teal-200 bg-teal-50/40`}
+          aria-label={addLabel}
         />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">
-          Вопросы проверки ({ids.length} из {unit.questions.length} выбрано)
-        </Label>
-        <div className="nice-scroll max-h-72 space-y-1 overflow-y-auto rounded-2xl border border-orange-100 p-2">
-          {unit.questions.length === 0 && (
-            <p className="p-2 text-sm text-gray-400">
-              В юните пока нет вопросов — добавьте их во вкладке «Вопросы».
-            </p>
-          )}
-          {unit.questions.map((q) => (
-            <label
-              key={q.id}
-              className="flex cursor-pointer items-center gap-2 rounded-xl bg-gray-50 px-2.5 py-2 text-sm hover:bg-teal-50/60"
-            >
-              <Checkbox checked={ids.includes(q.id)} onCheckedChange={(v) => toggle(q.id, v === true)} />
-              <span className="min-w-0 flex-1 truncate font-semibold text-gray-700">{q.prompt}</span>
-              <span className="shrink-0 rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-700">
-                {TYPE_LABELS[q.type]}
-              </span>
-              <span className="shrink-0" aria-hidden>
-                {q.topic === 'VOCABULARY' ? '📖' : q.topic === 'GRAMMAR' ? '🧩' : q.topic === 'LISTENING' ? '🔊' : '✍️'}
-              </span>
-            </label>
-          ))}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// ─── VOCAB_TEST-шаг: intro + список слов (term + переводы через «|») ───────────
-function VocabTestBodyEditor({
-  body,
-  setBody,
-}: {
-  body: Record<string, unknown>
-  setBody: (patch: Record<string, unknown>) => void
-}) {
-  const intro = typeof body.intro === 'string' ? body.intro : ''
-  const words: VocabWord[] = Array.isArray(body.words) ? (body.words as VocabWord[]) : []
-  // Черновики строк: переводы редактируем одной строкой «пол|этаж»
-  const [rows, setRows] = useState<{ term: string; translationsText: string }[]>(() =>
-    words.map((w) => ({ term: w.term ?? '', translationsText: (w.translations ?? []).join('|') })),
-  )
-
-  const sync = (next: { term: string; translationsText: string }[]) => {
-    setRows(next)
-    const clean: VocabWord[] = next
-      .map((r) => ({
-        term: r.term.trim(),
-        translations: r.translationsText
-          .split('|')
-          .map((t) => t.trim())
-          .filter(Boolean),
-      }))
-      .filter((w) => w.term && w.translations.length > 0)
-    setBody({ words: clean })
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Вступление (необязательно)</Label>
-        <Input
-          value={intro}
-          onChange={(e) => setBody({ intro: e.target.value })}
-          placeholder="Сначала проверим слова — потом задания."
-          className={inputCls}
-        />
-      </div>
-      <div className="space-y-1">
-        <Label className="text-xs text-gray-500">Слова теста: слово + переводы через «|» (достаточно любого)</Label>
-        <div className="space-y-1.5">
-          {rows.map((r, i) => (
-            <div key={i} className="flex gap-2">
-              <Input
-                value={r.term}
-                onChange={(e) => sync(rows.map((x, j) => (j === i ? { ...x, term: e.target.value } : x)))}
-                placeholder="Слово: floor"
-                className={`${inputCls} min-w-0 flex-1`}
-              />
-              <Input
-                value={r.translationsText}
-                onChange={(e) => sync(rows.map((x, j) => (j === i ? { ...x, translationsText: e.target.value } : x)))}
-                placeholder="Переводы: пол|этаж"
-                className={`${inputCls} min-w-0 flex-1`}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={() => sync(rows.filter((_, j) => j !== i))}
-                aria-label="Удалить слово теста"
-                className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ))}
-        </div>
         <Button
           type="button"
           variant="outline"
-          onClick={() => sync([...rows, { term: '', translationsText: '' }])}
-          className="h-10 w-full rounded-2xl border-teal-200 font-bold text-teal-600 hover:bg-teal-50"
+          onClick={add}
+          className="h-11 shrink-0 rounded-2xl border-teal-200 px-3 font-bold text-teal-600 hover:bg-teal-50"
         >
-          <Plus className="mr-1 h-4 w-4" /> Добавить слово теста
+          <Plus className="mr-1 h-4 w-4" /> {addLabel}
         </Button>
       </div>
     </div>
   )
 }
 
-// ─── Диалог правки шага: общие поля + редактор по kind ────────────────────────
-function StepEditDialog({
-  unit,
-  step,
-  busy,
-  onClose,
-  onSave,
+// ─── Раскрывающаяся карточка-секция (как «Чему вы научитесь» в концепт-арте) ───
+function CollapseCard({
+  emoji,
+  title,
+  count,
+  open,
+  onToggle,
+  children,
+  accent = 'teal',
 }: {
-  unit: UnitDetail
-  step: LessonStepItem
-  busy: boolean
-  onClose: () => void
-  onSave: (draft: { title: string; subtitle: string; body: Record<string, unknown> }) => void
+  emoji: string
+  title: string
+  count?: number
+  open: boolean
+  onToggle: () => void
+  children: ReactNode
+  accent?: 'teal' | 'orange'
 }) {
-  const [title, setTitle] = useState(step.title)
-  const [subtitle, setSubtitle] = useState(step.subtitle)
-  // Тело шага — JSON произвольной структуры: приводим к Record для правок по kind
-  const [body, setBodyState] = useState<Record<string, unknown>>(() =>
-    jsonClone(step.body as unknown as Record<string, unknown>),
-  )
-  const setBody = (patch: Record<string, unknown>) => setBodyState((prev) => ({ ...prev, ...patch }))
-
-  const meta = STEP_KIND_META[step.kind] ?? STEP_KIND_META.THEORY
-
-  // Сохранение: у INTRO вычищаем пустые строки-черновики из списков
-  const handleSave = () => {
-    let bodyClean = body
-    if (step.kind === 'INTRO') {
-      bodyClean = {
-        ...body,
-        objectives: (Array.isArray(body.objectives) ? body.objectives : []).map(String).filter((s) => s.trim()),
-        applications: (Array.isArray(body.applications) ? body.applications : []).map(String).filter((s) => s.trim()),
-      }
-    }
-    onSave({ title, subtitle, body: bodyClean })
-  }
-
+  const accentCls = accent === 'teal' ? 'border-teal-200' : 'border-orange-200'
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="nice-scroll max-h-[90dvh] overflow-y-auto rounded-3xl border-orange-100 p-4 sm:p-6">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 text-left">
-            <span className="rounded-full bg-teal-100 px-2.5 py-1 text-xs font-black text-teal-700">
-              {meta.label}
-            </span>
-            <span className="truncate">Шаг урока</span>
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="space-y-4">
-          <StepTitleFields title={title} subtitle={subtitle} setTitle={setTitle} setSubtitle={setSubtitle} />
-
-          {step.kind === 'INTRO' && <IntroBodyEditor body={body} setBody={setBody} />}
-          {step.kind === 'THEORY' && <TheoryBodyEditor body={body} setBody={setBody} />}
-          {step.kind === 'QUIZ' && <QuizBodyEditor unit={unit} body={body} setBody={setBody} />}
-          {step.kind === 'VOCAB_TEST' && <VocabTestBodyEditor body={body} setBody={setBody} />}
-          {step.kind === 'VOCABULARY' && (
-            <div className="space-y-1">
-              <Label className="text-xs text-gray-500">Вступление (необязательно)</Label>
-              <Input
-                value={typeof body.intro === 'string' ? body.intro : ''}
-                onChange={(e) => setBody({ intro: e.target.value })}
-                placeholder="Нажмите на 🔊, чтобы прослушать"
-                className={inputCls}
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="mt-4 flex gap-2">
-          <Button
-            onClick={handleSave}
-            disabled={busy || !title.trim()}
-            className="h-11 flex-1 rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
-          >
-            {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Сохранить шаг
-          </Button>
-          <Button onClick={onClose} variant="outline" className="h-11 rounded-2xl font-bold">
-            Отмена
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function StepsTab({
-  unit,
-  run,
-  busy,
-}: {
-  unit: UnitDetail
-  run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<boolean>
-  busy: boolean
-}) {
-  const steps = unit.steps
-  const [editingId, setEditingId] = useState<string | null>(null)
-  const editing = steps.find((s) => s.id === editingId) ?? null
-
-  // Перестановка: новый порядок всего списка → reorderSteps
-  const move = (index: number, dir: -1 | 1) => {
-    const target = index + dir
-    if (target < 0 || target >= steps.length) return
-    const ids = steps.map((s) => s.id)
-    ;[ids[index], ids[target]] = [ids[target], ids[index]]
-    void run(() => api.reorderSteps(unit.id, ids))
-  }
-
-  // Новый шаг: создаём с названием по умолчанию и сразу открываем форму правки
-  const addStep = async (kind: LessonStepKind) => {
-    const meta = STEP_KIND_META[kind]
-    const ok = await run(async () => {
-      const res = await api.createStep(unit.id, { kind, title: meta.defaultTitle })
-      setEditingId(res.step.id)
-    })
-    if (!ok) setEditingId(null)
-  }
-
-  return (
-    <div className="space-y-3">
-      {/* Список шагов */}
-      <div className="space-y-2">
-        {steps.length === 0 && (
-          <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
-            Шаги не настроены — урок собирается автоматически; добавьте первый шаг.
-          </div>
+    <div className={`rounded-3xl border-2 ${accentCls} bg-white shadow-sm`}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2.5 px-4 py-3 text-left"
+      >
+        <span className="text-lg" aria-hidden>
+          {emoji}
+        </span>
+        <span className="min-w-0 flex-1 font-black text-gray-800">{title}</span>
+        {typeof count === 'number' && (
+          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-black ${accent === 'teal' ? 'bg-teal-100 text-teal-700' : 'bg-orange-100 text-orange-600'}`}>
+            {count}
+          </span>
         )}
-        {steps.map((s, i) => {
-          const meta = STEP_KIND_META[s.kind] ?? STEP_KIND_META.THEORY
-          const Icon = meta.icon
-          return (
-            <div
-              key={s.id}
-              className="flex items-center gap-2 rounded-2xl border border-orange-100 bg-white px-3 py-2.5 shadow-sm"
-            >
-              <span className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600" aria-hidden>
-                <Icon className="h-4 w-4" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-black text-gray-800">{s.title}</span>
-                <span className="block truncate text-xs text-gray-400">
-                  {meta.label}
-                  {s.subtitle ? ` · ${s.subtitle}` : ''}
-                </span>
-              </span>
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={i === 0}
-                onClick={() => move(i, -1)}
-                aria-label={`Шаг «${s.title}» выше`}
-                className={iconBtnCls}
-              >
-                <ArrowUp className="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                disabled={i === steps.length - 1}
-                onClick={() => move(i, 1)}
-                aria-label={`Шаг «${s.title}» ниже`}
-                className={iconBtnCls}
-              >
-                <ArrowDown className="h-4 w-4" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setEditingId(s.id)}
-                aria-label={`Редактировать шаг «${s.title}»`}
-                className={`${iconBtnCls} bg-teal-100 text-teal-600 hover:bg-teal-200`}
-              >
-                <Pencil className="h-4 w-4" />
-              </Button>
-              <ConfirmDeleteButton
-                title={`Удалить шаг «${s.title}»?`}
-                description="Шаг исчезнет из урока. Действие нельзя отменить."
-                ariaLabel={`Удалить шаг «${s.title}»`}
-                onConfirm={() => void run(() => api.deleteStep(s.id), 'Шаг удалён')}
-              />
-            </div>
-          )
-        })}
-      </div>
-
-      {/* Добавление шага: кнопки-иконки с подписями */}
-      <div className="rounded-2xl border border-teal-100 bg-teal-50/40 p-3">
-        <div className="mb-2 text-xs font-black uppercase tracking-wide text-teal-700">Добавить шаг</div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {(Object.keys(STEP_KIND_META) as LessonStepKind[]).map((kind) => {
-            const meta = STEP_KIND_META[kind]
-            const Icon = meta.icon
-            return (
-              <button
-                key={kind}
-                type="button"
-                onClick={() => void addStep(kind)}
-                title={meta.hint}
-                className="flex flex-col items-center gap-1 rounded-2xl border border-teal-200 bg-white px-2 py-3 text-xs font-bold text-teal-700 transition hover:-translate-y-0.5 hover:border-teal-400 hover:shadow"
-              >
-                <Icon className="h-5 w-5" aria-hidden />
-                {meta.label}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      {editing && (
-        <StepEditDialog
-          key={editing.id}
-          unit={unit}
-          step={editing}
-          busy={busy}
-          onClose={() => setEditingId(null)}
-          onSave={(draft) => {
-            void (async () => {
-              const ok = await run(
-                () => api.updateStep(editing.id, { title: draft.title, subtitle: draft.subtitle, body: draft.body }),
-                'Шаг сохранён',
-              )
-              if (ok) setEditingId(null)
-            })()
-          }}
-        />
-      )}
+        <ChevronDown className={`h-5 w-5 shrink-0 text-gray-400 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden />
+      </button>
+      {open && <div className="border-t border-dashed border-gray-100 p-4">{children}</div>}
     </div>
   )
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ТАБ «ВОПРОСЫ»
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Шапка страницы-шага: иконка + переименование ──────────────────────────────
+function StepTitleCard({
+  emoji,
+  title,
+  subtitle,
+  onTitle,
+  onSubtitle,
+  titlePlaceholder,
+  actions,
+}: {
+  emoji: string
+  title: string
+  subtitle: string
+  onTitle: (v: string) => void
+  onSubtitle: (v: string) => void
+  titlePlaceholder?: string
+  actions?: ReactNode
+}) {
+  return (
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+      <div className="flex items-center gap-3">
+        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-teal-500 text-2xl text-white" aria-hidden>
+          {emoji}
+        </span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <Input
+            value={title}
+            onChange={(e) => onTitle(e.target.value)}
+            placeholder={titlePlaceholder ?? 'Название шага'}
+            aria-label="Название шага"
+            className="h-11 rounded-2xl border-orange-100 text-lg font-black"
+          />
+          <Input
+            value={subtitle}
+            onChange={(e) => onSubtitle(e.target.value)}
+            placeholder="Подзаголовок (необязательно)"
+            aria-label="Подзаголовок шага"
+            className="h-8 rounded-xl border-transparent bg-gray-50 text-xs text-gray-500 hover:border-orange-100"
+          />
+        </div>
+        {actions}
+      </div>
+    </div>
+  )
+}
 
-// Черновик формы вопроса: один и тот же для добавления и правки
+// ─── Слова юнита: форма создания + список (общие для Теории и Словаря) ─────────
+
+interface WordDraft {
+  term: string
+  translation: string
+  transcription: string
+  example: string
+  kind: string // WORD | PHRASE
+  audioUrl: string
+}
+
+const EMPTY_WORD_DRAFT: WordDraft = { term: '', translation: '', transcription: '', example: '', kind: 'WORD', audioUrl: '' }
+
+// Кнопка «Создать слово»: слово + перевод, Enter отправляет (как в концепт-арте №2),
+// появившаяся графа сразу в фокусе. После добавления форма чистится, фокус
+// возвращается в «Слово» — можно вводить слова подряд.
+function WordCreateForm({
+  unit,
+  run,
+}: {
+  unit: UnitDetail
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
+}) {
+  const { toast } = useToast()
+  const [draft, setDraft] = useState<WordDraft>(EMPTY_WORD_DRAFT)
+  const termRef = useRef<HTMLInputElement>(null)
+  const translationRef = useRef<HTMLInputElement>(null)
+
+  // Появление формы — слово можно печатать сразу
+  useEffect(() => {
+    termRef.current?.focus()
+  }, [])
+
+  const submit = async () => {
+    const term = draft.term.trim()
+    const translation = draft.translation.trim()
+    if (!term || !translation) {
+      toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
+      if (!term) termRef.current?.focus()
+      else translationRef.current?.focus()
+      return
+    }
+    const res = await run(() => api.addWords(unit.id, [{ ...draft, term, translation }]), 'Слово добавлено')
+    if (res) {
+      setDraft({ ...EMPTY_WORD_DRAFT, kind: draft.kind })
+      requestAnimationFrame(() => termRef.current?.focus())
+    }
+  }
+
+  const onTermEnter = () => {
+    if (!draft.translation.trim()) translationRef.current?.focus()
+    else void submit()
+  }
+
+  return (
+    <div className="rounded-2xl border border-teal-100 bg-teal-50/40 p-3">
+      <div className="mb-2 flex items-center gap-2">
+        <span className="text-xs font-black uppercase tracking-wide text-teal-700">Создать слово</span>
+        <span className="text-[11px] font-semibold text-gray-400">Enter — отправить</span>
+      </div>
+      <div className="space-y-2">
+        <Input
+          ref={termRef}
+          value={draft.term}
+          onChange={(e) => setDraft({ ...draft, term: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              onTermEnter()
+            }
+          }}
+          placeholder="Слово (глагол — с «to»: to cook)"
+          className={inputCls}
+          aria-label="Слово"
+        />
+        <Input
+          ref={translationRef}
+          value={draft.translation}
+          onChange={(e) => setDraft({ ...draft, translation: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              void submit()
+            }
+          }}
+          placeholder="Перевод (варианты через |: готовить|варить)"
+          className={inputCls}
+          aria-label="Перевод"
+        />
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Input
+            value={draft.transcription}
+            onChange={(e) => setDraft({ ...draft, transcription: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+            placeholder="Транскрипция (необязательно)"
+            className={inputCls}
+            aria-label="Транскрипция"
+          />
+          <Input
+            value={draft.example}
+            onChange={(e) => setDraft({ ...draft, example: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void submit()
+              }
+            }}
+            placeholder="Пример (необязательно)"
+            className={inputCls}
+            aria-label="Пример"
+          />
+        </div>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label className="text-xs text-gray-500">Тип карточки</Label>
+            <Select value={draft.kind} onValueChange={(v) => setDraft({ ...draft, kind: v })}>
+              <SelectTrigger className={inputCls} aria-label="Тип карточки">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="WORD">Слово (в тесте слов)</SelectItem>
+                <SelectItem value="PHRASE">Фраза (карточка вокабуляра)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <AudioField value={draft.audioUrl} onChange={(v) => setDraft({ ...draft, audioUrl: v })} label="Аудио слова (mp3)" />
+        </div>
+        <Button
+          type="button"
+          onClick={() => void submit()}
+          disabled={!draft.term.trim() || !draft.translation.trim()}
+          className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+        >
+          <Plus className="mr-1 h-4 w-4" /> Создать слово
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+// Строка списка слов с инлайн-правкой: Enter в правке сохраняет слово
+function WordRow({
+  word,
+  unit,
+  run,
+}: {
+  word: WordItem
+  unit: UnitDetail
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
+}) {
+  const { toast } = useToast()
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState<WordDraft>(EMPTY_WORD_DRAFT)
+  const [audioBusy, setAudioBusy] = useState(false)
+  const speechLang = unit.course.speechLang
+  const settings = usePlayer((s) => s.settings)
+
+  const startEdit = () => {
+    setDraft({
+      term: word.term,
+      translation: word.translation,
+      transcription: word.transcription,
+      example: word.example,
+      kind: word.kind === 'PHRASE' ? 'PHRASE' : 'WORD',
+      audioUrl: word.audioUrl,
+    })
+    setEditing(true)
+  }
+
+  const saveEdit = async () => {
+    if (!draft.term.trim() || !draft.translation.trim()) {
+      toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
+      return
+    }
+    const ok = await run(() => api.updateWord(word.id, { ...draft }), 'Слово обновлено')
+    if (ok) setEditing(false)
+  }
+
+  const attachAudio = async (file: File) => {
+    setAudioBusy(true)
+    try {
+      const { url } = await api.uploadAudio(file)
+      await run(() => api.updateWord(word.id, { audioUrl: url }), 'Аудио прикреплено')
+    } catch (err) {
+      toast({ title: err instanceof Error ? err.message : 'Не удалось загрузить аудио', variant: 'destructive' })
+    } finally {
+      setAudioBusy(false)
+    }
+  }
+
+  if (editing) {
+    return (
+      <div className="rounded-2xl border-2 border-teal-200 bg-teal-50/40 px-3 py-3">
+        <div className="space-y-2">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              value={draft.term}
+              onChange={(e) => setDraft({ ...draft, term: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && void saveEdit()}
+              placeholder="Слово"
+              className={inputCls}
+              aria-label="Слово"
+            />
+            <Input
+              value={draft.translation}
+              onChange={(e) => setDraft({ ...draft, translation: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && void saveEdit()}
+              placeholder="Перевод (через |)"
+              className={inputCls}
+              aria-label="Перевод"
+            />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Input
+              value={draft.transcription}
+              onChange={(e) => setDraft({ ...draft, transcription: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && void saveEdit()}
+              placeholder="Транскрипция"
+              className={inputCls}
+              aria-label="Транскрипция"
+            />
+            <Input
+              value={draft.example}
+              onChange={(e) => setDraft({ ...draft, example: e.target.value })}
+              onKeyDown={(e) => e.key === 'Enter' && void saveEdit()}
+              placeholder="Пример"
+              className={inputCls}
+              aria-label="Пример"
+            />
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label className="text-xs text-gray-500">Тип карточки</Label>
+              <Select value={draft.kind} onValueChange={(v) => setDraft({ ...draft, kind: v })}>
+                <SelectTrigger className={inputCls} aria-label="Тип карточки">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="WORD">Слово (в тесте слов)</SelectItem>
+                  <SelectItem value="PHRASE">Фраза (карточка вокабуляра)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <AudioField value={draft.audioUrl} onChange={(v) => setDraft({ ...draft, audioUrl: v })} label="Аудио слова (mp3)" />
+          </div>
+          <div className="flex gap-2">
+            <Button
+              onClick={() => void saveEdit()}
+              disabled={!draft.term.trim() || !draft.translation.trim()}
+              className="h-10 flex-1 rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+            >
+              Сохранить (Enter)
+            </Button>
+            <Button onClick={() => setEditing(false)} variant="outline" className="h-10 rounded-2xl font-bold">
+              Отмена
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex items-center gap-1.5 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
+      <span
+        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+          word.kind === 'PHRASE' ? 'bg-orange-100 text-orange-600' : 'bg-teal-100 text-teal-700'
+        }`}
+      >
+        {word.kind === 'PHRASE' ? 'фраза' : 'слово'}
+      </span>
+      <span className="min-w-0 flex-1 truncate">
+        <b>{word.term}</b> — {formatAnswer(word.translation)}
+        {word.transcription && <span className="text-gray-400"> {word.transcription}</span>}
+      </span>
+      {word.audioUrl && (
+        <button
+          onClick={() => playWordAudio(word, speechLang, settings.speechRate)}
+          aria-label={`Прослушать: ${word.term}`}
+          className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
+        >
+          <Volume2 className="h-4 w-4" />
+        </button>
+      )}
+      <label
+        className={`${iconBtnCls} grid shrink-0 cursor-pointer place-items-center bg-orange-100 text-orange-500 hover:bg-orange-200 ${audioBusy ? 'opacity-50' : ''}`}
+        title="Прикрепить аудио к слову"
+        aria-label={`Прикрепить аудио к слову ${word.term}`}
+      >
+        {audioBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Music className="h-4 w-4" />}
+        <input
+          type="file"
+          accept="audio/*,.mp3,.wav,.ogg,.m4a"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0]
+            e.target.value = ''
+            if (file) void attachAudio(file)
+          }}
+        />
+      </label>
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={startEdit}
+        aria-label={`Редактировать слово ${word.term}`}
+        className={`${iconBtnCls} bg-teal-100 text-teal-600 hover:bg-teal-200`}
+      >
+        <Pencil className="h-4 w-4" />
+      </Button>
+      <ConfirmDeleteButton
+        title={`Удалить «${word.term}»?`}
+        ariaLabel={`Удалить слово ${word.term}`}
+        onConfirm={() => void run(() => api.deleteWord(word.id), 'Слово удалено')}
+      />
+    </div>
+  )
+}
+
+// Секция слов: создание + список (в Теории — свёрнутая, в Словаре — раскрыта)
+function WordsSection({
+  unit,
+  run,
+  defaultOpen = false,
+  collapsible = true,
+}: {
+  unit: UnitDetail
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
+  defaultOpen?: boolean
+  collapsible?: boolean
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+  const body = (
+    <div className="space-y-3">
+      <WordCreateForm unit={unit} run={run} />
+      <div className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto pr-1">
+        {unit.words.map((w) => (
+          <WordRow key={w.id} word={w} unit={unit} run={run} />
+        ))}
+        {unit.words.length === 0 && (
+          <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-3 text-center text-sm text-gray-500">
+            Слов пока нет — они пойдут в карточки вокабуляра и тест слов.
+          </div>
+        )}
+      </div>
+      <p className="text-[11px] font-semibold leading-snug text-gray-400">
+        Глаголы — в начальной форме с «to» (to cook). Варианты перевода через «|»: засчитается любой. Аудио можно
+        прикрепить к слову кнопкой с нотой — иначе озвучит робот.
+      </p>
+    </div>
+  )
+
+  if (!collapsible) return <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">{body}</div>
+
+  return (
+    <CollapseCard
+      emoji="📖"
+      title="Слова юнита"
+      count={unit.words.length}
+      open={open}
+      onToggle={() => setOpen((v) => !v)}
+      accent="orange"
+    >
+      {body}
+    </CollapseCard>
+  )
+}
+
+// ─── Страница «Обзор» (INTRO): Чему научитесь / Где применить ───────────────────
+
+function IntroStepEditor({
+  step,
+  patchLocal,
+  onError,
+}: {
+  step: LessonStepItem
+  patchLocal: (id: string, patch: { title: string; subtitle: string; body: unknown }) => void
+  onError: (msg: string) => void
+}) {
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBodyState] = useState<IntroBody>(() => jsonClone(step.body as unknown as IntroBody))
+  const [openLearn, setOpenLearn] = useState(true)
+  const [openApply, setOpenApply] = useState(true)
+
+  // Черновик → refs (для flush при уходе со страницы)
+  const draftRef = useSyncedRef({ title, subtitle, body })
+
+  const { schedule } = useAutosaveStep(
+    step.id,
+    () => {
+      const d = draftRef.current
+      // Пустые строки-черновики в списках не сохраняем
+      return {
+        title: d.title,
+        subtitle: d.subtitle,
+        body: {
+          ...d.body,
+          objectives: d.body.objectives.map((s) => s.trim()).filter(Boolean),
+          applications: (d.body.applications ?? []).map((s) => s.trim()).filter(Boolean),
+        },
+      }
+    },
+    (payload) => patchLocal(step.id, payload),
+    onError,
+  )
+
+  const setBody = (patch: Partial<IntroBody>) => {
+    setBodyState((prev) => ({ ...prev, ...patch }))
+    schedule()
+  }
+
+  return (
+    <div className="space-y-3">
+      <StepTitleCard
+        emoji={KIND_EMOJI.INTRO}
+        title={title}
+        subtitle={subtitle}
+        onTitle={(v) => {
+          setTitle(v)
+          schedule()
+        }}
+        onSubtitle={(v) => {
+          setSubtitle(v)
+          schedule()
+        }}
+      />
+
+      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+        <p className="mb-3 text-sm font-semibold text-gray-500">
+          Нажмите на кнопку — список раскроется. Так на экране только то, что вам сейчас нужно.
+        </p>
+        <div className="space-y-3">
+          <CollapseCard
+            emoji="🎓"
+            title="Чему вы научитесь"
+            count={body.objectives.filter((s) => s.trim()).length}
+            open={openLearn}
+            onToggle={() => setOpenLearn((v) => !v)}
+          >
+            {/* Появившееся поле сразу в фокусе; Enter добавляет пункт */}
+            <ChecklistEditor
+              items={body.objectives}
+              onChange={(items) => setBody({ objectives: items })}
+              placeholder="Запомнить слова юнита и строить present continuous"
+              addLabel="Добавить"
+              autoFocusAdd
+              itemAriaLabel="Цель"
+            />
+          </CollapseCard>
+
+          <CollapseCard
+            emoji="🌍"
+            title="Где применить эти знания"
+            count={(body.applications ?? []).filter((s) => s.trim()).length}
+            open={openApply}
+            onToggle={() => setOpenApply((v) => !v)}
+            accent="orange"
+          >
+            <ChecklistEditor
+              items={body.applications ?? []}
+              onChange={(items) => setBody({ applications: items })}
+              placeholder="В дуэлях: быстрые вопросы на скорость"
+              addLabel="Добавить"
+              autoFocusAdd
+              itemAriaLabel="Сфера применения"
+            />
+          </CollapseCard>
+        </div>
+      </div>
+
+      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <AudioField
+          value={typeof body.audioUrl === 'string' ? body.audioUrl : ''}
+          onChange={(v) => setBody({ audioUrl: v } as Partial<IntroBody>)}
+          label="Аудио к шагу «Обзор» (mp3)"
+        />
+      </div>
+    </div>
+  )
+}
+
+// ─── Страница «Теория»: Word-текст + примеры + слова + аудио ────────────────────
+
+function TheoryStepEditor({
+  step,
+  unit,
+  patchLocal,
+  onError,
+  run,
+}: {
+  step: LessonStepItem
+  unit: UnitDetail
+  patchLocal: (id: string, patch: { title: string; subtitle: string; body: unknown }) => void
+  onError: (msg: string) => void
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
+}) {
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBodyState] = useState<TheoryBody>(() => jsonClone(step.body as unknown as TheoryBody))
+
+  const draftRef = useSyncedRef({ title, subtitle, body })
+
+  const { schedule } = useAutosaveStep(
+    step.id,
+    () => {
+      const d = draftRef.current
+      return {
+        title: d.title,
+        subtitle: d.subtitle,
+        body: {
+          ...d.body,
+          examples: (d.body.examples ?? []).filter((e) => e.text.trim()),
+        },
+      }
+    },
+    (payload) => patchLocal(step.id, payload),
+    onError,
+  )
+
+  const setBody = (patch: Partial<TheoryBody>) => {
+    setBodyState((prev) => ({ ...prev, ...patch }))
+    schedule()
+  }
+
+  const examples = body.examples ?? []
+
+  return (
+    <div className="space-y-3">
+      <StepTitleCard
+        emoji={KIND_EMOJI.THEORY}
+        title={title}
+        subtitle={subtitle}
+        onTitle={(v) => {
+          setTitle(v)
+          schedule()
+        }}
+        onSubtitle={(v) => {
+          setSubtitle(v)
+          schedule()
+        }}
+      />
+
+      {/* Word-подобный редактор текста шага */}
+      <div className="space-y-1.5 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <Label className="text-xs font-black uppercase tracking-wide text-teal-700">Текст шага</Label>
+        <p className="text-[11px] font-semibold leading-snug text-gray-400">
+          Выделите слово и примените курсив, заливку цветом, списки — как в Word. Сохраняется автоматически.
+        </p>
+        <RichTextEditor
+          value={body.html ?? ''}
+          onChange={(html) => setBody({ html })}
+          placeholder="Текст теории шага: объясните правило, приведите фразы…"
+        />
+      </div>
+
+      {/* Тапабельные примеры с озвучкой: «текст | перевод» */}
+      <div className="space-y-2 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <Label className="text-xs font-black uppercase tracking-wide text-teal-700">Примеры с озвучкой</Label>
+        <p className="text-[11px] font-semibold text-gray-400">
+          Ученик тапнет пример — он произнесётся. Enter добавляет следующий пример.
+        </p>
+        <ExampleRowsEditor
+          items={examples}
+          onChange={(items) => setBody({ examples: items })}
+        />
+      </div>
+
+      <WordsSection unit={unit} run={run} />
+
+      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <AudioField
+          value={typeof body.audioUrl === 'string' ? body.audioUrl : ''}
+          onChange={(v) => setBody({ audioUrl: v } as Partial<TheoryBody>)}
+          label="Аудио шага теории (mp3)"
+        />
+      </div>
+    </div>
+  )
+}
+
+// Строки «текст | перевод» с Enter-добавлением (примеры теории)
+function ExampleRowsEditor({
+  items,
+  onChange,
+}: {
+  items: LessonExample[]
+  onChange: (items: LessonExample[]) => void
+}) {
+  const addRef = useRef<HTMLInputElement>(null)
+  const [draftText, setDraftText] = useState('')
+  const [draftTranslation, setDraftTranslation] = useState('')
+
+  const add = () => {
+    const text = draftText.trim()
+    if (!text) {
+      addRef.current?.focus()
+      return
+    }
+    onChange([...items, { text, translation: draftTranslation.trim() || undefined }])
+    setDraftText('')
+    setDraftTranslation('')
+    requestAnimationFrame(() => addRef.current?.focus())
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {items.map((ex, i) => (
+        <div key={i} className="flex gap-2">
+          <Input
+            value={ex.text}
+            onChange={(e) => onChange(items.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))}
+            placeholder="I am working."
+            className={`${inputCls} min-w-0 flex-1`}
+            aria-label={`Пример ${i + 1}`}
+          />
+          <Input
+            value={ex.translation ?? ''}
+            onChange={(e) => onChange(items.map((x, j) => (j === i ? { ...x, translation: e.target.value } : x)))}
+            placeholder="Я работаю."
+            className={`${inputCls} min-w-0 flex-1`}
+            aria-label={`Перевод примера ${i + 1}`}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={() => onChange(items.filter((_, j) => j !== i))}
+            aria-label="Удалить пример"
+            className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        </div>
+      ))}
+      <div className="flex gap-2">
+        <Input
+          ref={addRef}
+          value={draftText}
+          onChange={(e) => setDraftText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              add()
+            }
+          }}
+          placeholder="Пример: She is playing the piano."
+          autoFocus
+          className={`${inputCls} min-w-0 flex-1 border-teal-200 bg-teal-50/40`}
+          aria-label="Новый пример"
+        />
+        <Input
+          value={draftTranslation}
+          onChange={(e) => setDraftTranslation(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              add()
+            }
+          }}
+          placeholder="Перевод"
+          className={`${inputCls} min-w-0 flex-1 border-teal-200 bg-teal-50/40`}
+          aria-label="Перевод нового примера"
+        />
+        <Button
+          type="button"
+          variant="outline"
+          onClick={add}
+          className="h-11 shrink-0 rounded-2xl border-teal-200 px-3 font-bold text-teal-600 hover:bg-teal-50"
+        >
+          <Plus className="mr-1 h-4 w-4" /> Добавить
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+// ─── Диалог вопроса (перенесён из старого редактора) ────────────────────────────
+
 interface QuestionDraft {
   type: QuestionType
   topic: QuestionTopic
   prompt: string
-  options: string[] // варианты для MULTIPLE_CHOICE / LISTENING
-  correctAnswer: string // для choice — значение отмеченного варианта
-  altAnswers: string[] // для TEXT_INPUT — принимаемые ответы (склеиваются в correctAnswer через «|»)
-  minWords: string // минимум слов (строка для number-input; '' = 0)
-  requiredTokens: string // обязательные слова «am, is, are» или «am|is|are»
+  options: string[]
+  correctAnswer: string
+  altAnswers: string[]
+  minWords: string
+  requiredTokens: string
   explanation: string
   audioText: string
   audioUrl: string
@@ -1147,15 +1343,14 @@ function AnswerTester({ draft }: { draft: QuestionDraft }) {
   )
 }
 
-// ─── Диалог вопроса: добавление/правка ─────────────────────────────────────────
 function QuestionDialog({
-  unit,
-  question, // null — добавление нового
+  unitId,
+  question,
   onClose,
   onSave,
   busy,
 }: {
-  unit: UnitDetail
+  unitId: string
   question: QuestionItem | null
   onClose: () => void
   onSave: (draft: QuestionDraft) => Promise<boolean>
@@ -1181,7 +1376,6 @@ function QuestionDialog({
         </DialogHeader>
 
         <div className="space-y-3">
-          {/* Тип и тема */}
           <div className="grid grid-cols-2 gap-2">
             <div className="space-y-1">
               <Label className="text-xs text-gray-500">Тип</Label>
@@ -1208,7 +1402,7 @@ function QuestionDialog({
                   {QUESTION_TOPICS.map((t) => (
                     <SelectItem key={t} value={t}>
                       {t === 'VOCABULARY' ? '📖' : t === 'GRAMMAR' ? '🧩' : t === 'LISTENING' ? '🔊' : '✍️'}{' '}
-                      {t === 'VOCABULARY' ? 'Лексика' : t === 'GRAMMAR' ? 'Грамматика' : t === 'LISTENING' ? 'Аудирование' : 'Перевод'}
+                      {TYPE_LABELS[t]}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -1223,7 +1417,6 @@ function QuestionDialog({
             className={inputCls}
           />
 
-          {/* Типы с вариантами: список + радио «правильный» */}
           {isChoice && (
             <div className="space-y-1.5">
               <Label className="text-xs text-gray-500">
@@ -1243,7 +1436,6 @@ function QuestionDialog({
                     value={opt}
                     onChange={(e) => {
                       const options = draft.options.map((x, j) => (j === i ? e.target.value : x))
-                      // Правильный ответ едет вместе с вариантом, чтобы не разъезжались
                       const correctAnswer = draft.correctAnswer === opt ? e.target.value : draft.correctAnswer
                       set({ options, correctAnswer })
                     }}
@@ -1273,16 +1465,16 @@ function QuestionDialog({
             </div>
           )}
 
-          {/* TEXT_INPUT: принимаемые ответы + требования к минимуму */}
           {isTextInput && (
             <>
               <div className="space-y-1.5 rounded-2xl border border-orange-100 bg-orange-50/40 p-3">
                 <Label className="text-xs font-black text-orange-600">Принимаемые ответы (эталоны)</Label>
-                <StringListEditor
+                <ChecklistEditor
                   items={draft.altAnswers}
                   onChange={(items) => set({ altAnswers: items.length ? items : [''] })}
                   placeholder="I am working"
                   addLabel="Добавить эталон"
+                  itemAriaLabel="Эталон ответа"
                 />
                 <p className="text-[11px] font-semibold leading-snug text-gray-500">
                   Каждый вариант — отдельный эталон, они склеиваются через «|». Артикли, «сейчас→now» и краткие
@@ -1319,7 +1511,6 @@ function QuestionDialog({
             </>
           )}
 
-          {/* Аудирование: фраза для озвучки */}
           {draft.type === 'LISTENING' && (
             <Input
               value={draft.audioText}
@@ -1356,7 +1547,6 @@ function QuestionDialog({
             className={inputCls}
           />
 
-          {/* Тестер оценки ответа — только для текстового ввода */}
           {isTextInput && <AnswerTester draft={draft} />}
         </div>
 
@@ -1377,28 +1567,51 @@ function QuestionDialog({
   )
 }
 
-function QuestionsTab({
+// ─── Страница «Проверка» (QUIZ): выбор вопросов + диалоги ───────────────────────
+
+function QuizStepEditor({
+  step,
   unit,
+  patchLocal,
+  onError,
   run,
   busy,
 }: {
+  step: LessonStepItem
   unit: UnitDetail
-  run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<boolean>
+  patchLocal: (id: string, patch: { title: string; subtitle: string; body: unknown }) => void
+  onError: (msg: string) => void
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
   busy: boolean
 }) {
   const { toast } = useToast()
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBodyState] = useState<QuizBody>(() => jsonClone(step.body as unknown as QuizBody))
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const editing = editingId ? (unit.questions.find((q) => q.id === editingId) ?? null) : null
-  const speechLang = unit.course.speechLang
-  const settings = usePlayer((s) => s.settings)
 
-  // Сохранение из диалога: добавление или правка. Возвращает true при успехе.
+  const draftRef = useSyncedRef({ title, subtitle, body })
+
+  const { schedule } = useAutosaveStep(
+    step.id,
+    () => ({ title: draftRef.current.title, subtitle: draftRef.current.subtitle, body: draftRef.current.body }),
+    (payload) => patchLocal(step.id, payload),
+    onError,
+  )
+
+  const setBody = (patch: Partial<QuizBody>) => {
+    setBodyState((prev) => ({ ...prev, ...patch }))
+    schedule()
+  }
+
+  const ids = body.questionIds ?? []
+
   const saveQuestion = async (draft: QuestionDraft): Promise<boolean> => {
     const alts = draft.altAnswers.map((a) => a.trim()).filter(Boolean)
     const options = draft.options.map((o) => o.trim()).filter(Boolean)
 
-    // Валидация по типу
     if (draft.prompt.trim() === '') {
       toast({ title: 'Укажите текст вопроса', variant: 'destructive' })
       return false
@@ -1422,132 +1635,161 @@ function QuestionsTab({
       return false
     }
 
-    // Требования к минимуму имеют смысл только для TEXT_INPUT
     const minWords = draft.type === 'TEXT_INPUT' ? Math.max(0, Math.floor(Number(draft.minWords) || 0)) : 0
     const requiredTokens = draft.type === 'TEXT_INPUT' ? draft.requiredTokens : ''
 
-    return run(
-      () =>
-        editing
-          ? api.updateQuestion(editing.id, {
-              type: draft.type,
-              topic: draft.topic,
-              prompt: draft.prompt,
-              // У текстового ввода вариантов нет — очищаем
-              options: draft.type === 'TEXT_INPUT' ? null : options,
-              correctAnswer:
-                draft.type === 'TEXT_INPUT' ? alts.join('|') : draft.correctAnswer.trim(),
-              explanation: draft.explanation,
-              audioText: draft.audioText,
-              audioUrl: draft.audioUrl,
-              imageUrl: draft.imageUrl,
-              ruleTag: draft.ruleTag,
-              minWords,
-              requiredTokens,
-            })
-          : api.addQuestion(unit.id, {
-              type: draft.type,
-              topic: draft.topic,
-              prompt: draft.prompt,
-              options: draft.type === 'TEXT_INPUT' ? undefined : options,
-              correctAnswer:
-                draft.type === 'TEXT_INPUT' ? alts.join('|') : draft.correctAnswer.trim(),
-              explanation: draft.explanation,
-              audioText: draft.audioText,
-              audioUrl: draft.audioUrl,
-              imageUrl: draft.imageUrl,
-              ruleTag: draft.ruleTag,
-              minWords,
-              requiredTokens,
-            }),
-      editing ? 'Вопрос обновлён' : 'Вопрос добавлен',
+    const base = {
+      type: draft.type,
+      topic: draft.topic,
+      prompt: draft.prompt,
+      correctAnswer: draft.type === 'TEXT_INPUT' ? alts.join('|') : draft.correctAnswer.trim(),
+      explanation: draft.explanation,
+      audioText: draft.audioText,
+      audioUrl: draft.audioUrl,
+      imageUrl: draft.imageUrl,
+      ruleTag: draft.ruleTag,
+      minWords,
+      requiredTokens,
+    }
+
+    if (editing) {
+      // У текстового ввода вариантов нет — очищаем (PATCH принимает null)
+      const ok = await run(
+        () => api.updateQuestion(editing.id, { ...base, options: draft.type === 'TEXT_INPUT' ? null : options }),
+        'Вопрос обновлён',
+      )
+      return ok !== null
+    }
+    // Новый вопрос: после добавления сразу включаем его в проверку
+    const res = await run(
+      () => api.addQuestion(unit.id, { ...base, options: draft.type === 'TEXT_INPUT' ? undefined : options }),
+      'Вопрос добавлен',
     )
+    if (res && !ids.includes(res.question.id)) {
+      setBody({ questionIds: [...ids, res.question.id] })
+    }
+    return res !== null
   }
 
   return (
     <div className="space-y-3">
-      {/* Список вопросов */}
-      <div className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto pr-1">
-        {unit.questions.map((q) => {
-          const altCount = q.correctAnswer.split('|').filter((s) => s.trim()).length
-          const req = textRequirementsOf(q)
-          return (
-            <div key={q.id} className="flex items-center gap-1.5 rounded-xl bg-gray-50 px-3 py-2 text-sm">
-              <span className="shrink-0" aria-hidden>
-                {q.topic === 'VOCABULARY' ? '📖' : q.topic === 'GRAMMAR' ? '🧩' : q.topic === 'LISTENING' ? '🔊' : '✍️'}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold text-gray-800">{q.prompt}</span>
-                <span className="block truncate text-xs text-gray-400">
-                  {TYPE_LABELS[q.type]}
-                  {q.type === 'TEXT_INPUT' && altCount > 1 ? ` · эталонов: ${altCount}` : ''}
-                  {q.type === 'TEXT_INPUT' && req?.minWords ? ` · мин. слов: ${req.minWords}` : ''}
-                  {q.type === 'TEXT_INPUT' && req?.requiredTokens?.length
-                    ? ` · обязат.: ${req.requiredTokens.join('|')}`
-                    : ''}
-                  {q.type !== 'TEXT_INPUT' ? ` · ответ: ${formatAnswer(q.correctAnswer)}` : ''}
-                </span>
-              </span>
-              {req && (
-                <span
-                  className="shrink-0 rounded-full bg-teal-100 p-1.5 text-teal-700"
-                  title={`Требования к ответу: ${[req.minWords ? `минимум ${req.minWords} слов` : '', req.requiredTokens ? `одно из слов: ${req.requiredTokens.join(', ')}` : ''].filter(Boolean).join('; ')}`}
-                >
-                  <ShieldCheck className="h-4 w-4" aria-label="Есть требования к ответу" />
-                </span>
-              )}
-              {q.audioUrl && (
-                <button
-                  onClick={() =>
-                    playQuestionAudio({ audioUrl: q.audioUrl, audioText: q.audioText || q.prompt }, speechLang, settings.speechRate)
-                  }
-                  aria-label="Прослушать аудио вопроса"
-                  className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-              )}
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => {
-                  setEditingId(q.id)
-                  setDialogOpen(true)
-                }}
-                aria-label={`Редактировать вопрос: ${q.prompt.slice(0, 30)}`}
-                className={`${iconBtnCls} bg-teal-100 text-teal-600 hover:bg-teal-200`}
-              >
-                <Pencil className="h-4 w-4" />
-              </Button>
-              <ConfirmDeleteButton
-                title="Удалить вопрос?"
-                description="Вопрос исчезнет из практики, дуэлей и шагов проверки. Действие нельзя отменить."
-                ariaLabel={`Удалить вопрос: ${q.prompt.slice(0, 30)}`}
-                onConfirm={() => void run(() => api.deleteQuestion(q.id), 'Вопрос удалён')}
-              />
-            </div>
-          )
-        })}
-        {unit.questions.length === 0 && (
-          <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
-            Без вопросов юнит не сможет участвовать в практике и дуэлях — добавьте первый.
-          </div>
-        )}
+      <StepTitleCard
+        emoji={KIND_EMOJI.QUIZ}
+        title={title}
+        subtitle={subtitle}
+        onTitle={(v) => {
+          setTitle(v)
+          schedule()
+        }}
+        onSubtitle={(v) => {
+          setSubtitle(v)
+          schedule()
+        }}
+      />
+
+      <div className="space-y-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">Вступление перед проверкой (необязательно)</Label>
+          <Input
+            value={body.intro ?? ''}
+            onChange={(e) => setBody({ intro: e.target.value })}
+            placeholder="Пройдите проверку, чтобы завершить урок."
+            className={inputCls}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">
+            Размер адаптивного раунда (необязательно; пусто — все вопросы подряд)
+          </Label>
+          <Input
+            type="number"
+            min={1}
+            value={body.batchSize && body.batchSize > 0 ? String(body.batchSize) : ''}
+            onChange={(e) => {
+              const n = Math.floor(Number(e.target.value) || 0)
+              setBody({ batchSize: n > 0 ? n : undefined })
+            }}
+            placeholder="5"
+            className={inputCls}
+          />
+        </div>
       </div>
 
-      <Button
-        onClick={() => {
-          setEditingId(null)
-          setDialogOpen(true)
-        }}
-        className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
-      >
-        <Plus className="mr-1 h-4 w-4" /> Добавить вопрос
-      </Button>
+      {/* Вопросы юнита: галочка = вопрос входит в проверку */}
+      <div className="space-y-2 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <Label className="text-xs font-black uppercase tracking-wide text-teal-700">
+          Вопросы проверки ({ids.length} из {unit.questions.length})
+        </Label>
+        <div className="nice-scroll max-h-80 space-y-1.5 overflow-y-auto pr-1">
+          {unit.questions.length === 0 && (
+            <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-3 text-center text-sm text-gray-500">
+              В юните пока нет вопросов — добавьте первый кнопкой ниже.
+            </div>
+          )}
+          {unit.questions.map((q) => {
+            const altCount = q.correctAnswer.split('|').filter((s) => s.trim()).length
+            const req = textRequirementsOf(q)
+            return (
+              <div key={q.id} className="flex items-center gap-2 rounded-xl bg-gray-50 px-2.5 py-2 text-sm">
+                <Checkbox
+                  checked={ids.includes(q.id)}
+                  onCheckedChange={(v) => setBody({ questionIds: v === true ? [...ids, q.id] : ids.filter((x) => x !== q.id) })}
+                  aria-label={`Включить в проверку: ${q.prompt.slice(0, 40)}`}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold text-gray-800">{q.prompt}</span>
+                  <span className="block truncate text-xs text-gray-400">
+                    {TYPE_LABELS[q.type]}
+                    {q.type === 'TEXT_INPUT' && altCount > 1 ? ` · эталонов: ${altCount}` : ''}
+                    {q.type === 'TEXT_INPUT' && req?.minWords ? ` · мин. слов: ${req.minWords}` : ''}
+                    {q.type === 'TEXT_INPUT' && req?.requiredTokens?.length ? ` · обязат.: ${req.requiredTokens.join('|')}` : ''}
+                    {q.type !== 'TEXT_INPUT' ? ` · ответ: ${formatAnswer(q.correctAnswer)}` : ''}
+                  </span>
+                </span>
+                {req && (
+                  <span
+                    className="shrink-0 rounded-full bg-teal-100 p-1.5 text-teal-700"
+                    title={`Требования к ответу: ${[req.minWords ? `минимум ${req.minWords} слов` : '', req.requiredTokens ? `одно из слов: ${req.requiredTokens.join(', ')}` : ''].filter(Boolean).join('; ')}`}
+                  >
+                    <ShieldCheck className="h-4 w-4" aria-label="Есть требования к ответу" />
+                  </span>
+                )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setEditingId(q.id)
+                    setDialogOpen(true)
+                  }}
+                  aria-label={`Редактировать вопрос: ${q.prompt.slice(0, 30)}`}
+                  className={`${iconBtnCls} bg-teal-100 text-teal-600 hover:bg-teal-200`}
+                >
+                  <Pencil className="h-4 w-4" />
+                </Button>
+                <ConfirmDeleteButton
+                  title="Удалить вопрос?"
+                  description="Вопрос исчезнет из практики, дуэлей и шагов проверки. Действие нельзя отменить."
+                  ariaLabel={`Удалить вопрос: ${q.prompt.slice(0, 30)}`}
+                  onConfirm={() => void run(() => api.deleteQuestion(q.id), 'Вопрос удалён')}
+                />
+              </div>
+            )
+          })}
+        </div>
+        <Button
+          onClick={() => {
+            setEditingId(null)
+            setDialogOpen(true)
+          }}
+          className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+        >
+          <Plus className="mr-1 h-4 w-4" /> Добавить вопрос
+        </Button>
+      </div>
 
       {dialogOpen && (
         <QuestionDialog
-          unit={unit}
+          unitId={unit.id}
           question={editing}
           busy={busy}
           onClose={() => {
@@ -1561,281 +1803,240 @@ function QuestionsTab({
   )
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ТАБ «СЛОВА»
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Страница «Словарь» (VOCABULARY): слова юнита ───────────────────────────────
 
-// Черновик слова: общая форма для добавления и правки
-interface WordDraft {
-  term: string
-  translation: string
-  transcription: string
-  example: string
-  kind: string // WORD | PHRASE
-  audioUrl: string
-}
-
-const EMPTY_WORD_DRAFT: WordDraft = { term: '', translation: '', transcription: '', example: '', kind: 'WORD', audioUrl: '' }
-
-function WordsTab({
+function VocabularyStepEditor({
+  step,
   unit,
+  patchLocal,
+  onError,
   run,
 }: {
+  step: LessonStepItem
   unit: UnitDetail
-  run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<boolean>
+  patchLocal: (id: string, patch: { title: string; subtitle: string; body: unknown }) => void
+  onError: (msg: string) => void
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
 }) {
-  const { toast } = useToast()
-  const [editId, setEditId] = useState<string | null>(null)
-  const [editDraft, setEditDraft] = useState<WordDraft>(EMPTY_WORD_DRAFT)
-  const [newWord, setNewWord] = useState<WordDraft>(EMPTY_WORD_DRAFT)
-  const speechLang = unit.course.speechLang
-  const settings = usePlayer((s) => s.settings)
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBodyState] = useState<{ intro?: string }>(() => jsonClone(step.body as unknown as { intro?: string }))
 
-  // ── Загрузка аудио к слову прямо в списке: сразу пишем url в БД ──
-  const wordAudioInputRef = useRef<HTMLInputElement>(null)
-  const audioTargetRef = useRef<string | null>(null)
-  const [audioBusyId, setAudioBusyId] = useState<string | null>(null)
+  const draftRef = useSyncedRef({ title, subtitle, body })
 
-  const pickWordAudio = (wordId: string) => {
-    audioTargetRef.current = wordId
-    wordAudioInputRef.current?.click()
-  }
-
-  const onWordAudioChosen = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    const target = audioTargetRef.current
-    if (!file || !target) return
-    setAudioBusyId(target)
-    try {
-      const { url } = await api.uploadAudio(file)
-      await run(() => api.updateWord(target, { audioUrl: url }), 'Аудио прикреплено')
-    } catch (err) {
-      toast({ title: err instanceof Error ? err.message : 'Не удалось загрузить аудио', variant: 'destructive' })
-    } finally {
-      setAudioBusyId(null)
-      audioTargetRef.current = null
-    }
-  }
-
-  const startEdit = (w: WordItem) => {
-    setEditId(w.id)
-    setEditDraft({
-      term: w.term,
-      translation: w.translation,
-      transcription: w.transcription,
-      example: w.example,
-      kind: w.kind === 'PHRASE' ? 'PHRASE' : 'WORD',
-      audioUrl: w.audioUrl,
-    })
-  }
-
-  const saveEdit = () => {
-    if (!editId) return
-    void (async () => {
-      const ok = await run(() => api.updateWord(editId, { ...editDraft }), 'Слово обновлено')
-      if (ok) setEditId(null)
-    })()
-  }
-
-  const addWord = () => {
-    if (!newWord.term.trim() || !newWord.translation.trim()) {
-      toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
-      return
-    }
-    void (async () => {
-      const ok = await run(
-        () => api.addWords(unit.id, [{ ...newWord }]),
-        'Слово добавлено',
-      )
-      if (ok) setNewWord(EMPTY_WORD_DRAFT)
-    })()
-  }
-
-  const kindBadge = (w: WordItem) => (
-    <span
-      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-        w.kind === 'PHRASE' ? 'bg-orange-100 text-orange-600' : 'bg-teal-100 text-teal-700'
-      }`}
-    >
-      {w.kind === 'PHRASE' ? 'фраза' : 'слово'}
-    </span>
-  )
-
-  // Поля формы слова (общие для правки и добавления)
-  const wordFields = (draft: WordDraft, set: (patch: Partial<WordDraft>) => void) => (
-    <div className="space-y-2">
-      <div className="grid gap-2 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Слово (глагол — с «to»: to cook)</Label>
-          <Input value={draft.term} onChange={(e) => set({ term: e.target.value })} className={inputCls} />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Перевод (варианты через |)</Label>
-          <Input
-            value={draft.translation}
-            onChange={(e) => set({ translation: e.target.value })}
-            placeholder="готовить|варить"
-            className={inputCls}
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Транскрипция (необязательно)</Label>
-          <Input
-            value={draft.transcription}
-            onChange={(e) => set({ transcription: e.target.value })}
-            className={inputCls}
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Пример (необязательно)</Label>
-          <Input value={draft.example} onChange={(e) => set({ example: e.target.value })} className={inputCls} />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-xs text-gray-500">Тип карточки</Label>
-          <Select value={draft.kind} onValueChange={(v) => set({ kind: v })}>
-            <SelectTrigger className={inputCls}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="WORD">Слово (в тесте слов)</SelectItem>
-              <SelectItem value="PHRASE">Фраза (карточка вокабуляра)</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-      <AudioField value={draft.audioUrl} onChange={(v) => set({ audioUrl: v })} label="Свой аудиофайл слова (mp3)" />
-    </div>
+  const { schedule } = useAutosaveStep(
+    step.id,
+    () => ({ title: draftRef.current.title, subtitle: draftRef.current.subtitle, body: draftRef.current.body }),
+    (payload) => patchLocal(step.id, payload),
+    onError,
   )
 
   return (
     <div className="space-y-3">
-      <p className="text-xs font-semibold text-gray-400">
-        Глаголы — в начальной форме с «to» (to cook), чтобы «cook-готовить» не спутать с «cook-поваром».
-        Варианты перевода через «|»: засчитается любой.
-      </p>
-
-      {/* Список слов */}
-      <div className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto pr-1">
-        {unit.words.map((w) =>
-          editId === w.id ? (
-            // Инлайн-форма правки слова
-            <div key={w.id} className="rounded-2xl border-2 border-teal-200 bg-teal-50/40 px-3 py-3">
-              {wordFields(editDraft, (patch) => setEditDraft({ ...editDraft, ...patch }))}
-              <div className="mt-2 flex gap-2">
-                <Button
-                  onClick={saveEdit}
-                  disabled={!editDraft.term.trim() || !editDraft.translation.trim()}
-                  className="h-10 flex-1 rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
-                >
-                  Сохранить
-                </Button>
-                <Button onClick={() => setEditId(null)} variant="outline" className="h-10 rounded-2xl font-bold">
-                  Отмена
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div key={w.id} className="flex items-center gap-1.5 rounded-xl bg-orange-50/50 px-3 py-2 text-sm">
-              {kindBadge(w)}
-              <span className="min-w-0 flex-1 truncate">
-                <b>{w.term}</b> — {formatAnswer(w.translation)}
-                {w.transcription && <span className="text-gray-400"> {w.transcription}</span>}
-              </span>
-              {w.audioUrl && (
-                <button
-                  onClick={() => playWordAudio(w, speechLang, settings.speechRate)}
-                  aria-label={`Прослушать: ${w.term}`}
-                  className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200"
-                >
-                  <Volume2 className="h-4 w-4" />
-                </button>
-              )}
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => pickWordAudio(w.id)}
-                disabled={audioBusyId !== null}
-                aria-label={`Прикрепить аудио к слову ${w.term}`}
-                className={`${iconBtnCls} bg-orange-100 text-orange-500 hover:bg-orange-200`}
-              >
-                {audioBusyId === w.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Music className="h-4 w-4" />}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => startEdit(w)}
-                aria-label={`Редактировать слово ${w.term}`}
-                className={`${iconBtnCls} bg-teal-100 text-teal-600 hover:bg-teal-200`}
-              >
-                <Pencil className="h-4 w-4" />
-              </Button>
-              <ConfirmDeleteButton
-                title={`Удалить «${w.term}»?`}
-                ariaLabel={`Удалить слово ${w.term}`}
-                onConfirm={() => void run(() => api.deleteWord(w.id), 'Слово удалено')}
-              />
-            </div>
-          ),
-        )}
-        {unit.words.length === 0 && (
-          <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
-            Слова не добавлены — они идут в карточки вокабуляра и тест слов.
-          </div>
-        )}
-      </div>
-
-      {/* Форма добавления слова */}
-      <div className="rounded-2xl border border-teal-100 bg-teal-50/40 p-3">
-        <div className="mb-2 text-xs font-black uppercase tracking-wide text-teal-700">Добавить слово</div>
-        {wordFields(newWord, (patch) => setNewWord({ ...newWord, ...patch }))}
-        <Button
-          onClick={addWord}
-          disabled={!newWord.term.trim() || !newWord.translation.trim()}
-          className="mt-2 h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
-        >
-          <Plus className="mr-1 h-4 w-4" /> Добавить слово
-        </Button>
-      </div>
-
-      {/* Скрытый выбор аудиофайла для слова из списка */}
-      <input
-        ref={wordAudioInputRef}
-        type="file"
-        accept="audio/*,.mp3,.wav,.ogg,.m4a"
-        className="hidden"
-        onChange={(e) => void onWordAudioChosen(e)}
+      <StepTitleCard
+        emoji={KIND_EMOJI.VOCABULARY}
+        title={title}
+        subtitle={subtitle}
+        onTitle={(v) => {
+          setTitle(v)
+          schedule()
+        }}
+        onSubtitle={(v) => {
+          setSubtitle(v)
+          schedule()
+        }}
       />
+      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <Label className="text-xs text-gray-500">Вступление (необязательно)</Label>
+        <Input
+          value={body.intro ?? ''}
+          onChange={(e) => {
+            setBodyState((prev) => ({ ...prev, intro: e.target.value }))
+            schedule()
+          }}
+          placeholder="Нажмите на 🔊, чтобы прослушать"
+          className={inputCls}
+        />
+      </div>
+      <WordsSection unit={unit} run={run} collapsible={false} />
     </div>
   )
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ТАБ «ГРАММАТИКА»
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Страница «Тест слов» (VOCAB_TEST): строки «слово | переводы» ───────────────
+
+function VocabTestStepEditor({
+  step,
+  patchLocal,
+  onError,
+}: {
+  step: LessonStepItem
+  patchLocal: (id: string, patch: { title: string; subtitle: string; body: unknown }) => void
+  onError: (msg: string) => void
+}) {
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBodyState] = useState<VocabTestBody>(() => jsonClone(step.body as unknown as VocabTestBody))
+  const [rows, setRows] = useState<{ term: string; translationsText: string }[]>(() =>
+    ((step.body as unknown as VocabTestBody).words ?? []).map((w) => ({
+      term: w.term ?? '',
+      translationsText: (w.translations ?? []).join('|'),
+    })),
+  )
+  const rowTermRefs = useRef<(HTMLInputElement | null)[]>([])
+  const rowTranslationRefs = useRef<(HTMLInputElement | null)[]>([])
+
+  const draftRef = useSyncedRef({ title, subtitle, body })
+
+  const { schedule } = useAutosaveStep(
+    step.id,
+    () => ({ title: draftRef.current.title, subtitle: draftRef.current.subtitle, body: draftRef.current.body }),
+    (payload) => patchLocal(step.id, payload),
+    onError,
+  )
+
+  const sync = (next: { term: string; translationsText: string }[]) => {
+    setRows(next)
+    const clean: VocabWord[] = next
+      .map((r) => ({
+        term: r.term.trim(),
+        translations: r.translationsText
+          .split('|')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      }))
+      .filter((w) => w.term && w.translations.length > 0)
+    setBodyState((prev) => ({ ...prev, words: clean }))
+    schedule()
+  }
+
+  const addRow = () => {
+    sync([...rows, { term: '', translationsText: '' }])
+    requestAnimationFrame(() => rowTermRefs.current[rows.length]?.focus())
+  }
+
+  const onTermEnter = (i: number) => {
+    if (!rows[i].translationsText.trim()) rowTranslationRefs.current[i]?.focus()
+    else if (i === rows.length - 1) addRow()
+    else rowTermRefs.current[i + 1]?.focus()
+  }
+
+  const onTranslationsEnter = (i: number) => {
+    if (i === rows.length - 1) addRow()
+    else rowTermRefs.current[i + 1]?.focus()
+  }
+
+  return (
+    <div className="space-y-3">
+      <StepTitleCard
+        emoji={KIND_EMOJI.VOCAB_TEST}
+        title={title}
+        subtitle={subtitle}
+        onTitle={(v) => {
+          setTitle(v)
+          schedule()
+        }}
+        onSubtitle={(v) => {
+          setSubtitle(v)
+          schedule()
+        }}
+      />
+      <div className="space-y-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">Вступление (необязательно)</Label>
+          <Input
+            value={body.intro ?? ''}
+            onChange={(e) => {
+              setBodyState((prev) => ({ ...prev, intro: e.target.value }))
+              schedule()
+            }}
+            placeholder="Сначала проверим слова — потом задания."
+            className={inputCls}
+          />
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs text-gray-500">Слова теста: слово + переводы через «|» (достаточно любого)</Label>
+          <div className="space-y-1.5">
+            {rows.map((r, i) => (
+              <div key={i} className="flex gap-2">
+                <Input
+                  ref={(el) => {
+                    rowTermRefs.current[i] = el
+                  }}
+                  value={r.term}
+                  onChange={(e) => sync(rows.map((x, j) => (j === i ? { ...x, term: e.target.value } : x)))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      onTermEnter(i)
+                    }
+                  }}
+                  placeholder="Слово: floor"
+                  className={`${inputCls} min-w-0 flex-1`}
+                  aria-label={`Слово теста ${i + 1}`}
+                />
+                <Input
+                  ref={(el) => {
+                    rowTranslationRefs.current[i] = el
+                  }}
+                  value={r.translationsText}
+                  onChange={(e) => sync(rows.map((x, j) => (j === i ? { ...x, translationsText: e.target.value } : x)))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      onTranslationsEnter(i)
+                    }
+                  }}
+                  placeholder="Переводы: пол|этаж"
+                  className={`${inputCls} min-w-0 flex-1`}
+                  aria-label={`Переводы слова ${i + 1}`}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => sync(rows.filter((_, j) => j !== i))}
+                  aria-label="Удалить слово теста"
+                  className={`${iconBtnCls} border-orange-200 text-orange-500 hover:bg-orange-50`}
+                >
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={addRow}
+            className="h-10 w-full rounded-2xl border-teal-200 font-bold text-teal-600 hover:bg-teal-50"
+          >
+            <Plus className="mr-1 h-4 w-4" /> Добавить слово теста
+          </Button>
+          <p className="text-[11px] font-semibold text-gray-400">
+            Если слов в тесте нет — тест возьмёт слова из вкладки «Слова» (и из теории).
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Страница «Грамматика» (перенесена из старого редактора) ────────────────────
 
 interface GrammarDraft {
   title: string
   explanation: string
-  examplesText: string // строки «text — translation»
-}
-
-function grammarToDraft(g: GrammarItem): GrammarDraft {
-  return {
-    title: g.title,
-    explanation: g.explanation,
-    examplesText: (g.examples ?? []).map((e) => `${e.text} — ${e.translation ?? ''}`.trim()).join('\n'),
-  }
+  examplesText: string
 }
 
 const EMPTY_GRAMMAR_DRAFT: GrammarDraft = { title: '', explanation: '', examplesText: '' }
 
-function GrammarTab({
+function GrammarPage({
   unit,
   run,
 }: {
   unit: UnitDetail
-  run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<boolean>
+  run: <T>(fn: () => Promise<T>, okMsg?: string) => Promise<T | null>
 }) {
   const { toast } = useToast()
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -1856,7 +2057,15 @@ function GrammarTab({
 
   const openDialog = (g: GrammarItem | null) => {
     setEditId(g?.id ?? null)
-    setDraft(g ? grammarToDraft(g) : EMPTY_GRAMMAR_DRAFT)
+    setDraft(
+      g
+        ? {
+            title: g.title,
+            explanation: g.explanation,
+            examplesText: (g.examples ?? []).map((e) => `${e.text} — ${e.translation ?? ''}`.trim()).join('\n'),
+          }
+        : EMPTY_GRAMMAR_DRAFT,
+    )
     setDialogOpen(true)
   }
 
@@ -1874,14 +2083,19 @@ function GrammarTab({
       const ok = editing
         ? await run(() => api.updateGrammar(editing.id, payload), 'Правило обновлено')
         : await run(() => api.addGrammar(unit.id, payload), 'Правило добавлено')
-      if (ok) setDialogOpen(false)
+      if (ok !== null) setDialogOpen(false)
     })()
   }
 
   return (
     <div className="space-y-3">
-      {/* Список правил */}
-      <div className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto pr-1">
+      <StepTitleCard emoji="🧩" title="Грамматика юнита" subtitle="" onTitle={() => undefined} onSubtitle={() => undefined} titlePlaceholder="Грамматика юнита" />
+
+      <p className="px-1 text-xs font-semibold text-gray-400">
+        Правила показываются между раундами адаптивной проверки и собираются в теорию старых юнитов.
+      </p>
+
+      <div className="nice-scroll max-h-96 space-y-1.5 overflow-y-auto rounded-3xl border border-orange-100 bg-white p-3 shadow-sm">
         {unit.grammar.map((g) => (
           <div key={g.id} className="flex items-center gap-2 rounded-xl bg-teal-50/60 px-3 py-2 text-sm">
             <span className="min-w-0 flex-1">
@@ -1909,7 +2123,7 @@ function GrammarTab({
         ))}
         {unit.grammar.length === 0 && (
           <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
-            Правил пока нет — из них собираются THEORY-шаги урока.
+            Правил пока нет.
           </div>
         )}
       </div>
@@ -1931,19 +2145,21 @@ function GrammarTab({
                 placeholder="Заголовок: Present Continuous"
                 className={inputCls}
               />
-              <Textarea
+              <textarea
                 value={draft.explanation}
                 onChange={(e) => setDraft({ ...draft, explanation: e.target.value })}
                 placeholder="Объяснение правила…"
                 rows={4}
-                className="rounded-2xl border-orange-100"
+                className="w-full rounded-2xl border border-orange-100 bg-white p-3 text-sm outline-none focus:border-orange-300"
+                aria-label="Объяснение правила"
               />
-              <Textarea
+              <textarea
                 value={draft.examplesText}
                 onChange={(e) => setDraft({ ...draft, examplesText: e.target.value })}
                 placeholder={'Примеры «текст — перевод», по одному в строке:\nI am working. — Я работаю.'}
                 rows={3}
-                className="rounded-2xl border-orange-100"
+                className="w-full rounded-2xl border border-orange-100 bg-white p-3 text-sm outline-none focus:border-orange-300"
+                aria-label="Примеры правила"
               />
             </div>
             <div className="mt-3 flex gap-2">
@@ -1961,28 +2177,79 @@ function GrammarTab({
   )
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// ГЛАВНЫЙ КОМПОНЕНТ РЕДАКТОРА
-// ═══════════════════════════════════════════════════════════════════════════════
+// ─── Кнопка «+ Шаг»: выбор вида нового шага ─────────────────────────────────────
+
+function AddStepMenu({ onAdd, busy }: { onAdd: (kind: LessonStepKind) => void; busy: boolean }) {
+  const [open, setOpen] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    return () => document.removeEventListener('mousedown', onDown)
+  }, [open])
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        disabled={busy}
+        aria-label="Добавить шаг урока"
+        title="Добавить шаг урока"
+        className="flex h-8 items-center gap-1 rounded-full border-2 border-dashed border-orange-300 bg-white px-2.5 text-xs font-black text-orange-500 transition hover:bg-orange-50 disabled:opacity-40"
+      >
+        <Plus className="h-3.5 w-3.5" /> Шаг
+      </button>
+      {open && (
+        <div className="absolute left-0 top-full z-30 mt-1 w-44 rounded-2xl border border-orange-100 bg-white p-1.5 shadow-lg">
+          {ADDABLE_KINDS.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              onClick={() => {
+                setOpen(false)
+                onAdd(kind)
+              }}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-bold text-gray-700 transition hover:bg-orange-50"
+            >
+              <span aria-hidden>{KIND_EMOJI[kind]}</span> {KIND_LABEL[kind]}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── ГЛАВНЫЙ КОМПОНЕНТ: мастер редактирования юнита ─────────────────────────────
 
 export function UnitEditor({ unitId, onExit }: { unitId: string; onExit: () => void }) {
   const { toast } = useToast()
   const [unit, setUnit] = useState<UnitDetail | null>(null)
   const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [tab, setTab] = useState('steps')
-  // Защита от двойного запуска эффекта (StrictMode) при материализации: созданные
-  // повторно шаги задублировались бы
+  const [page, setPage] = useState(0)
+  // Защита от двойного запуска эффекта (StrictMode) при материализации
   const materializingRef = useRef(false)
+  // Прыжок на только что созданный шаг
+  const [jumpToStepId, setJumpToStepId] = useState<string | null>(null)
 
-  // Загрузка юнита: при открытии и после каждого сохранения
+  const onError = useCallback(
+    (msg: string) => toast({ title: msg, variant: 'destructive' }),
+    [toast],
+  )
+
+  // Загрузка юнита: при открытии и после каждой структурной операции
   const reload = useCallback(async (): Promise<UnitDetail | null> => {
     try {
       const res = await api.getUnit(unitId)
       // Материализация авто-шагов: если урок ещё собирается автоматически (в базе
       // нет ни одного шага), сохраняем составленные шаги как настоящие при первом
-      // открытии редактора. Иначе первый же созданный шаг «прятал» бы весь
-      // авто-урок: GET начал бы отдавать единственный шаг из базы вместо семи.
+      // открытии редактора — иначе первый созданный шаг «спрятал» бы весь авто-урок.
       if (res.stepsAreFallback && res.unit.steps.length > 0 && !materializingRef.current) {
         materializingRef.current = true
         try {
@@ -1992,7 +2259,6 @@ export function UnitEditor({ unitId, onExit }: { unitId: string; onExit: () => v
               title: s.title,
               subtitle: s.subtitle,
               body: s.body,
-              // order не задаём: POST ставит шаг последним, а идём по порядку
             })
           }
           const again = await api.getUnit(unitId)
@@ -2014,24 +2280,95 @@ export function UnitEditor({ unitId, onExit }: { unitId: string; onExit: () => v
     void reload()
   }, [reload])
 
-  // Общий раннер операций: busy-состояние, тост, перезагрузка юнита
+  // Структурные операции: busy-состояние, тост, перезагрузка юнита.
+  // Возвращает результат fn (или null при ошибке) — чтобы поймать id созданного.
+  // Несохранённые правки шага не теряются: автосохранение доживёт их после
+  // перезагрузки (черновик страницы живёт дольше перезагрузки).
   const run = useCallback(
-    async (fn: () => Promise<unknown>, okMsg?: string): Promise<boolean> => {
+    async <T,>(fn: () => Promise<T>, okMsg?: string): Promise<T | null> => {
       setBusy(true)
       try {
-        await fn()
+        const value = await fn()
         if (okMsg) toast({ title: okMsg })
         await reload()
-        return true
+        return value
       } catch (e) {
         toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
-        return false
+        return null
       } finally {
         setBusy(false)
       }
     },
     [reload, toast],
   )
+
+  // Локальный патч шага после автосохранения (без перезагрузки юнита)
+  const patchLocal = useCallback(
+    (id: string, patch: { title: string; subtitle: string; body: unknown }) => {
+      setUnit((u) =>
+        u
+          ? {
+              ...u,
+              steps: u.steps.map((s) =>
+                s.id === id ? { ...s, title: patch.title, subtitle: patch.subtitle, body: patch.body as LessonStepItem['body'] } : s,
+              ),
+            }
+          : u,
+      )
+    },
+    [],
+  )
+
+  const pages = useMemo(() => (unit ? buildPages(unit) : []), [unit])
+
+  // Индекс страницы не должен вылезти за границы (после удаления шага)
+  useEffect(() => {
+    setPage((p) => Math.min(p, Math.max(0, pages.length - 1)))
+  }, [pages.length])
+
+  // Прыжок на созданный шаг (после перезагрузки юнита)
+  useEffect(() => {
+    if (!unit || !jumpToStepId) return
+    const idx = buildPages(unit).findIndex((p) => p.type === 'STEP' && p.step.id === jumpToStepId)
+    if (idx >= 0) setPage(idx)
+    setJumpToStepId(null)
+  }, [unit, jumpToStepId])
+
+  const scrollTop = () => window.scrollTo({ top: 0, behavior: 'smooth' })
+
+  const jump = useCallback((i: number) => {
+    // Несохранённый черновик уходит при размонтировании страницы-шага
+    setPage(i)
+    scrollTop()
+  }, [])
+
+  const addStep = useCallback(
+    async (kind: LessonStepKind) => {
+      if (!unit) return
+      const res = await run(() => api.createStep(unit.id, { kind, title: KIND_DEFAULT_TITLE[kind] }), 'Шаг добавлен')
+      if (res) setJumpToStepId(res.step.id)
+    },
+    [unit, run],
+  )
+
+  const createOverview = useCallback(async () => {
+    if (!unit) return
+    await run(async () => {
+      const res = await api.createStep(unit.id, { kind: 'INTRO', title: KIND_DEFAULT_TITLE.INTRO })
+      // Обзор ставим первым
+      await api.reorderSteps(unit.id, [res.step.id, ...unit.steps.map((s) => s.id)])
+    }, 'Шаг «Обзор» создан')
+  }, [unit, run])
+
+  // Enter вне полей ввода и кнопок = «Дальше» (концепт-арт №2: не тянуться мышкой)
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'Enter') return
+    const t = e.target as HTMLElement
+    const tag = t.tagName
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A' || t.isContentEditable) return
+    e.preventDefault()
+    if (page < pages.length - 1) void jump(page + 1)
+  }
 
   if (loadError) {
     return (
@@ -2051,10 +2388,80 @@ export function UnitEditor({ unitId, onExit }: { unitId: string; onExit: () => v
     )
   }
 
+  const safePage = Math.min(page, pages.length - 1)
+  const cur = pages[safePage]
+
+  // Прогресс заполнения шагов: «N% · X/Y шагов»
+  const filledCount = pages.filter((p) => {
+    if (p.type === 'GRAMMAR') return unit.grammar.length > 0
+    if (p.type === 'OVERVIEW') return p.step ? stepFilled(p.step, unit.words.length) : false
+    return stepFilled(p.step, unit.words.length)
+  }).length
+  const percent = pages.length ? Math.round((filledCount / pages.length) * 100) : 0
+
+  const pageTitle =
+    cur.type === 'OVERVIEW' ? (cur.step?.title ?? 'Обзор') : cur.type === 'GRAMMAR' ? 'Грамматика' : chipLabelOf(cur)
+
+  const renderPage = () => {
+    if (cur.type === 'GRAMMAR') return <GrammarPage unit={unit} run={run} />
+
+    if (cur.type === 'OVERVIEW') {
+      if (!cur.step) {
+        return (
+          <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-6 text-center">
+            <div className="text-4xl" aria-hidden>
+              🎯
+            </div>
+            <h2 className="mt-2 text-lg font-black text-gray-900">Шага «Обзор» ещё нет</h2>
+            <p className="mt-1 text-sm font-semibold text-gray-500">
+              Создайте обзор: чему научится ученик и где применить эти знания.
+            </p>
+            <Button onClick={() => void createOverview()} className="mt-3 h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600">
+              <Plus className="mr-1 h-4 w-4" /> Создать обзор
+            </Button>
+          </div>
+        )
+      }
+      return (
+        <IntroStepEditor
+          key={cur.step.id}
+          step={cur.step}
+          patchLocal={patchLocal}
+          onError={onError}
+        />
+      )
+    }
+
+    const step = cur.step
+    switch (step.kind) {
+      case 'THEORY':
+        return <TheoryStepEditor key={step.id} step={step} unit={unit} patchLocal={patchLocal} onError={onError} run={run} />
+      case 'QUIZ':
+        return <QuizStepEditor key={step.id} step={step} unit={unit} patchLocal={patchLocal} onError={onError} run={run} busy={busy} />
+      case 'VOCABULARY':
+        return <VocabularyStepEditor key={step.id} step={step} unit={unit} patchLocal={patchLocal} onError={onError} run={run} />
+      case 'VOCAB_TEST':
+        return <VocabTestStepEditor key={step.id} step={step} patchLocal={patchLocal} onError={onError} />
+      default:
+        return <TheoryStepEditor key={step.id} step={step} unit={unit} patchLocal={patchLocal} onError={onError} run={run} />
+    }
+  }
+
+  // Кнопка удаления шага на странице (кроме страницы-обзора без шага и грамматики)
+  const deleteStepButton =
+    cur.type === 'STEP' ? (
+      <ConfirmDeleteButton
+        title={`Удалить шаг «${cur.step.title}»?`}
+        description="Шаг исчезнет из урока. Действие нельзя отменить."
+        ariaLabel={`Удалить шаг «${cur.step.title}»`}
+        onConfirm={() => void run(() => api.deleteStep(cur.step.id), 'Шаг удалён')}
+      />
+    ) : null
+
   return (
-    <div>
+    <div className="space-y-4" onKeyDown={onKeyDown}>
       {/* ── Шапка редактора: выход + название юнита ── */}
-      <div className="mb-4 flex items-center gap-2 rounded-3xl border border-orange-100 bg-white p-3 shadow-sm">
+      <div className="flex items-center gap-2 rounded-3xl border border-orange-100 bg-white p-3 shadow-sm">
         <Button
           variant="ghost"
           size="icon"
@@ -2067,42 +2474,73 @@ export function UnitEditor({ unitId, onExit }: { unitId: string; onExit: () => v
         <div className="min-w-0 flex-1">
           <div className="truncate text-base font-black text-gray-900">Редактор: {unit.title}</div>
           <div className="truncate text-xs text-gray-400">
-            {unit.subtitle || unit.course.name} · шагов: {unit.steps.length} · вопросов: {unit.questions.length} ·
-            слов: {unit.words.length}
+            {unit.subtitle || unit.course.name} · шагов: {unit.steps.length} · вопросов: {unit.questions.length} · слов:{' '}
+            {unit.words.length}
           </div>
         </div>
         {busy && <Loader2 className="h-5 w-5 shrink-0 animate-spin text-teal-500" aria-label="Сохранение" />}
       </div>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsList className="mb-4 grid h-auto w-full grid-cols-2 gap-1 rounded-2xl bg-orange-100/60 sm:grid-cols-4">
-          <TabsTrigger value="steps" className="rounded-xl font-black data-[state=active]:bg-white">
-            Шаги урока
-          </TabsTrigger>
-          <TabsTrigger value="questions" className="rounded-xl font-black data-[state=active]:bg-white">
-            Вопросы
-          </TabsTrigger>
-          <TabsTrigger value="words" className="rounded-xl font-black data-[state=active]:bg-white">
-            Слова
-          </TabsTrigger>
-          <TabsTrigger value="grammar" className="rounded-xl font-black data-[state=active]:bg-white">
-            Грамматика
-          </TabsTrigger>
-        </TabsList>
+      {/* ── Прогресс-карточка мастера: название, %, шкала, чипсы шагов ── */}
+      <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+        <div className="mb-2 flex items-baseline justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-sm font-black text-gray-800">
+            <span aria-hidden>{chipEmojiOf(cur)}</span> {pageTitle}
+          </span>
+          <span className="text-xs font-bold text-teal-600">
+            {percent}% · {filledCount}/{pages.length} страниц
+          </span>
+        </div>
+        <div className="h-2.5 w-full overflow-hidden rounded-full bg-orange-100">
+          <div className="h-full rounded-full bg-teal-500 transition-[width] duration-300" style={{ width: `${percent}%` }} />
+        </div>
 
-        <TabsContent value="steps">
-          <StepsTab unit={unit} run={run} busy={busy} />
-        </TabsContent>
-        <TabsContent value="questions">
-          <QuestionsTab unit={unit} run={run} busy={busy} />
-        </TabsContent>
-        <TabsContent value="words">
-          <WordsTab unit={unit} run={run} />
-        </TabsContent>
-        <TabsContent value="grammar">
-          <GrammarTab unit={unit} run={run} />
-        </TabsContent>
-      </Tabs>
+        {/* Чипсы страниц: Обзор → Шаги → Грамматика → «+ Шаг» */}
+        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+          {pages.map((p, i) => {
+            const active = i === safePage
+            return (
+              <button
+                key={p.type === 'STEP' ? p.step.id : p.type}
+                type="button"
+                onClick={() => void jump(i)}
+                aria-current={active ? 'step' : undefined}
+                className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
+                  active ? 'bg-orange-500 text-white shadow-sm' : 'bg-gray-100 text-gray-500 hover:bg-orange-50 hover:text-orange-600'
+                }`}
+              >
+                <span aria-hidden>{chipEmojiOf(p)}</span>
+                {chipLabelOf(p)}
+              </button>
+            )
+          })}
+          <AddStepMenu onAdd={(kind) => void addStep(kind)} busy={busy} />
+        </div>
+      </div>
+
+      {/* ── Контент страницы ── */}
+      {renderPage()}
+
+      {deleteStepButton && <div className="flex justify-end">{deleteStepButton}</div>}
+
+      {/* ── Навигация мастера ── */}
+      <nav className="flex gap-2" aria-label="Навигация по мастеру редактора">
+        <Button
+          onClick={() => void jump(safePage - 1)}
+          disabled={safePage === 0}
+          variant="outline"
+          className="h-14 flex-1 rounded-2xl border-2 border-orange-100 font-black text-gray-500 hover:bg-orange-50 disabled:opacity-30"
+        >
+          Назад
+        </Button>
+        <Button
+          onClick={() => void jump(safePage + 1)}
+          disabled={safePage >= pages.length - 1}
+          className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
+        >
+          Дальше <span aria-hidden>→</span>
+        </Button>
+      </nav>
     </div>
   )
 }

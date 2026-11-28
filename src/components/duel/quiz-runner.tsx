@@ -14,6 +14,7 @@ import { X } from 'lucide-react'
 
 import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, textRequirementsOf } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
+import { useEnterAction } from '@/hooks/use-enter-action'
 
 // Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
 // (регистр, пунктуация, краткие/полные формы, порядок строк).
@@ -122,6 +123,9 @@ function QuizStep({
 
   const timeSec = Math.ceil(timeLeftMs / 1000)
   const timerDanger = timePerQuestion > 0 && timeSec <= 5
+
+  // Enter жмёт «Далее →» на экране результата (соло-тренировка, как в концепт-арте №2)
+  useEnterAction(phase === 'revealed' && Boolean(reveal), onNext)
 
   return (
     <div>

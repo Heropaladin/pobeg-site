@@ -105,6 +105,16 @@ export interface TheorySection {
 
 export interface TheoryBody {
   sections: TheorySection[]
+  /** Аудио шага (mp3) — озвучка объяснения учителем */
+  audioUrl?: string
+  /**
+   * Word-подобный текст шага: HTML из rich-text редактора (курсив, заливка,
+   * цвет, списки). Рендерится в начале шага, перед секциями. В БД попадает
+   * только после санитизации (lib/rich-text.ts).
+   */
+  html?: string
+  /** Тапабельные примеры с озвучкой («английский | перевод») — редактируются в мастере шагов */
+  examples?: LessonExample[]
 }
 
 export interface IntroBody {
@@ -112,6 +122,8 @@ export interface IntroBody {
   objectives: string[]
   /** Где применить эти знания в реальной жизни — раскрывается по второй кнопке */
   applications?: string[]
+  /** Аудио шага (mp3) — озвучка обзора учителем */
+  audioUrl?: string
 }
 
 // Карточка правила адаптивного квиза: показывается между раундами, если ученик ошибся

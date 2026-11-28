@@ -19,6 +19,8 @@ import {
 } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
+import { sanitizeRichHtml } from '@/lib/rich-text'
+import { useEnterAction } from '@/hooks/use-enter-action'
 import type {
   IntroBody,
   LessonStepItem,
@@ -99,8 +101,27 @@ function ExampleLine({
 // ─── Рендер теории ────────────────────────────────────────────────────────────
 
 function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speechLang: string; speechRate: number }) {
+  const html = body.html ? sanitizeRichHtml(body.html) : ''
+  const examples = body.examples ?? []
   return (
     <div className="space-y-4">
+      {/* Word-подобный текст шага (rich-text редактор мастера) */}
+      {html && (
+        <div
+          className="rich-view rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5"
+          dangerouslySetInnerHTML={{ __html: html }}
+        />
+      )}
+
+      {/* Тапабельные примеры с озвучкой */}
+      {examples.length > 0 && (
+        <ul className="space-y-1 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+          {examples.map((ex, i) => (
+            <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} />
+          ))}
+        </ul>
+      )}
+
       {body.sections?.map((section: TheorySection, si) => (
         <div key={si} className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
           {section.heading && (
@@ -561,6 +582,9 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     if (soundOn) sfx.finish()
   }
 
+  // Enter жмёт «Далее» на экране результата — без мышки
+  useEnterAction(qPhase === 'revealed' && Boolean(reveal), next)
+
   if (words.length === 0) {
     return (
       <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
@@ -821,6 +845,9 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
       setReveal(null)
     }
   }
+
+  // Enter жмёт «Далее» на экране результата
+  useEnterAction(phase === 'revealed' && Boolean(reveal), next)
 
   if (!q) {
     return (
@@ -1130,6 +1157,10 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
     setWrongTags([])
     setShownRules([])
   }
+
+  // Enter: «Далее» после ответа, «Пройти раунд N» после правил
+  useEnterAction(phase === 'revealed' && Boolean(reveal), next)
+  useEnterAction(phase === 'rules', startNextRound)
 
   if (!q) {
     return (

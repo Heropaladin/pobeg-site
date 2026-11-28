@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuizQuestion } from '@/lib/types'
@@ -47,6 +47,17 @@ export function QuestionCard({
   const isListening = q.type === 'LISTENING'
   // Перемешанный порядок вариантов — один раз на каждый вопрос (при смене вопроса порядок новый)
   const options = useMemo(() => shuffleOptions(q.options ?? []), [q.id, q.options])
+
+  // Автофокус поля ввода: новый вопрос появился — сразу можно печатать,
+  // не кликая мышкой в графу (запрос из фидбека по концепт-арту)
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (q.type === 'TEXT_INPUT' && phase === 'answering') {
+      // Небольшая задержка: после ответа поле могло быть disabled — DOM ещё не обновился
+      const t = setTimeout(() => inputRef.current?.focus(), 50)
+      return () => clearTimeout(t)
+    }
+  }, [q.id, q.type, phase])
 
   return (
     <div className="p-4 sm:p-6">
@@ -99,6 +110,7 @@ export function QuestionCard({
           className="mx-auto flex max-w-md flex-col gap-2 sm:flex-row"
         >
           <Input
+            ref={inputRef}
             value={typed}
             onChange={(e) => onTypedChange(e.target.value)}
             disabled={disabled || phase === 'revealed'}
