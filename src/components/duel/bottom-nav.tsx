@@ -54,8 +54,10 @@ interface BottomNavProps {
   friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
 }
 
-// Нижняя навигация. Кнопки настраиваются: видимость/имя/значок — в Настройках
-// («Панель задач»), настройки хранятся на устройстве (zustand persist).
+// ─── Нижняя навигация ─────────────────────────────────────────────────────────
+// Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
+// а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
+// вне зоны скролла — видна всегда, как просил игрок.
 export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline, friendRequests }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
@@ -71,42 +73,45 @@ export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline, f
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
-      <div className="nice-scroll mx-auto flex max-w-3xl items-stretch overflow-x-auto px-1">
-        {items.map(({ id, label, icon }) => {
-          const isActive = active === id
-          const isFrog = id === 'frog'
-          return (
-            <button
-              key={id}
-              onClick={() => onTabChange(id as Tab)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
-                isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
-              }`}
-            >
-              {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-              <span className="flex h-6 items-center justify-center text-xl leading-none" aria-hidden>
-                {isFrog ? <FrogNavIcon /> : icon}
-              </span>
-              <span className="max-w-[58px] truncate">{label}</span>
-            </button>
-          )
-        })}
+      <div className="mx-auto flex max-w-3xl items-stretch px-1">
+        {/* Скроллящаяся зона: обычные кнопки + «Настройки» */}
+        <div className="nice-scroll flex flex-1 items-stretch overflow-x-auto">
+          {items.map(({ id, label, icon }) => {
+            const isActive = active === id
+            const isFrog = id === 'frog'
+            return (
+              <button
+                key={id}
+                onClick={() => onTabChange(id as Tab)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
+                  isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
+                }`}
+              >
+                {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
+                <span className="flex h-6 items-center justify-center text-xl leading-none" aria-hidden>
+                  {isFrog ? <FrogNavIcon /> : icon}
+                </span>
+                <span className="max-w-[58px] truncate">{label}</span>
+              </button>
+            )
+          })}
 
-        {/* Настройки — всегда на панели */}
-        <button
-          onClick={() => onTabChange('settings')}
-          aria-current={active === 'settings' ? 'page' : undefined}
-          className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
-            active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
-          }`}
-        >
-          {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-          <Settings className="h-5 w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
-          <span className="max-w-[58px] truncate">Настройки</span>
-        </button>
+          {/* Настройки — всегда на панели, замыкают скроллящуюся зону */}
+          <button
+            onClick={() => onTabChange('settings')}
+            aria-current={active === 'settings' ? 'page' : undefined}
+            className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
+              active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
+            }`}
+          >
+            {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
+            <Settings className="h-5 w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
+            <span className="max-w-[58px] truncate">Настройки</span>
+          </button>
+        </div>
 
-        {/* «знакомы?» — пилюля с лягушкой (концепт-арт) справа от Настроек.
+        {/* «знакомы?» — пилюля в ПРАВОМ УГЛУ панели (вне скролла, видна всегда).
             Лампочка горит ТОЛЬКО когда кто-то из друзей онлайн (иначе индикатора нет),
             а красный бейдж показывает входящие заявки в друзья. */}
         {friendsBtn.visible !== false && (

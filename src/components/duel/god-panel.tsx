@@ -10,7 +10,7 @@
 // чтобы аватар не перетёрся при следующем синке того игрока) и публикация
 // картинок в магазин с ценой в XP.
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'

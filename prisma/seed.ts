@@ -22,6 +22,7 @@ process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
 
 import { PrismaClient } from '@prisma/client';
 import { extraEnglishUnits } from './english-units';
+import { englishUnits5to8 } from './english-units-5-8';
 import { englishUnit1 } from './english-unit1';
 import { spanishUnit0 } from './spanish-unit0';
 import { replacedSpanishUnits } from './spanish-units-replacement';
@@ -105,6 +106,8 @@ const english: CourseSeed = {
     englishUnit1,
     // Юниты 2-4 живут в prisma/english-units.ts — общий источник для seed и аддитивной вставки
     ...extraEnglishUnits,
+    // Юниты 5-8 (продолжение учебника: don't/doesn't, do/does, continuous vs simple, have got)
+    ...englishUnits5to8,
   ],
 };
 
