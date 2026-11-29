@@ -31,7 +31,9 @@ import {
 } from '@/components/ui/alert-dialog'
 import { sfx } from '@/lib/sound'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
-import { BookOpen, Dices, Egg, Flame, Loader2, Sparkles, X } from 'lucide-react'
+import { useAuthState } from '@/lib/account'
+import { isGodAccount, useGodMode } from '@/lib/god-mode'
+import { BookOpen, Dices, Egg, Flame, Loader2, Lock, Sparkles, Unlock, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары «русское — английское» и кормит ими лягушку, чтобы
@@ -167,6 +169,12 @@ function VocabPanel({
 
 export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const profile = usePlayer((s) => s.profile)
+  // God-режим: владелец (Li) может снять дневной лимит ПРАМО ЗДЕСЬ — раньше кнопка
+  // жила только в god-панели профиля, и «снять блокировку по дням» казалось сломанным
+  const auth = useAuthState((s) => s.auth)
+  const godEnabled = useGodMode((s) => s.enabled)
+  const godActive = godEnabled && isGodAccount(auth?.username)
+  const [godBusy, setGodBusy] = useState(false)
   // Task 2-b: пока открыт «Побег», друзья видят активность «играет в Побег»
   useActivity('frog', 'играет в Побег')
   const mountedRef = useRef(true)
@@ -262,6 +270,30 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   useEffect(() => {
     void loadState()
   }, [loadState])
+
+  // ── God: снять/вернуть дневной лимит своей лягушки прямо из игры ───────────
+  const godUnlock = async (): Promise<void> => {
+    if (!state?.exists || godBusy) return
+    setGodBusy(true)
+    const unlocking = !state.godUnlocked
+    try {
+      const res = await api.godFrogAction({ targetPlayerId: profile.id, action: unlocking ? 'unlock' : 'lock' })
+      if (!mountedRef.current) return
+      setState(res.state)
+      useFrogStatus.getState().setState(res.state)
+      setBubble({
+        text: unlocking
+          ? 'Дневной лимит снят: выполненные дни засчитываются сразу — кормите 10, потом 11, 12 и т.д. без ожидания полуночи.'
+          : 'Дневной лимит возвращён: один день в сутки, как у всех.',
+        tone: 'good',
+      })
+    } catch (e) {
+      if (!mountedRef.current) return
+      setBubble({ text: e instanceof Error ? e.message : 'God-действие не удалось', tone: 'warn' })
+    } finally {
+      if (mountedRef.current) setGodBusy(false)
+    }
+  }
 
   // ── Таймер до прихода Оли ──────────────────────────────────────────────────
   useEffect(() => {
@@ -838,6 +870,21 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         >
           <Egg className="h-5 w-5" />
         </button>
+
+        {/* God-режим: снять/вернуть дневной лимит своей лягушки — кнопка прямо в игре,
+            чтобы владельцу не приходилось искать её в god-панели профиля */}
+        {godActive && state.alive && (
+          <button
+            type="button"
+            onClick={() => void godUnlock()}
+            aria-label={state.godUnlocked ? 'Вернуть дневной лимит' : 'Снять дневной лимит'}
+            title={state.godUnlocked ? 'God: вернуть дневной лимит' : 'God: снять дневной лимит (дни идут подряд без ожидания полуночи)'}
+            className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl border-purple-400/40 text-purple-200 hover:bg-purple-900/40 sm:order-last ${PANEL}`}
+          >
+            {godBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : state.godUnlocked ? <Lock className="h-5 w-5" /> : <Unlock className="h-5 w-5" />}
+            {state.godUnlocked && <span className="absolute -right-1 -top-1 grid h-4 w-4 place-items-center rounded-full bg-purple-500 text-[9px] font-black text-white">∞</span>}
+          </button>
+        )}
 
         {/* Прогресс дня + эволюция. На узких экранах уходит второй строкой на всю ширину */}
         <div className={`relative w-full min-w-0 rounded-xl border-slate-400/30 px-3 py-2 sm:w-auto sm:max-w-xl sm:flex-1 sm:px-4 sm:py-2.5 ${PANEL}`}>

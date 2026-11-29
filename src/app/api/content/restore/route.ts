@@ -75,6 +75,12 @@ function str(v: unknown, max: number): string {
   return String(v ?? '').slice(0, max)
 }
 
+// Нормализованное название: регистр/пробелы не важны — «Юнит 1. el hijo…» с разных
+// устройств (ПК/телефон) и разных эпох базы это ОДИН юнит
+function normTitle(s: string): string {
+  return String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
@@ -84,8 +90,8 @@ export async function POST(req: NextRequest) {
     }
 
     const stats = {
-      courses: { created: 0, updated: 0 },
-      units: { created: 0, updated: 0 },
+      courses: { created: 0, updated: 0, mapped: 0 },
+      units: { created: 0, updated: 0, skippedDuplicates: 0 },
       words: { created: 0, updated: 0, deleted: 0 },
       grammar: { created: 0, updated: 0, deleted: 0 },
       questions: { created: 0, updated: 0, deleted: 0 },
@@ -96,6 +102,16 @@ export async function POST(req: NextRequest) {
     // (и по старому id, и по названию — пересозданные юниты получают новые id).
     const tombstones = await loadTombstoneIndex()
 
+    // ── Дедупlication курсов по ИМЕНИ ──────────────────────────────────────────
+    // Снапшоты с разных устройств хранят курсы под разными id (база пересоздавалась
+    // между эпохами). Без сверки по имени restore создавал бы ВТОРОЙ курс «Испанский»
+    // под старым id — у телефона и ПК оказывались «разные базы». Курс снапшота
+    // маппится в живой курс с тем же именем: юниты синхронизируются в него.
+    const liveCourses = await db.course.findMany({ select: { id: true, name: true } })
+    const liveByName = new Map<string, string>() // нормализованное имя → id живого курса
+    for (const c of liveCourses) liveByName.set(normTitle(c.name), c.id)
+    const liveCourseIds = new Set(liveCourses.map((c) => c.id))
+
     for (const c of courses) {
       if (!okId(c.id)) continue
       const name = str(c.name, 80).trim()
@@ -103,32 +119,58 @@ export async function POST(req: NextRequest) {
       if (isCourseTombstoned(tombstones, c.id, name)) {
         continue // курс был удалён владельцем — не воскрешаем
       }
-      const courseData = {
-        name,
-        emoji: str(c.emoji, 8) || '🌍',
-        speechLang: str(c.speechLang, 12) || 'es-ES',
-        description: str(c.description, 300),
-        order: Math.max(0, Math.min(999, Math.floor(Number(c.order) || 0))),
-      }
-      const courseExists = await db.course.findUnique({ where: { id: c.id }, select: { id: true } })
-      if (courseExists) {
-        await db.course.update({ where: { id: c.id }, data: courseData })
-        stats.courses.updated++
+
+      // Целевой курс: живой под тем же id → под тем же именем → создать под id снапшота
+      let targetCourseId: string
+      const sameNameId = liveByName.get(normTitle(name))
+      if (liveCourseIds.has(c.id)) {
+        targetCourseId = c.id
+      } else if (sameNameId) {
+        targetCourseId = sameNameId
+        stats.courses.mapped++ // курс снапшота слит с живым курсом того же имени
       } else {
+        const courseData = {
+          name,
+          emoji: str(c.emoji, 8) || '🌍',
+          speechLang: str(c.speechLang, 12) || 'es-ES',
+          description: str(c.description, 300),
+          order: Math.max(0, Math.min(999, Math.floor(Number(c.order) || 0))),
+        }
         await db.course.create({ data: { id: c.id, ...courseData } })
+        liveCourseIds.add(c.id)
+        liveByName.set(normTitle(name), c.id)
         stats.courses.created++
+        targetCourseId = c.id
       }
+      const targetCourseName = name
 
       const units = Array.isArray(c.units) ? c.units : []
+      // Живые названия юнитов целевого курса — для дедупликации по названию:
+      // снапшот мог снять юнит под СТАРЫМ id, а живая база уже содержит тот же
+      // юнит под новым (seed после пересоздания базы) — создавать второй нельзя.
+      const liveUnits = await db.unit.findMany({
+        where: { courseId: targetCourseId },
+        select: { id: true, title: true },
+      })
+      const liveUnitIds = new Set(liveUnits.map((u) => u.id))
+      const liveUnitTitles = new Set(liveUnits.map((u) => normTitle(u.title)))
+
       for (const u of units) {
         if (!okId(u.id)) continue
         const title = str(u.title, 200).trim()
         if (!title) continue
-        if (isUnitTombstoned(tombstones, c.id, u.id, title)) {
+        if (isUnitTombstoned(tombstones, targetCourseId, u.id, title, targetCourseName)) {
           continue // юнит был удалён владельцем — не воскрешаем
         }
+        if (!liveUnitIds.has(u.id) && liveUnitTitles.has(normTitle(title))) {
+          // Юнит с таким названием уже живёт в курсе под другим id — снапшот
+          // устарел (эпоха базы сменилась). Серверная версия главнее: пропускаем
+          // юнит ЦЕЛИКОМ (слова/вопросы снапшота не перетирают живые).
+          stats.units.skippedDuplicates++
+          continue
+        }
         const unitData = {
-          courseId: c.id,
+          courseId: targetCourseId,
           title,
           subtitle: str(u.subtitle, 200),
           order: Math.max(0, Math.min(999, Math.floor(Number(u.order) || 0))),
@@ -139,6 +181,8 @@ export async function POST(req: NextRequest) {
           stats.units.updated++
         } else {
           await db.unit.create({ data: { id: u.id, ...unitData } })
+          liveUnitIds.add(u.id)
+          liveUnitTitles.add(normTitle(title))
           stats.units.created++
         }
 

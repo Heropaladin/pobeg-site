@@ -32,7 +32,7 @@ function FrogNavIcon() {
   if (!state.alive) return '⚰️' // съедена Олей — надгробие
   if (state.rationDone) return '🐸' // сыта и рада — ждёт следующего дня
   return (
-    <span className="font-mono text-[10px] font-black leading-none tracking-tight text-amber-600 sm:text-[11px]" aria-label="Таймер до прихода Оли">
+    <span className="font-mono text-[9px] font-black leading-none tracking-tight text-amber-600 sm:text-[11px]" aria-label="Таймер до прихода Оли">
       {now === null ? '--:--' : formatNavCountdown(msUntilMidnight(new Date(now)))}
     </span>
   )
@@ -76,7 +76,7 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
-      <div className="mx-auto flex max-w-3xl items-stretch px-1">
+      <div className="mx-auto flex max-w-3xl items-stretch px-0.5 sm:px-1">
         {/* Скроллящаяся зона: обычные кнопки + «Настройки» */}
         <div className="nice-scroll flex flex-1 items-stretch overflow-x-auto">
           {items.map(({ id, label, icon }) => {
@@ -87,7 +87,7 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
                 key={id}
                 onClick={() => onTabChange(id as Tab)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
+                className={`relative flex min-w-[40px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
                   isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
                 }`}
               >
@@ -95,7 +95,7 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
                 <span className="flex h-6 items-center justify-center text-xl leading-none" aria-hidden>
                   {isFrog ? <FrogNavIcon /> : icon}
                 </span>
-                <span className="max-w-[58px] truncate">{label}</span>
+                <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">{label}</span>
               </button>
             )
           })}
@@ -104,17 +104,20 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
           <button
             onClick={() => onTabChange('settings')}
             aria-current={active === 'settings' ? 'page' : undefined}
-            className={`relative flex min-w-[44px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
+            className={`relative flex min-w-[40px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
               active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
             }`}
           >
             {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
             <Settings className="h-5 w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
-            <span className="max-w-[58px] truncate">Настройки</span>
+            <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">Настройки</span>
           </button>
         </div>
 
-        {/* «знакомы?» — пилюля в ПРАВОМ УГЛУ панели (вне скролла, видна всегда).
+        {/* «знакомы?» — в ПРАВОМ УГЛЕ панели (вне скролла, видна всегда).
+            НА МОБИЛЬНОМ — квадратик размера обычного значка: подпись скрыта,
+            остаётся только лягушка (плюс лампочка/бейдж) — иначе панель задач
+            не влезала в узкий экран. На десктопе (sm+) — полноценная пилюля с текстом.
             Лампочка горит ТОЛЬКО когда кто-то из друзей онлайн (иначе индикатора нет),
             а красный бейдж показывает входящие заявки в друзья. */}
         {friendsBtn.visible !== false && (
@@ -122,12 +125,13 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
             onClick={onToggleFriends}
             aria-expanded={friendsOpen}
             aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}. Повторный клик скрывает панель.`}
-            className="relative mx-1.5 my-1 flex shrink-0 items-center gap-1.5 self-center rounded-full bg-teal-900 px-3 py-2 text-xs font-black text-white shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95"
+            title={friendsBtn.label}
+            className="relative mx-0.5 my-1 flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-full bg-teal-900 shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95 sm:mx-1.5 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-3 sm:py-2"
           >
-            <span className="text-xl leading-none" aria-hidden>
+            <span className="text-xl leading-none sm:text-2xl" aria-hidden>
               {friendsBtn.icon}
             </span>
-            <span className="max-w-[96px] truncate">{friendsBtn.label}</span>
+            <span className="hidden max-w-[96px] truncate text-xs font-black text-white sm:inline">{friendsBtn.label}</span>
             {/* Лампочка онлайна друзей: светится только когда кто-то есть в онлайне */}
             {lampOn && (
               <span

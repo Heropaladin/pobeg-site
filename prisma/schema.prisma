@@ -338,12 +338,13 @@ model FriendMessage {
 // и при смене «эпохи» восстанавливали удалённое по старым id. Сверка с этой таблицей
 // запрещает воскрешение удалённых юнитов/курсов — и по id, и по паре (курс + название).
 model ContentTombstone {
-  id        String   @id @default(cuid())
-  kind      String   // 'unit' | 'course'
-  courseId  String   @default("") // курс, в котором жил юнит (для kind='unit')
-  unitId    String   @default("") // id удалённого юнита (для kind='unit')
-  title     String   @default("") // название на момент удаления — матчинг в бэкапах по (курс + название)
-  deletedAt DateTime @default(now())
+  id         String   @id @default(cuid())
+  kind       String   // 'unit' | 'course'
+  courseId   String   @default("") // курс, в котором жил юнит (для kind='unit')
+  courseName String   @default("") // имя курса НА МОМЕНТ УДАЛЕНИЯ — эпохи БД меняют id курсов, а имя постоянно: матчинг надгробий по имени переживает пересоздание базы
+  unitId     String   @default("") // id удалённого юнита (для kind='unit')
+  title      String   @default("") // название на момент удаления — матчинг в бэкапах по (курс + название)
+  deletedAt  DateTime @default(now())
 
   @@index([kind, courseId, title])
 }

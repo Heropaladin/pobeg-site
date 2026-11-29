@@ -7,12 +7,29 @@ import { db } from '@/lib/db'
 // и без сверки воскресил бы удалённое. Надгробие — запрет на воскрешение:
 // объект матчится по id ИЛИ по паре (курс + название), ведь пересозданные
 // юниты (seed/restore) получают новые id при том же названии.
+//
+// КЛЮЧЕВОЕ: матчинг ведётся и по ИМЕНИ курса (courseName), а не только по его
+// id. При пересоздании базы (деплой с перезаливкой) seed создаёт курсы с НОВЫМИ
+// id — надгробия, записанные со старым courseId, переставали матчиться, и
+// удалённые юниты воскресали из зеркал и клиентских снапшотов. Имя курса
+// постоянно между эпохами, поэтому пара (имя курса + название юнита) —
+// надёжный ключ запрета.
 
 // Записать надгробие удалённого юнита (before: строка юнита ещё существует).
-export async function recordUnitTombstone(unit: { id: string; courseId: string; title: string }): Promise<void> {
+// courseName можно передать готовым (restore знает имя из снапшота), иначе
+// дочитываем из живого курса.
+export async function recordUnitTombstone(
+  unit: { id: string; courseId: string; title: string },
+  courseName?: string,
+): Promise<void> {
   try {
+    let name = String(courseName ?? '').trim()
+    if (!name) {
+      const course = await db.course.findUnique({ where: { id: unit.courseId }, select: { name: true } })
+      name = course?.name ?? ''
+    }
     await db.contentTombstone.create({
-      data: { kind: 'unit', courseId: unit.courseId, unitId: unit.id, title: unit.title },
+      data: { kind: 'unit', courseId: unit.courseId, courseName: name, unitId: unit.id, title: unit.title },
     })
   } catch {
     // повторная запись того же удаления — не критично
@@ -26,10 +43,10 @@ export async function recordCourseTombstone(course: {
   units: { id: string; title: string }[]
 }): Promise<void> {
   try {
-    await db.contentTombstone.create({ data: { kind: 'course', courseId: course.id, title: course.name } })
+    await db.contentTombstone.create({ data: { kind: 'course', courseId: course.id, courseName: course.name, title: course.name } })
     for (const u of course.units) {
       await db.contentTombstone.create({
-        data: { kind: 'unit', courseId: course.id, unitId: u.id, title: u.title },
+        data: { kind: 'unit', courseId: course.id, courseName: course.name, unitId: u.id, title: u.title },
       })
     }
   } catch {
@@ -44,9 +61,9 @@ function normTitle(s: string): string {
 
 export interface TombstoneIndex {
   unitIds: Set<string>
-  unitKeys: Set<string> // `${courseId}|${нормализованное название}`
+  unitKeys: Set<string> // `${courseId}|${нормализованное название}` и `${имя курса}|${название}`
   courseIds: Set<string>
-  courseKeys: Set<string>
+  courseKeys: Set<string> // id и нормализованные имена курсов
 }
 
 // Одним запросом строим индекс надгробий — для фильтрации снапшота клиента
@@ -63,18 +80,30 @@ export async function loadTombstoneIndex(): Promise<TombstoneIndex> {
     if (r.kind === 'course') {
       idx.courseIds.add(r.courseId)
       idx.courseKeys.add(normTitle(r.title))
+      if (r.courseName) idx.courseKeys.add(normTitle(r.courseName))
     } else {
       if (r.unitId) idx.unitIds.add(r.unitId)
       idx.unitKeys.add(`${r.courseId}|${normTitle(r.title)}`)
+      if (r.courseName) idx.unitKeys.add(`${normTitle(r.courseName)}|${normTitle(r.title)}`)
     }
   }
   return idx
 }
 
-// Удалён ли юнит: по id или по (курс + название в момент удаления)
-export function isUnitTombstoned(idx: TombstoneIndex, courseId: string, unitId: string, title: string): boolean {
+// Удалён ли юнит: по id или по (курс + название в момент удаления) — курс
+// матчится и по id, и по имени (id меняются между эпохами базы, имя — нет).
+export function isUnitTombstoned(
+  idx: TombstoneIndex,
+  courseId: string,
+  unitId: string,
+  title: string,
+  courseName?: string,
+): boolean {
   if (idx.unitIds.has(unitId)) return true
-  return idx.unitKeys.has(`${courseId}|${normTitle(title)}`)
+  if (idx.unitKeys.has(`${courseId}|${normTitle(title)}`)) return true
+  const name = String(courseName ?? '').trim()
+  if (name && idx.unitKeys.has(`${normTitle(name)}|${normTitle(title)}`)) return true
+  return false
 }
 
 // Удалён ли курс: по id или по названию

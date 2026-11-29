@@ -184,11 +184,37 @@ function normalizeCourses(raw: unknown): BackupCourse[] {
   return courses.filter((c) => c.id && c.name)
 }
 
+// Нормализованное название: регистр/повторные пробелы не важны — снапшоты с
+// телефона и ПК, снятые в разных эпохах базы, называют один юнит одинаково
+function normTitle(s: string): string {
+  return String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
 // Слияние при смене эпохи: сервер пересоздан и, возможно, беднее бэкапа —
 // всё, что есть в бэкапе, остаётся (по id), серверное добавляет новое.
+//
+// ВАЖНО (дедуп по названию): раньше слияние шло строго по id, и юнит, снятый в
+// старой эпохе под id A, жил в снапшоне рядом с тем же юнитом под id B (seed
+// пересоздал его при сбросе базы). При следующем восстановлении оба id уезжали
+// на сервер — появлялись ДУБЛИ юнитов, а у телефона и ПК снапшоны расходились
+// («база на телефоне отличается от базы на ПК»). Теперь сервер главнее: юниты
+// бэкапа, название которых совпадает с серверным юнитом того же курса, не
+// переносятся, дубли внутри самого бэкапа схлопываются.
 function mergeCourses(prev: BackupCourse[], server: BackupCourse[]): BackupCourse[] {
   const byId = new Map<string, BackupCourse>()
-  for (const c of prev) byId.set(c.id, c)
+  for (const c of prev) {
+    // Курс, которого уже нет на сервере под тем же id, но есть под тем же ИМЕНЕМ
+    // — это курс прошлой эпохи: льём его юниты в серверный курс того же имени
+    const sameNameServerId = server.find((s) => normTitle(s.name) === normTitle(c.name))?.id
+    if (sameNameServerId && sameNameServerId !== c.id) {
+      const target = byId.get(sameNameServerId) ?? server.find((s) => s.id === sameNameServerId)
+      if (target) {
+        byId.set(sameNameServerId, { ...target, units: [...target.units, ...c.units] })
+        continue
+      }
+    }
+    byId.set(c.id, c)
+  }
   for (const c of server) {
     const existing = byId.get(c.id)
     if (!existing) {
@@ -199,7 +225,34 @@ function mergeCourses(prev: BackupCourse[], server: BackupCourse[]): BackupCours
     for (const u of c.units) if (!units.has(u.id)) units.set(u.id, u)
     byId.set(c.id, { ...c, units: [...units.values()] })
   }
-  return [...byId.values()]
+  // Дедуп: в каждом курсе — по одному юниту на название (серверная версия главнее)
+  const out: BackupCourse[] = []
+  for (const c of byId.values()) {
+    const seen = new Set<string>()
+    const units: BackupUnit[] = []
+    // Серверные юниты первыми — они и остаются при совпадении названий
+    const serverIds = new Set((server.find((s) => s.id === c.id)?.units ?? []).map((u) => u.id))
+    const ordered = [...c.units].sort((a, b) => Number(serverIds.has(b.id)) - Number(serverIds.has(a.id)))
+    for (const u of ordered) {
+      const key = normTitle(u.title)
+      if (!u.title || !key) continue
+      if (seen.has(key)) continue
+      seen.add(key)
+      units.push(u)
+    }
+    out.push({ ...c, units })
+  }
+  // Дедуп курсов по имени (серверные первыми)
+  const courseSeen = new Set<string>()
+  const serverFirst = [...out].sort((a, b) => Number(server.some((s) => s.id === b.id)) - Number(server.some((s) => s.id === a.id)))
+  const courseOut: BackupCourse[] = []
+  for (const c of serverFirst) {
+    const key = normTitle(c.name)
+    if (courseSeen.has(key)) continue
+    courseSeen.add(key)
+    courseOut.push(c)
+  }
+  return courseOut
 }
 
 // Снять снапшот контента с текущего состояния сервера. При смене эпохи

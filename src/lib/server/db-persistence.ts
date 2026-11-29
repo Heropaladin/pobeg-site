@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 import { PrismaClient } from '@prisma/client'
 import type { Prisma } from '@prisma/client'
 import { db, resolvedDatabasePath } from '@/lib/db'
-import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex, type TombstoneIndex } from '@/lib/server/content-tombstone'
+import { isCourseTombstoned, isUnitTombstoned, loadTombstoneIndex, recordUnitTombstone, type TombstoneIndex } from '@/lib/server/content-tombstone'
 
 // ─── Персистентность базы: зеркала + слияние копий при старте ────────────────
 //
@@ -223,6 +223,21 @@ async function normalizeJsonColumns(): Promise<void> {
     }
   } catch (e) {
     console.error('[db-persistence] нормализация JSON-колонок не удалась:', e instanceof Error ? e.message : e)
+  }
+}
+
+// ── Самолечение схемы: колонка courseName у ContentTombstone ─────────────────
+// Прод-база могла пережить деплой без prisma db push — типизированный клиент
+// падал бы на отсутствующей колонке, и все надгробия «терялись» (воскрешение
+// удалённых юнитов). Добавляем колонку сырым ALTER TABLE, если её нет.
+async function ensureTombstoneCourseNameColumn(): Promise<void> {
+  try {
+    const cols = await db.$queryRawUnsafe<{ name: string }[]>(`SELECT name FROM pragma_table_info('ContentTombstone')`)
+    if (cols.some((c) => c.name === 'courseName')) return
+    await db.$executeRawUnsafe(`ALTER TABLE "ContentTombstone" ADD COLUMN "courseName" TEXT NOT NULL DEFAULT ''`)
+    console.warn('[db-persistence] ContentTombstone.courseName добавлен сырым ALTER TABLE')
+  } catch {
+    // таблицы может не быть вовсе (свежая база до db push) — не критично
   }
 }
 
@@ -831,19 +846,49 @@ async function mergeContent(candidates: DbCandidate[], idx: LiveIndex): Promise<
   try {
     const liveTombstones = await rawAll(db, 'ContentTombstone')
     for (const t of liveTombstones) {
+      const name = String(t.courseName ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
       if (String(t.kind ?? '') === 'course') {
         tombstones.courseIds.add(String(t.courseId ?? ''))
         tombstones.courseKeys.add(String(t.title ?? '').trim().toLowerCase())
+        if (name) tombstones.courseKeys.add(name)
       } else {
         if (t.unitId) tombstones.unitIds.add(String(t.unitId))
         tombstones.unitKeys.add(`${String(t.courseId ?? '')}|${String(t.title ?? '').trim().toLowerCase()}`)
+        // Матчинг по ИМЕНИ курса: id курсов меняются между эпохами базы, имя — нет
+        if (name) tombstones.unitKeys.add(`${name}|${String(t.title ?? '').trim().toLowerCase().replace(/\s+/g, ' ')}`)
       }
     }
   } catch {
     // таблицы нет — пропускаем
   }
 
-  // Живые курсы/юниты — из общего индекса (множества courseIds/unitIds)
+  // ── Живые курсы/юниты: карта соответствия id снапшота → живой курс ──────
+  // Копии БД и клиентские снапшоты хранят курсы под id ПРОШЛЫХ эпох (база
+  // пересоздавалась — seed создал курсы заново под новыми id). Без сверки по
+  // ИМЕНИ курса слияние создавало бы второй «Испанский», а юниты — дубли
+  // («в испанском дубликаты», «у телефона база отличается от ПК»). Юниты
+  // дедуплицируются по нормализованному названию внутри курса.
+  function normTitle(s: string): string {
+    return String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+  }
+  const liveCourseRows = await db.course.findMany({ select: { id: true, name: true } })
+  const liveCourseByName = new Map<string, string>() // нормализованное имя → id живого курса
+  const liveCourseNameById = new Map<string, string>()
+  for (const c of liveCourseRows) {
+    liveCourseByName.set(normTitle(c.name), c.id)
+    liveCourseNameById.set(c.id, c.name)
+  }
+  const liveUnitRows = await db.unit.findMany({ select: { id: true, courseId: true, title: true } })
+  const liveUnitTitlesByCourse = new Map<string, Set<string>>()
+  for (const u of liveUnitRows) {
+    let set = liveUnitTitlesByCourse.get(u.courseId)
+    if (!set) {
+      set = new Set<string>()
+      liveUnitTitlesByCourse.set(u.courseId, set)
+    }
+    set.add(normTitle(u.title))
+  }
+  const courseMap = new Map<string, string>() // id курса из копии → id живого курса
 
   let n = 0
   try {
@@ -852,34 +897,66 @@ async function mergeContent(candidates: DbCandidate[], idx: LiveIndex): Promise<
       try {
         // Надгробия этой копии — тоже в общий запрет воскрешения
         for (const t of await rawAll(client, 'ContentTombstone')) {
+          const name = String(t.courseName ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
           if (String(t.kind ?? '') === 'course') {
             tombstones.courseIds.add(String(t.courseId ?? ''))
             tombstones.courseKeys.add(String(t.title ?? '').trim().toLowerCase())
+            if (name) tombstones.courseKeys.add(name)
           } else {
             if (t.unitId) tombstones.unitIds.add(String(t.unitId))
             tombstones.unitKeys.add(`${String(t.courseId ?? '')}|${String(t.title ?? '').trim().toLowerCase()}`)
+            if (name) tombstones.unitKeys.add(`${name}|${String(t.title ?? '').trim().toLowerCase().replace(/\s+/g, ' ')}`)
           }
         }
-        // ── Курсы ──
+        // ── Курсы: по id ИЛИ по имени (id меняются между эпохами, имя — нет) ──
         for (const c of await rawAll(client, 'Course')) {
           const id = String(c.id ?? '')
           const name = String(c.name ?? '')
-          if (!id || idx.courseIds.has(id)) continue
+          if (!id) continue
+          if (idx.courseIds.has(id)) {
+            courseMap.set(id, id)
+            continue
+          }
+          const sameNameId = name ? liveCourseByName.get(normTitle(name)) : undefined
+          if (sameNameId) {
+            // Живой курс с тем же именем уже есть — юниты копии льём в НЕГО,
+            // второй курс не создаём (дедуп по имени)
+            courseMap.set(id, sameNameId)
+            continue
+          }
           if (isCourseTombstoned(tombstones, id, name)) continue
           await db.course.create({ data: { id, name: name || 'Курс', emoji: String(c.emoji ?? '🌍'), speechLang: String(c.speechLang ?? 'en-US'), description: String(c.description ?? ''), order: Number(c.order) || 0, createdAt: toDate(c.createdAt) } }).catch(() => {})
           idx.courseIds.add(id)
+          liveCourseByName.set(normTitle(name), id)
+          liveCourseNameById.set(id, name || 'Курс')
+          courseMap.set(id, id)
           n++
         }
-        // ── Юниты ──
+        // ── Юниты: в целевой курс (по карте имён), дедуп по названию ──
         for (const u of await rawAll(client, 'Unit')) {
           const id = String(u.id ?? '')
-          const courseId = String(u.courseId ?? '')
+          const candCourseId = String(u.courseId ?? '')
           const title = String(u.title ?? '')
           if (!id || idx.unitIds.has(id)) continue
-          if (!idx.courseIds.has(courseId)) continue // курс не найден ни в одной копии — юнит без родителя
-          if (isUnitTombstoned(tombstones, courseId, id, title)) continue
-          await db.unit.create({ data: { id, courseId, title: title || 'Юнит', subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
+          // Целевой курс: родной id, иначе — живой курс с тем же именем
+          const targetCourseId = idx.courseIds.has(candCourseId) ? candCourseId : courseMap.get(candCourseId)
+          if (!targetCourseId) continue // курс не найден ни в одной копии — юнит без родителя
+          const targetCourseName = liveCourseNameById.get(targetCourseId) ?? ''
+          if (isUnitTombstoned(tombstones, targetCourseId, id, title, targetCourseName)) continue
+          // Дедуп по названию: юнит с тем же именем уже живёт в курсе (создан
+          // сидом/другой копией) — копия с прежним id создала бы ДУБЛЬ
+          const titles = liveUnitTitlesByCourse.get(targetCourseId)
+          if (title && titles?.has(normTitle(title))) continue
+          await db.unit.create({ data: { id, courseId: targetCourseId, title: title || 'Юнит', subtitle: String(u.subtitle ?? ''), order: Number(u.order) || 0, createdAt: toDate(u.createdAt) } }).catch(() => {})
           idx.unitIds.add(id)
+          if (title) {
+            let set = liveUnitTitlesByCourse.get(targetCourseId)
+            if (!set) {
+              set = new Set<string>()
+              liveUnitTitlesByCourse.set(targetCourseId, set)
+            }
+            set.add(normTitle(title))
+          }
           n++
         }
         // ── Шаги/слова/грамматика/вопросы — только для живых юнитов ──
@@ -1064,6 +1141,125 @@ async function mirrorOnce(): Promise<void> {
 
 const ROUTINE_KEY = '__galinaDbPersistenceRoutine'
 
+// ── Самолечение контента: дубли и легаси-юниты ────────────────────────────────
+// Следствия «разных баз» телефона и ПК: юнит-дубли (один курс содержит два юнита
+// с тем же названием под разными id — сид создал новый, снапшот/зеркало вернули
+// старый) и курс-дубли по имени. Чиним при каждом старте сервера:
+//   1) курс-дубли по нормализованному имени: живёт самый «богатый» (больше юнитов),
+//      остальные удаляются каскадом;
+//   2) юнит-дубли по (курс + название): живёт самый «богатый» (больше слов/вопросов/
+//      правил/шагов), остальные удаляются — «в испанском дубликаты юнитов»;
+//   3) легаси-юниты испанского, заменённые по учебнику, вычищаются НАВСЕГДА:
+//      надгробие (с именем курса) + удаление — зеркала, бэкапы и клиентские
+//      снапшоты больше не смогут их воскресить.
+const LEGACY_SPANISH_UNIT_TITLES = [
+  'Юнит 1. Приветствия и знакомство',
+  'Юнит 2. Семья',
+  'Юнит 3. Числа и возраст',
+]
+
+// Порядок юнитов «Юнит N …» в испанском: Юнит 0 → order -1 (перед всеми),
+// Юнит 1/2/3 → 0/1/2. Чинит разъехавшийся порядок после слияний копий.
+function unitOrderFromTitle(title: string): number | null {
+  const m = /^юнит\s+(\d+)/i.exec(String(title ?? '').trim())
+  if (!m) return null
+  const num = Number(m[1])
+  return Number.isFinite(num) ? num - 1 : null
+}
+
+async function healContent(): Promise<{ courseDupes: number; unitDupes: number; legacy: number; orders: number }> {
+  const res = { courseDupes: 0, unitDupes: 0, legacy: 0, orders: 0 }
+  try {
+    const courses = await db.course.findMany({
+      select: { id: true, name: true, createdAt: true, _count: { select: { units: true } } },
+    })
+
+    // 1) Курс-дубли по имени
+    const byName = new Map<string, typeof courses>()
+    for (const c of courses) {
+      const key = String(c.name ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+      if (!key) continue
+      const arr = byName.get(key) ?? []
+      arr.push(c)
+      byName.set(key, arr)
+    }
+    for (const group of byName.values()) {
+      if (group.length <= 1) continue
+      // Живёт самый «богатый» юнитами; ничья — самый старый
+      const sorted = [...group].sort((a, b) => b._count.units - a._count.units || a.createdAt.getTime() - b.createdAt.getTime())
+      const keep = sorted[0]
+      for (const dup of sorted.slice(1)) {
+        await db.course.delete({ where: { id: dup.id } }).catch(() => {})
+        res.courseDupes++
+        console.warn(`[db-persistence] курс-дубль «${dup.name}» (${dup.id}) удалён — остался «${keep.name}» (${keep.id})`)
+      }
+    }
+
+    // 2) Юнит-дубли по (курс + нормализованное название)
+    const units = await db.unit.findMany({
+      select: {
+        id: true,
+        courseId: true,
+        title: true,
+        createdAt: true,
+        _count: { select: { words: true, grammar: true, questions: true, steps: true } },
+      },
+    })
+    const byCourseTitle = new Map<string, typeof units>()
+    for (const u of units) {
+      const key = `${u.courseId}|${String(u.title ?? '').trim().toLowerCase().replace(/\s+/g, ' ')}`
+      const arr = byCourseTitle.get(key) ?? []
+      arr.push(u)
+      byCourseTitle.set(key, arr)
+    }
+    for (const group of byCourseTitle.values()) {
+      if (group.length <= 1) continue
+      const sorted = [...group].sort(
+        (a, b) =>
+          b._count.words + b._count.grammar + b._count.questions + b._count.steps -
+          (a._count.words + a._count.grammar + a._count.questions + a._count.steps) ||
+          a.createdAt.getTime() - b.createdAt.getTime(),
+      )
+      const keep = sorted[0]
+      for (const dup of sorted.slice(1)) {
+        await db.unit.delete({ where: { id: dup.id } }).catch(() => {})
+        res.unitDupes++
+        console.warn(`[db-persistence] юнит-дубль «${dup.title}» (${dup.id}) удалён — остался ${keep.id}`)
+      }
+    }
+
+    // 3) Легаси-юниты испанского: надгробие с именем курса + удаление
+    const spanish = await db.course.findFirst({ where: { name: 'Испанский' }, select: { id: true, name: true } })
+    if (spanish) {
+      const spanishUnits = await db.unit.findMany({ where: { courseId: spanish.id }, select: { id: true, title: true, order: true } })
+      const legacyKeys = new Set(LEGACY_SPANISH_UNIT_TITLES.map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')))
+      const survivors: { id: string; title: string; order: number }[] = []
+      for (const u of spanishUnits) {
+        const key = String(u.title ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+        if (legacyKeys.has(key)) {
+          await recordUnitTombstone({ id: u.id, courseId: spanish.id, title: u.title }, spanish.name)
+          await db.unit.delete({ where: { id: u.id } }).catch(() => {})
+          res.legacy++
+          console.warn(`[db-persistence] легаси-юнит испанского «${u.title}» вычищен навсегда (надгробие записано)`)
+        } else {
+          survivors.push(u)
+        }
+      }
+      // 4) Порядок испанских юнитов «Юнит N …» → order N-1 (Юнит 0 первым, order -1)
+      for (const u of survivors) {
+        const wanted = unitOrderFromTitle(u.title)
+        if (wanted !== null && u.order !== wanted) {
+          await db.unit.update({ where: { id: u.id }, data: { order: wanted } }).catch(() => {})
+          res.orders++
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[db-persistence] самолечение контента не удалось:', e instanceof Error ? e.message : e)
+  }
+  return res
+}
+
 /** Запускается один раз при старте сервера (src/instrumentation.ts). */
 export async function runPersistenceRoutine(): Promise<void> {
   const g = globalThis as Record<string, unknown>
@@ -1075,9 +1271,22 @@ export async function runPersistenceRoutine(): Promise<void> {
   // Сначала самолечение пустых JSON-значений: typed-клиент на них падает раньше,
   // чем мы успеем что-то слить (см. normalizeJsonColumns)
   await normalizeJsonColumns()
+  // Колонка надгробий courseName: прод-база могла не пройти prisma db push
+  await ensureTombstoneCourseNameColumn()
 
   const quarantined = await quarantineIfBroken().catch(() => false)
   if (quarantined) return // база заменена — ждём перезапуск сервера
+
+  // Дедуп/чистка контента ДО слияния: надгробия легаси-юнитов должны попасть в
+  // живую базу раньше, чем слияние принесёт старое из зеркал и снапшотов
+  try {
+    const healed = await healContent()
+    if (healed.courseDupes || healed.unitDupes || healed.legacy || healed.orders) {
+      console.log(`[db-persistence] самолечение контента: дубли курсов ${healed.courseDupes}, дубли юнитов ${healed.unitDupes}, легаси ${healed.legacy}, порядок ${healed.orders}`)
+    }
+  } catch (e) {
+    console.error('[db-persistence] самолечение контента упало:', e instanceof Error ? e.message : e)
+  }
 
   try {
     await mergeFromCandidates(true)

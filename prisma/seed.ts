@@ -252,12 +252,62 @@ async function ensureQuestion(unitId: string, q: QuestionSeed): Promise<void> {
   stats.questionsCreated++;
 }
 
+// ── Надгробия: сид НЕ воскрешает намеренно удалённое ──────────────────────────
+// god-владелец удалял юниты/курсы (кнопкой в редакторе или скриптом замены).
+// Без этой сверки каждый запуск сида создавал бы удалённое заново — «вернулись
+// удалённые юниты». Матчинг по (курс + название) и по имени курса — id курсов
+// меняются между эпохами базы, имя — нет.
+function normTitle(s: string): string {
+  return String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+interface Tombstones {
+  courseKeys: Set<string>; // id и нормализованные имена удалённых курсов
+  unitIds: Set<string>;
+  unitKeys: Set<string>; // `${courseId}|${название}` и `${имя курса}|${название}`
+}
+
+async function loadTombstones(): Promise<Tombstones> {
+  const t: Tombstones = { courseKeys: new Set(), unitIds: new Set(), unitKeys: new Set() };
+  try {
+    const rows = await prisma.contentTombstone.findMany();
+    for (const r of rows) {
+      if (r.kind === 'course') {
+        t.courseKeys.add(r.courseId);
+        t.courseKeys.add(normTitle(r.title));
+        if (r.courseName) t.courseKeys.add(normTitle(r.courseName));
+      } else {
+        if (r.unitId) t.unitIds.add(r.unitId);
+        t.unitKeys.add(`${r.courseId}|${normTitle(r.title)}`);
+        if (r.courseName) t.unitKeys.add(`${normTitle(r.courseName)}|${normTitle(r.title)}`);
+      }
+    }
+  } catch {
+    // таблицы ещё нет (свежая база без db push) — считаем надгробий нет
+  }
+  return t;
+}
+
 async function seed(): Promise<void> {
   validateAll();
   console.log('✅ Валидация контента пройдена');
 
+  const tombs = await loadTombstones();
+  if (tombs.unitIds.size + tombs.courseKeys.size > 0) {
+    console.log(`⚰️ Надгробий в базе: ${tombs.unitIds.size + tombs.courseKeys.size} — удалённое владельцем не восстанавливается`);
+  }
+
   for (const [ci, course] of courses.entries()) {
+    // Курс удалён владельцем — не воскрешаем (по id или имени)
     let dbCourse = await prisma.course.findFirst({ where: { name: course.name } });
+    if (dbCourse && tombs.courseKeys.has(dbCourse.id)) {
+      console.log(`🪦 Курс «${course.name}» удалён владельцем — сид пропускает его целиком`);
+      continue;
+    }
+    if (tombs.courseKeys.has(normTitle(course.name))) {
+      console.log(`🪦 Курс «${course.name}» удалён владельцем (по имени) — сид пропускает его целиком`);
+      continue;
+    }
     if (!dbCourse) {
       dbCourse = await prisma.course.create({
         data: {
@@ -273,10 +323,24 @@ async function seed(): Promise<void> {
     }
 
     for (const [ui, unit] of course.units.entries()) {
+      // Юнит удалён владельцем — не воскрешаем (по id, по курсу+названию, по имени курса+названию)
+      if (tombs.unitKeys.has(`${dbCourse.id}|${normTitle(unit.title)}`) || tombs.unitKeys.has(`${normTitle(course.name)}|${normTitle(unit.title)}`)) {
+        console.log(`   🪦 Юнит «${unit.title}» удалён владельцем — не восстанавливается`);
+        continue;
+      }
+      // Нормализованное сравнение названий: «Юнит 1. el hijo…» и «юнит 1.  el  hijo…» — один юнит,
+      // иначе сид создавал бы дубль при отличии только регистром/пробелами
       let dbUnit = await prisma.unit.findFirst({
-        where: { courseId: dbCourse.id, title: unit.title },
-        select: { id: true },
+        where: { courseId: dbCourse.id, title: { in: [unit.title] } },
+        select: { id: true, title: true },
       });
+      if (!dbUnit) {
+        const sameTitle = await prisma.unit.findMany({
+          where: { courseId: dbCourse.id },
+          select: { id: true, title: true },
+        });
+        dbUnit = sameTitle.find((u) => normTitle(u.title) === normTitle(unit.title)) ?? null;
+      }
       if (!dbUnit) {
         dbUnit = await prisma.unit.create({
           data: {
@@ -285,7 +349,7 @@ async function seed(): Promise<void> {
             subtitle: unit.subtitle,
             order: unit.order ?? ui,
           },
-          select: { id: true },
+          select: { id: true, title: true },
         });
         stats.unitsCreated++;
         console.log(`   ➕ Юнит создан: ${unit.title}`);
