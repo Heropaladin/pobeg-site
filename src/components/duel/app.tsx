@@ -357,7 +357,10 @@ export default function App() {
         <BottomNav
           active={tab}
           onTabChange={handleTabChange}
-          onOpenFriends={() => setFriendsOpen(true)}
+          // Повторный клик по пилюле «знакомы?» закрывает панель (toggle),
+          // клики по уведомлениям/настройкам — только открывают (см. ниже)
+          onToggleFriends={() => setFriendsOpen((o) => !o)}
+          friendsOpen={friendsOpen}
           friendsOnline={friendsBadge.online}
           friendRequests={friendsBadge.requests}
         />

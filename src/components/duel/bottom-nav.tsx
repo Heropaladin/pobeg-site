@@ -49,7 +49,10 @@ function formatNavCountdown(ms: number): string {
 interface BottomNavProps {
   active: Tab
   onTabChange: (tab: Tab) => void
-  onOpenFriends: () => void
+  // ПОВТОРНЫЙ КЛИК ЗАКРЫВАЕТ: клик по пилюле «знакомы?» переключает панель
+  // (открыта → скрыть, скрыта → показать), как просил игрок.
+  onToggleFriends: () => void
+  friendsOpen: boolean // панель сейчас открыта (для aria-expanded)
   friendsOnline: number // сколько друзей онлайн — лампочка на пилюле «знакомы?»
   friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
 }
@@ -58,7 +61,7 @@ interface BottomNavProps {
 // Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
 // а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
 // вне зоны скролла — видна всегда, как просил игрок.
-export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline, friendRequests }: BottomNavProps) {
+export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
   const items = NAV_ORDER.filter((id) => navButtons[id]?.visible !== false).map((id) => ({
@@ -116,8 +119,9 @@ export function BottomNav({ active, onTabChange, onOpenFriends, friendsOnline, f
             а красный бейдж показывает входящие заявки в друзья. */}
         {friendsBtn.visible !== false && (
           <button
-            onClick={onOpenFriends}
-            aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}`}
+            onClick={onToggleFriends}
+            aria-expanded={friendsOpen}
+            aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}. Повторный клик скрывает панель.`}
             className="relative mx-1.5 my-1 flex shrink-0 items-center gap-1.5 self-center rounded-full bg-teal-900 px-3 py-2 text-xs font-black text-white shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95"
           >
             <span className="text-xl leading-none" aria-hidden>

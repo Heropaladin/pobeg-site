@@ -2,9 +2,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { ensureDbEpoch } from '@/lib/server/db-epoch'
 
-// /api/player/chat — личные сообщения между ДРУЗЬЯМИ.
+// /api/player/chat — личные сообщения. Писать можно ЛЮБОМУ игроку — дружба
+// НЕ требуется (так решил игрок); другие игроки молча не отвечают — это их право.
 //
-// GET  ?playerId=Я&peerId=Друг&markRead=1
+// GET  ?playerId=Я&peerId=Собеседник&markRead=1
 //   → { messages: [ { id, fromId, text, createdAt, mine, read, editedAt, replyTo } ], peer: {...} }
 //   Возвращает последние 100 сообщений переписки (старые — сверху, как в мессенджере).
 //   markRead=1 — открыть чат: все сообщения peer→Я помечаются прочитанными
@@ -12,8 +13,7 @@ import { ensureDbEpoch } from '@/lib/server/db-epoch'
 //
 // POST { playerId, peerId, text, replyToId? }
 //   → { message } — новое сообщение (replyToId — ответ на конкретное сообщение).
-//   Пишут ТОЛЬКО взаимные друзья (обе FriendLink-ссылки): чужой человек чат
-//   не получит даже подделкой playerId — сервер проверяет обе стороны связки.
+//   Собеседник должен существовать (профиль не удалён); дружба не проверяется.
 //
 // PATCH { playerId, messageId, text }
 //   → { message } — правка СВОЕГО сообщения (штамп editedAt). Автор проверяется
@@ -118,13 +118,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Сообщение пустое' }, { status: 400 })
     }
 
-    // Чат только между взаимными друзьями: обе ссылки обязаны существовать
-    const [mine, theirs] = await Promise.all([
-      db.friendLink.findUnique({ where: { playerId_friendId: { playerId, friendId: peerId } }, select: { id: true } }),
-      db.friendLink.findUnique({ where: { playerId_friendId: { playerId: peerId, friendId: playerId } }, select: { id: true } }),
-    ])
-    if (!mine || !theirs) {
-      return NextResponse.json({ error: 'Чат доступен только друзьям' }, { status: 403 })
+    // Писать можно ЛЮБОМУ игроку (даже не в друзьях): главное — собеседник
+    // существует. Подделать peerId под несуществующего нельзя.
+    const peer = await db.playerStats.findUnique({ where: { id: peerId }, select: { id: true } })
+    if (!peer) {
+      return NextResponse.json({ error: 'Собеседник не найден' }, { status: 404 })
     }
 
     // Ответ на сообщение: цитируемое должно принадлежать ЭТОЙ переписке
@@ -160,8 +158,9 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PATCH — правка СВОЕГО сообщения. Чат только между друзьями, автор проверяется
-// по fromId (чужое сообщение не отредактировать даже подделкой playerId).
+// PATCH — правка СВОЕГО сообщения. Автор проверяется по fromId (чужое сообщение
+// не отредактировать даже подделкой playerId). Дружба не требуется — правила
+// такие же, как у отправки.
 export async function PATCH(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
@@ -180,13 +179,6 @@ export async function PATCH(req: NextRequest) {
     if (row.fromId !== playerId) {
       return NextResponse.json({ error: 'Можно редактировать только свои сообщения' }, { status: 403 })
     }
-
-    // Дружба могла закончиться — проверяем, что связка жива
-    const link = await db.friendLink.findUnique({
-      where: { playerId_friendId: { playerId, friendId: row.toId } },
-      select: { id: true },
-    })
-    if (!link) return NextResponse.json({ error: 'Чат доступен только друзьям' }, { status: 403 })
 
     const updated = await db.friendMessage.update({
       where: { id: messageId },

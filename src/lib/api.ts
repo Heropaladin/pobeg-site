@@ -650,6 +650,9 @@ export const api = {
     const res = await json<{
       friends: FriendDto[]
       friendCount: number
+      // НЕ-друзья с непрочитанными сообщениями: писать можно любому игроку,
+      // так что непрочитанное может прийти и не от друга (для «динь-дона»)
+      others: FriendDto[]
       incoming: FriendRequestDto[]
       outgoing: FriendRequestDto[]
       dbEpoch?: string

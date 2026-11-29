@@ -10,7 +10,7 @@ import { isImageAvatar } from '@/lib/shop'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { PlayerProfileDialog } from './buns-section'
-import { ArrowLeft, Check, Clock, Loader2, MessageCircle, Pencil, Reply, Send, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, Check, Clock, Loader2, Maximize2, MessageCircle, Minimize2, Pencil, Reply, Send, UserPlus, X } from 'lucide-react'
 import { sfx } from '@/lib/sound'
 
 // ─── Панель «знакомы?» ────────────────────────────────────────────────────────
@@ -41,6 +41,26 @@ const ACTIVITY_ICONS: Record<string, string> = {
 // (useFriendsBadge) сверяется с ним: новые сообщения из открытого чата не
 // «звенят» дважды — в самой ленте звучит короткий тихий «тик» (sfx.notifySoft).
 let activeChatPeerId: string | null = null
+
+// Свёрнутый режим панели (localStorage): видно ТОЛЬКО список друзей, а окно
+// сжимается до размера, где помещаются все друзья (2 друга — на 2 друга).
+const COMPACT_KEY = 'galina:friends-compact'
+
+function readCompactPreference(): boolean {
+  try {
+    return window.localStorage.getItem(COMPACT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeCompactPreference(value: boolean): void {
+  try {
+    window.localStorage.setItem(COMPACT_KEY, value ? '1' : '0')
+  } catch {
+    // приватный режим — запоминать не обязательно
+  }
+}
 
 // ── Клик по уведомлению ──
 // Тост «новое сообщение» открывает диалог с автором, тост «заявка в друзья» —
@@ -103,19 +123,24 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
         .friends(playerId)
         .then((res) => {
           if (!alive) return
+          // «others» — НЕ-друзья с непрочитанными сообщениями (писать можно любому
+          // игроку, так что и непрочитанное приходит не только от друзей)
+          const others = res.others ?? []
           const online = res.friends.filter((f) => f.online).length
-          const unread = res.friends.reduce((sum, f) => sum + (f.unread || 0), 0)
+          const unread =
+            res.friends.reduce((sum, f) => sum + (f.unread || 0), 0) +
+            others.reduce((sum, p) => sum + (p.unread || 0), 0)
           const names = res.incoming.map((r) => r.player.name).join(', ')
           const requests = res.incoming.length
 
           // ── УВЕДОМЛЕНИЯ О НОВЫХ СООБЩЕНИЯХ ──
-          // Считаем дельту непрочитанных по КАЖДОМУ другу: звонит только
-          // по-настоящему новое сообщение. Если чат с этим другом открыт
-          // (activeChatPeerId) — глобальный «динь-дон» не нужен: в ленте
-          // звучит короткий тихий «тик» (sfx.notifySoft в ChatView).
+          // Считаем дельту непрочитанных по КАЖДОМУ собеседнику (друг или нет):
+          // звонит только по-настоящему новое сообщение. Если чат с этим
+          // человеком открыт (activeChatPeerId) — глобальный «динь-дон» не
+          // нужен: в ленте звучит короткий тихий «тик» (sfx.notifySoft).
           const prev = prevRef.current
           const freshSenders: { id: string; name: string }[] = []
-          for (const f of res.friends) {
+          for (const f of [...res.friends, ...others]) {
             const was = prev.unreadByFriend[f.id] ?? 0
             const now = f.unread || 0
             if (now > was && f.id !== activeChatPeerId) freshSenders.push({ id: f.id, name: f.name })
@@ -156,7 +181,9 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
           }
           prevRef.current = {
             requests,
-            unreadByFriend: Object.fromEntries(res.friends.map((f) => [f.id, f.unread || 0])),
+            unreadByFriend: Object.fromEntries(
+              [...res.friends, ...others].map((f) => [f.id, f.unread || 0]),
+            ),
             primed: true,
           }
           setBadge({ online, requests, unread, incomingNames: names })
@@ -276,11 +303,13 @@ function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLa
   )
 }
 
-// ─── Чат с другом (внутри панели) ─────────────────────────────────────────────
-// Возможности: отправка (оптимистично), ОТВЕТ на сообщение (reply-цитата в
-// пузыре и над полем ввода), ПРАВКА своего сообщения (штамп «изменено»),
-// галочки прочтения и тихий звук на новое входящее. Пока чат открыт, лента
-// помечает сообщения прочитанными на сервере (бейдж гаснет, друг видит ✓✓).
+// ─── Чат с игроком (внутри панели) ───────────────────────────────────────────
+// Писать можно ЛЮБОМУ игроку — не только другу (сервер больше не требует
+// дружбу). Возможности: отправка (оптимистично), ОТВЕТ на сообщение
+// (reply-цитата в пузыре и над полем ввода), ПРАВКА своего сообщения
+// (штамп «изменено»), галочки прочтения и тихий звук на новое входящее.
+// Пока чат открыт, лента помечает сообщения прочитанными на сервере
+// (бейдж гаснет, собеседник видит ✓✓).
 function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDto; onBack: () => void }) {
   const { toast } = useToast()
   const [messages, setMessages] = useState<ChatMessageDto[] | null>(null)
@@ -639,38 +668,86 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const [adding, setAdding] = useState(false)
   const [viewId, setViewId] = useState<string | null>(null)
   const [viewOpen, setViewOpen] = useState(false)
-  // Чат: с кем переписываемся (openId=null → списки)
+  // Свёрнутый режим: видно ТОЛЬКО список друзей, окно сжимается до размера,
+  // где помещаются все друзья (2 друга — окно на 2 друга). Запоминаем выбор.
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    setCompact(readCompactPreference())
+  }, [])
+  const toggleCompact = useCallback(() => {
+    setCompact((cur) => {
+      const next = !cur
+      writeCompactPreference(next)
+      return next
+    })
+  }, [])
+  // Чат: с кем переписываемся (openId=null → списки). Писать можно ЛЮБОМУ игроку,
+  // не только другу — собеседник ищется и в друзьях, и в списке всех игроков.
   const [chatPeer, setChatPeer] = useState<FriendDto | null>(null)
 
-  // Клик по уведомлению «новое сообщение»: открыть диалог с этим другом.
-  // Друзья могли ещё не догрузиться — ждём loadFriends и ищем в свежем списке.
+  // Не-друг из списка игроков как собеседник чата: у PlayerListItem нет unread
+  const playerToPeer = useCallback(
+    (p: PlayerListItem): FriendDto => ({ ...p, unread: 0 }),
+    [],
+  )
+
+  // Клик по уведомлению «новое сообщение»: открыть диалог с этим человеком.
+  // Сначала ищем в друзьях; если это не друг — подтягиваем список всех игроков
+  // (чат доступен любому игроку) и открываем диалог с ним.
   useEffect(() => {
     if (!chatWithPeerId || !playerId) return
     let alive = true
-    const openChat = (list: FriendDto[]) => {
-      const peer = list.find((f) => f.id === chatWithPeerId)
+    const finish = (peer: FriendDto | undefined | null) => {
       if (peer && alive) {
         setChatPeer(peer)
         onChatHandled?.()
       }
+      return Boolean(peer)
+    }
+    const loadPlayersAndFinish = async () => {
+      const pl = await api.players(playerId).catch(() => null)
+      if (!alive || !pl) return
+      setPlayers(pl.players)
+      const found = pl.players.find((p) => p.id === chatWithPeerId)
+      if (found) finish(playerToPeer(found))
     }
     if (friends) {
-      openChat(friends)
-    } else {
-      void api
-        .friends(playerId)
-        .then((res) => {
-          setFriends(res.friends)
-          setIncoming(res.incoming)
-          setOutgoing(res.outgoing)
-          openChat(res.friends)
-        })
-        .catch(() => undefined)
+      // Друг ищется в кэше; не-друг — в списке всех игроков (онлайн-подгрузка)
+      if (finish(friends.find((f) => f.id === chatWithPeerId))) return
+      const cached = players?.find((p) => p.id === chatWithPeerId)
+      if (cached) {
+        finish(playerToPeer(cached))
+        return
+      }
+      void loadPlayersAndFinish()
+      return
     }
+    void api
+      .friends(playerId)
+      .then(async (res) => {
+        if (!alive) return
+        setFriends(res.friends)
+        setIncoming(res.incoming)
+        setOutgoing(res.outgoing)
+        const friend = res.friends.find((f) => f.id === chatWithPeerId)
+        if (friend) {
+          finish(friend)
+          return
+        }
+        // Не в друзьях — ищем в списке игроков (в ответе friends он приходит
+        // как «other» с непрочитанными или в общем списке /api/players)
+        const other = (res.others ?? []).find((p) => p.id === chatWithPeerId)
+        if (other) {
+          finish(other)
+          return
+        }
+        await loadPlayersAndFinish()
+      })
+      .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [chatWithPeerId, playerId])
+  }, [chatWithPeerId, playerId, friends, players, playerToPeer])
 
   const openProfile = useCallback((id: string) => {
     setViewId(id)
@@ -818,6 +895,55 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const others = players?.filter((p) => !p.isFriend) ?? []
   const friendIds = new Set((friends ?? []).map((f) => f.id))
 
+  // Секция «Друзья» — одна на оба режима: в свёрнутом окне (compact) виден
+  // ТОЛЬКО этот список, и окно сжимается до размера, где помещаются друзья
+  // (2 друга — окно высотой на 2 друга, без пустого места).
+  const friendsSection = (
+    <>
+      <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Друзья</h3>
+      {friends === null ? (
+        <div className="grid place-items-center py-5 text-teal-500">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : (
+        <ul className="space-y-1.5">
+          {friends.length === 0 && (
+            <li className="rounded-2xl bg-teal-50/60 px-3 py-2.5 text-center text-xs font-semibold text-teal-800">
+              Пока никого. Отправьте заявку по логину или нажмите «+» в списке всех игроков — друг должен её принять.
+            </li>
+          )}
+          {friends.map((f) => (
+            <PlayerRow
+              key={f.id}
+              id={f.id}
+              name={f.name}
+              avatar={f.avatar}
+              online={f.online}
+              lastSeen={f.lastSeen}
+              activityKey={f.activityKey}
+              activityLabel={f.activityLabel}
+              activityFresh={f.activityFresh}
+              unread={f.unread}
+              onOpen={() => openProfile(f.id)}
+              onChat={() => setChatPeer(f)}
+              action={
+                <button
+                  type="button"
+                  onClick={() => void removeFriend(f)}
+                  aria-label={`Удалить из друзей ${f.name}`}
+                  title={`Удалить ${f.name} из друзей`}
+                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              }
+            />
+          ))}
+        </ul>
+      )}
+    </>
+  )
+
   return (
     <div
       role="dialog"
@@ -826,7 +952,7 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
       style={{ bottom: 'calc(72px + env(safe-area-inset-bottom, 0px))' }}
     >
       <div className="nice-scroll max-h-[68vh] overflow-y-auto rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_18px_60px_-12px_rgba(0,0,0,0.35)]">
-        {/* Шапка: лягушка + имя кнопки + счётчик онлайна + закрыть */}
+        {/* Шапка: лягушка + имя кнопки + счётчик онлайна + свернуть/закрыть */}
         <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="flex min-w-0 items-center gap-2 text-base font-black text-gray-900">
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-900 text-xl text-white" aria-hidden>
@@ -840,19 +966,36 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </span>
             )}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Закрыть панель"
-            className="shrink-0 rounded-full p-1.5 text-gray-400 transition hover:bg-orange-50 hover:text-gray-600"
-          >
-            <X className="h-5 w-5" aria-hidden />
-          </button>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {/* Уменьшение масштаба: окно сжимается до списка ТОЛЬКО друзей.
+                Развернуть — вся панель (заявки + все игроки). */}
+            <button
+              type="button"
+              onClick={toggleCompact}
+              aria-label={compact ? 'Развернуть панель: заявки и все игроки' : 'Свернуть панель до списка друзей'}
+              aria-pressed={compact}
+              title={compact ? 'Развернуть панель (заявки и все игроки)' : 'Свернуть до списка друзей'}
+              className="rounded-full p-1.5 text-gray-400 transition hover:bg-orange-50 hover:text-gray-600"
+            >
+              {compact ? <Maximize2 className="h-4 w-4" aria-hidden /> : <Minimize2 className="h-4 w-4" aria-hidden />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Закрыть панель"
+              className="rounded-full p-1.5 text-gray-400 transition hover:bg-orange-50 hover:text-gray-600"
+            >
+              <X className="h-5 w-5" aria-hidden />
+            </button>
+          </span>
         </div>
 
         {chatPeer ? (
-          /* ── Чат с другом ── */
+          /* ── Чат с игроком (другом или нет — писать можно любому) ── */
           <ChatView playerId={playerId} peer={chatPeer} onBack={() => setChatPeer(null)} />
+        ) : compact ? (
+          /* ── Свёрнуто: только список друзей, окно по числу друзей ── */
+          friendsSection
         ) : (
           <>
             {/* Добавление друга по логину: Enter тоже работает */}
@@ -929,48 +1072,8 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </div>
             )}
 
-            {/* ── Друзья: чат + удаление ── */}
-            <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Друзья</h3>
-            {friends === null ? (
-              <div className="grid place-items-center py-5 text-teal-500">
-                <Loader2 className="h-5 w-5 animate-spin" />
-              </div>
-            ) : (
-              <ul className="space-y-1.5">
-                {friends.length === 0 && (
-                  <li className="rounded-2xl bg-teal-50/60 px-3 py-2.5 text-center text-xs font-semibold text-teal-800">
-                    Пока никого. Отправьте заявку по логину или нажмите «+» в списке всех игроков — друг должен её принять.
-                  </li>
-                )}
-                {friends.map((f) => (
-                  <PlayerRow
-                    key={f.id}
-                    id={f.id}
-                    name={f.name}
-                    avatar={f.avatar}
-                    online={f.online}
-                    lastSeen={f.lastSeen}
-                    activityKey={f.activityKey}
-                    activityLabel={f.activityLabel}
-                    activityFresh={f.activityFresh}
-                    unread={f.unread}
-                    onOpen={() => openProfile(f.id)}
-                    onChat={() => setChatPeer(f)}
-                    action={
-                      <button
-                        type="button"
-                        onClick={() => void removeFriend(f)}
-                        aria-label={`Удалить из друзей ${f.name}`}
-                        title={`Удалить ${f.name} из друзей`}
-                        className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
-                      >
-                        <X className="h-4 w-4" aria-hidden />
-                      </button>
-                    }
-                  />
-                ))}
-              </ul>
-            )}
+            {/* ── Друзья: чат + удаление (та же секция, что в свёрнутом окне) ── */}
+            {friendsSection}
 
             {/* ── Отправленные заявки (ещё не решены) ── */}
             {outgoing.length > 0 && (
@@ -1006,7 +1109,8 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </div>
             )}
 
-            {/* ── Все игроки: клик — профиль, «+» — заявка, «✓» — принять встречную ── */}
+            {/* ── Все игроки: клик — профиль, 💬 — написать (даже не другу),
+                «+» — заявка, «✓» — принять встречную ── */}
             <h3 className="mb-1.5 mt-4 text-xs font-black uppercase tracking-wide text-gray-400">Все игроки</h3>
             {players === null ? (
               <div className="grid place-items-center py-4 text-teal-500">
@@ -1029,6 +1133,8 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
                     activityFresh={p.activityFresh}
                     isTest={p.isTest}
                     onOpen={() => openProfile(p.id)}
+                    // Писать можно ЛЮБОМУ игроку — дружба не требуется
+                    onChat={() => setChatPeer(playerToPeer(p))}
                     action={
                       p.requestState === 'received' ? (
                         // Встречная заявка: прямо здесь можно принять

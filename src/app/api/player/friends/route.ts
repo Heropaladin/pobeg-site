@@ -13,6 +13,9 @@ import { ensureDbEpoch } from '@/lib/server/db-epoch'
 // GET ?playerId=X → {
 //   friends: [ { …, unread } ],          — друзья (unread: непрочитанные сообщения от него)
 //   friendCount,
+//   others: [ { …, unread } ],           — НЕ-друзья с непрочитанными сообщениями:
+//                                          писать можно любому игроку, так что
+//                                          непрочитанное приходит и не от друга
 //   incoming: [ { id, from: {...} } ],   — заявки, которые Я должен рассмотреть
 //   outgoing: [ { id, to: {...} } ],     — заявки, которые я отправил (ещё не решены)
 // }
@@ -103,13 +106,19 @@ export async function GET(req: NextRequest) {
     ])
 
     const friendIds = links.map((l) => l.friendId)
-    const [rows, unreadRows] = await Promise.all([
+    const [rows, unreadRows, unreadAllRows] = await Promise.all([
       friendIds.length
         ? db.playerStats.findMany({ where: { id: { in: friendIds } }, select: PLAYER_SELECT })
         : Promise.resolve([] as PlayerRow[]),
       db.friendMessage.groupBy({
         by: ['fromId'],
         where: { toId: playerId, readAt: null, fromId: { in: friendIds } },
+        _count: { _all: true },
+      }),
+      // Непрочитанные от ВСЕХ (включая не-друзей): разность даст «others»
+      db.friendMessage.groupBy({
+        by: ['fromId'],
+        where: { toId: playerId, readAt: null },
         _count: { _all: true },
       }),
     ])
@@ -130,9 +139,30 @@ export async function GET(req: NextRequest) {
           Date.parse(b.lastSeen) - Date.parse(a.lastSeen),
       )
 
+    // НЕ-друзья с непрочитанными сообщениями (в чате можно писать любому игроку):
+    // чтобы «динь-дон» о новом сообщении работал и для не-друзей, отдаём их
+    // отдельным списком (имя/аватар/онлайн + число непрочитанных)
+    const friendIdSet = new Set(friendIds)
+    const otherUnread = unreadAllRows.filter((u) => !friendIdSet.has(u.fromId))
+    const otherRows =
+      otherUnread.length > 0
+        ? await db.playerStats.findMany({
+            where: { id: { in: otherUnread.map((u) => u.fromId) } },
+            select: PLAYER_SELECT,
+          })
+        : ([] as PlayerRow[])
+    const unreadByOther = new Map(otherUnread.map((u) => [u.fromId, u._count._all]))
+    const otherRowById = new Map(otherRows.map((r) => [r.id, r]))
+    const others = otherUnread
+      .map((u) => otherRowById.get(u.fromId))
+      .filter((r): r is PlayerRow => Boolean(r))
+      .map((r) => playerDto(r, nowMs, unreadByOther.get(r.id) ?? 0))
+      .sort((a, b) => (b.unread || 0) - (a.unread || 0) || Date.parse(b.lastSeen) - Date.parse(a.lastSeen))
+
     return NextResponse.json({
       friends,
       friendCount: friends.length,
+      others,
       incoming: incoming.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
       outgoing: outgoing.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
       // Эпоха базы: клиент запоминает её в соц-бэкапе (друзья/переписка). Смена
