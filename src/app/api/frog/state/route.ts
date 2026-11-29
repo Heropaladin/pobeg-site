@@ -14,9 +14,6 @@ export async function POST(req: NextRequest) {
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       tzOffset: Number(body.tzOffset ?? 0),
-      // Бэкап лягушки с устройства: если база пересоздана (exists:false),
-      // сервер восстановит лягушку со словарём и рекордами из бэкапа.
-      backup: body.backup && typeof body.backup === 'object' ? body.backup : null,
     })
     return NextResponse.json(result)
   } catch (e) {

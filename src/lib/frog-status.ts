@@ -5,7 +5,6 @@ import { useEffect } from 'react'
 import { api } from './api'
 import { usePlayer } from './player'
 import type { FrogStateDto } from './frog'
-import { readFrogBackup } from './frog-backup'
 
 // ─── Глобальный статус лягушки «Побега» (для панели задач) ────────────────────
 // Кнопка «Побег» на быстрой панели живая:
@@ -15,14 +14,8 @@ import { readFrogBackup } from './frog-backup'
 //   • лягушки ещё нет                 → обычный значок 🐇.
 // Состояние поллится каждые 30 секунд (только при видимой вкладке) и обновляется
 // из самой игры (FrogView) после каждого кормления — значок меняется мгновенно.
-//
-// ВАЖНО: полл шлёт ЛОКАЛЬНЫЙ БЭКАП лягушки вместе с запросом. Раньше бэкап
-// уходил только из самой игры — поэтому после потери строки FrogEscape на
-// сервере (затёртая база) значок на панели задач показывал кролика 🐇 «лягушки
-// нет», и таймер появлялся ЛИШЬ после входа в «Побег» (именно там уходил бэкап
-// и сервер восстанавливал забег). Теперь восстановление происходит уже первым
-// фоновым запросом — таймер на панели задач появляется сразу после загрузки
-// приложения, без входа в игру.
+// Серверная база — единственная правда: забег лягушки живёт в ней, и значок
+// показывает её состояние сразу после загрузки приложения.
 
 interface FrogStatusState {
   state: FrogStateDto | null
@@ -42,7 +35,7 @@ export function msUntilMidnight(now = new Date()): number {
   return Math.max(0, midnight.getTime() - now.getTime())
 }
 
-// Обновить статус с сервера (закрытие дня и восстановление из бэкапа — на сервере)
+// Обновить статус с сервера (закрытие дня — на сервере)
 export async function refreshFrogStatus(): Promise<boolean> {
   const p = usePlayer.getState().profile
   if (!p?.id) return false
@@ -52,10 +45,6 @@ export async function refreshFrogStatus(): Promise<boolean> {
       name: p.name,
       avatar: p.avatar,
       tzOffset: new Date().getTimezoneOffset(),
-      // Бэкап лягушки: как в самой игре — если серверная база пересоздана
-      // (exists:false), сервер восстановит забег уже из фонового запроса
-      // и значок «Побега» на панели задач оживёт без входа в игру.
-      backup: readFrogBackup(p.id) ?? undefined,
     })
     useFrogStatus.getState().setState(res.state)
     return true

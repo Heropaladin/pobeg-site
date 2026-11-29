@@ -30,8 +30,6 @@ const nextConfig: NextConfig = {
       "./tsconfig.json",
       "./tsconfig.tsbuildinfo",
       "./bun.lock",
-      "./qid.mjs",
-      "./set-wish.mjs",
       "./dev.log",
       "./server.log",
       "./node_modules/typescript/**",

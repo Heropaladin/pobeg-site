@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { ensureDbEpoch } from '@/lib/server/db-epoch'
 
 // /api/player/friends — друзья, заявки и управление связками.
 //
@@ -165,10 +164,6 @@ export async function GET(req: NextRequest) {
       others,
       incoming: incoming.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
       outgoing: outgoing.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
-      // Эпоха базы: клиент запоминает её в соц-бэкапе (друзья/переписка). Смена
-      // эпохи — сигнал, что база пересоздавалась (деплой) и список надо вернуть
-      // из localStorage-бэкапа через /api/player/social/restore.
-      dbEpoch: await ensureDbEpoch().catch(() => ''),
     })
   } catch (e) {
     return NextResponse.json(

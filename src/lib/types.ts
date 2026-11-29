@@ -36,6 +36,26 @@ export interface WordItem {
   kind?: string
 }
 
+// Словарное слово курса для браузера слов (экспорт в Anki)
+export interface CourseWordRow {
+  id: string
+  term: string
+  translation: string
+  transcription: string
+  example: string
+}
+
+// Ответ GET /api/courses/[id]/words: слова курса, сгруппированные по юнитам
+export interface CourseWordsDto {
+  course: { id: string; name: string; emoji: string }
+  units: {
+    id: string
+    title: string
+    subtitle: string
+    words: CourseWordRow[]
+  }[]
+}
+
 export interface GrammarExample {
   text: string
   translation: string

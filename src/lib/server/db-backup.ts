@@ -91,7 +91,15 @@ async function restorePlayersIfLost(): Promise<number> {
   for (const backup of backups.slice(0, 3)) {
     const bak = new PrismaClient({ datasourceUrl: `file:${backup.path}` })
     try {
-      const players = await bak.playerStats.findMany()
+      // Надгробия удалённых аккаунтов: god-удаление должно оставаться навсегда —
+      // восстановление не воскрешает игроков из надгробия.
+      let tombstoned = new Set<string>()
+      try {
+        tombstoned = new Set((await db.deletedAccount.findMany({ select: { id: true } })).map((a) => a.id))
+      } catch {
+        // таблицы нет (свежая база) — надгробий нет
+      }
+      const players = (await bak.playerStats.findMany()).filter((p) => !tombstoned.has(p.id))
       if (players.length === 0) continue
 
       // Json-поля могут прийти как null (JsonValue) — createMany принимает только

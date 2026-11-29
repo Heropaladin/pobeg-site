@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import { applyServerStats, pluralRu, usePlayer } from '@/lib/player'
-import { captureFrogBackup, readFrogBackup } from '@/lib/frog-backup'
 import {
   FROG_EVOLUTION_STEPS,
   FROG_XP_PER_WORD,
@@ -215,21 +214,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // ── Загрузка состояния ─────────────────────────────────────────────────────
   const loadState = useCallback(async (): Promise<'ok' | 'fail'> => {
     try {
-      // Бэкап лягушки шлём с каждым запросом: если серверная база пересоздана
-      // (exists:false) — сервер восстановит лягушку со словарём и рекордами.
       const res = await api.getFrogState({
         playerId: profile.id,
         name: profile.name,
         avatar: profile.avatar,
         tzOffset,
-        backup: readFrogBackup(profile.id) ?? undefined,
       })
       if (!mountedRef.current) return 'ok'
       applyServerStats(res.stats)
       setState(res.state)
       // Глобальный статус лягушки (значок «Побега» на панели задач) обновляется из игры мгновенно
       useFrogStatus.getState().setState(res.state)
-      captureFrogBackup(profile.id, res.state)
       if (!res.state.exists) {
         setPhase('new')
         setBubble(null)
@@ -342,7 +337,6 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       applyServerStats(res.stats)
       setState(res.state)
       useFrogStatus.getState().setState(res.state)
-      captureFrogBackup(profile.id, res.state)
       setPhase('game')
       setCelebrate(null)
       setNewFrogOpen(false)
@@ -430,7 +424,6 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         if (res.state) {
           setState(res.state)
           useFrogStatus.getState().setState(res.state)
-          captureFrogBackup(profile.id, res.state)
         }
         applyRitualResult(action, res.status, res.message, res.state)
       } catch (e) {
@@ -468,7 +461,6 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         setState(res.state)
         // Значок на панели задач: сытая жаба/надгробие меняются сразу после кормления
         useFrogStatus.getState().setState(res.state)
-        captureFrogBackup(profile.id, res.state)
       }
       applyFeedResult(res.status, res.message, res.state)
     } catch (e) {

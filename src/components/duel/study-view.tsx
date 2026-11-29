@@ -25,14 +25,16 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
+import { pluralRu } from '@/lib/player'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { useAuthState } from '@/lib/account'
 import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
+import { WordsDeckDialog } from './words-deck-dialog'
 import { GameLogo } from './game-logo'
-import type { CourseWithUnits } from '@/lib/types'
+import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { BookOpen, GraduationCap, HelpCircle, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+import { BookMarked, BookOpen, GraduationCap, HelpCircle, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -77,6 +79,12 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const [unitForm, setUnitForm] = useState({ title: '', subtitle: '' })
   const [deleteCourseId, setDeleteCourseId] = useState<string | null>(null)
   const [deleteUnitId, setDeleteUnitId] = useState<string | null>(null)
+  // ── Браузер слов курса (экспорт колоды Anki) ──
+  // Словарные слова курса по юнитам грузятся сразу при открытии курса:
+  // кнопка в шапке показывает точное количество слов, диалог открывается мгновенно.
+  const [courseWords, setCourseWords] = useState<CourseWordsDto | null>(null)
+  const [courseWordsLoading, setCourseWordsLoading] = useState(false)
+  const [wordsOpen, setWordsOpen] = useState(false)
   const { toast } = useToast()
   // Правки контента (создание/редактирование/удаление курсов и юнитов) — только
   // владельцу (аккаунт Li). Сервер тоже закрывает правки god-проверкой: игроки
@@ -99,6 +107,30 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   useEffect(() => {
     load()
   }, [load])
+
+  // Слова выбранного курса (для кнопки «N слов» и экспорта в Anki)
+  useEffect(() => {
+    if (!courseId) {
+      setCourseWords(null)
+      return
+    }
+    let alive = true
+    setCourseWordsLoading(true)
+    api
+      .getCourseWords(courseId)
+      .then((res) => {
+        if (alive) setCourseWords(res)
+      })
+      .catch(() => {
+        if (alive) setCourseWords(null)
+      })
+      .finally(() => {
+        if (alive) setCourseWordsLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [courseId])
 
   const openCreateCourse = () => {
     setEditingCourse(null)
@@ -336,6 +368,41 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           </Button>
         )}
       </div>
+
+      {/* Кнопка «N слов»: браузер слов курса + экспорт колоды Anki (.apkg).
+          Количество живое: пересчитывается при добавлении/удалении слов юнитов. */}
+      {(() => {
+        const totalWords = courseWords ? courseWords.units.reduce((n, u) => n + u.words.length, 0) : null
+        const fallbackWords = course.units.reduce((n, u) => n + (u.wordsCount ?? 0), 0)
+        return (
+          <button
+            onClick={() => setWordsOpen(true)}
+            className="mb-4 flex w-full items-center gap-3 rounded-3xl border border-teal-100 bg-teal-50/60 p-4 text-left shadow-sm transition hover:border-teal-300 hover:bg-teal-50"
+            aria-label="Открыть список слов курса и экспорт в Anki"
+          >
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-white" aria-hidden>
+              <BookMarked className="h-5 w-5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-black text-gray-900">
+                {courseWordsLoading ? 'Слова курса…' : `${totalWords ?? fallbackWords} ${pluralRu(totalWords ?? fallbackWords, ['слово', 'слова', 'слов'])}`}
+              </span>
+              <span className="block text-xs font-semibold text-gray-500">
+                Нажмите, чтобы посмотреть список и скачать колоду для Anki
+              </span>
+            </span>
+          </button>
+        )
+      })()}
+
+      <WordsDeckDialog
+        open={wordsOpen}
+        onOpenChange={setWordsOpen}
+        courseId={course.id}
+        courseName={course.name}
+        data={courseWords}
+        loading={courseWordsLoading}
+      />
 
       <div className="space-y-3">
         {course.units.map((u, i) => (

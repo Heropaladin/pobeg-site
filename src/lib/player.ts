@@ -3,7 +3,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { PromoState } from '@/lib/ranked'
-import { captureStatsBackup, readStatsBackup } from './stats-backup'
 
 export type { PromoState } from '@/lib/ranked'
 
@@ -495,9 +494,9 @@ export function bunKind(index: number): BunKind {
 }
 
 // Синхронизация локального профиля с серверным состоянием (XP-кошелёк, ранг, серии).
-// Заодно обновляем localStorage-бэкап серверной статистики: он снимается при КАЖДОМ
-// свежем ответе сервера (бипка, покупка, дуэль), поэтому пройденный прямо перед
-// деплоем юнит не потеряется при восстановлении после сброса базы.
+// Серверная база — единственная правда: локально ничего не «бэкапим» и не
+// перезаписываем сервер (localStorage-зеркала устраивали «свою копию профиля
+// на каждом устройстве», которая затирала чужие правки при входе).
 export function applyServerStats(stats: ServerStats) {
   const s = usePlayer.getState()
   // Аватар меняем локально ТОЛЬКО если сервер сменил его удалённо (ген другой):
@@ -532,24 +531,6 @@ export function applyServerStats(stats: ServerStats) {
     // отдают, и затирать сводку undefined'ом нельзя — поэтому строго по !== undefined.
     ...(stats.frog !== undefined ? { frog: stats.frog } : {}),
   })
-  // Обновляем бэкап при каждом свежем ответе сервера — но НЕ если серверная строка
-  // пережила сброс базы (строка моложе бэкапа или её lastSeen сильно старше бэкапа):
-  // в этом случае старый бэкап ждёт восстановления, и затирать его пустым/частичным
-  // состоянием нельзя.
-  const backup = readStatsBackup()
-  const createdMs = stats.createdAt ? Date.parse(stats.createdAt) : NaN
-  const savedMs = backup ? Date.parse(backup.savedAt) : NaN
-  const staleByCreated =
-    backup !== null && Number.isFinite(createdMs) && Number.isFinite(savedMs) && createdMs > savedMs + 2000
-  // Прежний staleByLastSeen (клиентская сверка rowLastSeenMs) удалён — тот же
-  // источник рассинхрона вкладок, что и в shouldRestoreStats: штамп снимался ДО
-  // запроса и ложно «замораживал» строку при параллельной активности другой вкладки.
-  // Чужая эпоха базы: ответ пришёл с перезалитого файла БД (деплой) — такие данные
-  // могут быть мусорными (дев-копия), бэкап игрока затирать ими нельзя. Пока
-  // бэкап не восстановится на сервере, свежими ответами его не трогаем.
-  const staleByEpoch =
-    backup !== null && !!backup.dbEpoch && !!stats.dbEpoch && backup.dbEpoch !== stats.dbEpoch
-  if (!staleByCreated && !staleByEpoch) captureStatsBackup(stats)
 }
 
 export function levelFromXp(totalXp: number) {

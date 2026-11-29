@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 import { reportRivalryDuel } from './rivalry'
@@ -208,8 +209,7 @@ function toDto(p: {
   }
 }
 
-// Публичный конвертер строки БД в DTO (используется и в /api/player/state,
-// и в /api/player/restore — чтобы форма ответа была одинаковой)
+// Публичный конвертер строки БД в DTO (используется во всех player-эндпоинтах)
 export const toPublicPlayerDto = toDto
 
 // Сборка RankedState из строки БД (для расчёта applyDuelResult)
@@ -394,16 +394,26 @@ export async function ensurePlayer(input: EnsureInput) {
     const updated = await db.playerStats.update({ where: { id }, data: patch })
     return { stats: updated, promoted: false }
   }
-  const created = await db.playerStats.create({
-    data: {
-      id,
-      name: (input.name || 'Игрок').slice(0, 24),
-      avatar: (input.avatar || '🦙').slice(0, 64),
-      // Аватар задан при создании — считаем это первой сменой: другое устройство
-      // этого аккаунта не перетрёт его своим дефолтом (пуш с геном 0 отвергается)
-      avatarGen: input.avatar ? 1 : 0,
-    },
-  })
+  const created = await db.playerStats
+    .create({
+      data: {
+        id,
+        name: (input.name || 'Игрок').slice(0, 24),
+        avatar: (input.avatar || '🦙').slice(0, 64),
+        // Аватар задан при создании — считаем это первой сменой: другое устройство
+        // этого аккаунта не перетрёт его своим дефолтом (пуш с геном 0 отвергается)
+        avatarGen: input.avatar ? 1 : 0,
+      },
+    })
+    .catch((e) => {
+      // Гонка двух параллельных первых запросов одного профиля (две вкладки,
+      // телефон+ПК одновременно): create упал на уникальном id — строку уже
+      // создал параллельный запрос, перечитываем и работаем дальше (раньше был 500).
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        return db.playerStats.findUniqueOrThrow({ where: { id } })
+      }
+      throw e
+    })
   return { stats: created, promoted: false }
 }
 

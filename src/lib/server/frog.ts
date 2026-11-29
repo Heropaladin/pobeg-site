@@ -215,7 +215,6 @@ export async function getFrogState(params: {
   name?: string
   avatar?: string
   tzOffset: number
-  backup?: FrogBackupInput | null
 }): Promise<{ state: FrogStateDto; rollover: FrogRollover; stats: PlayerStatsDto }> {
   const { stats } = await ensurePlayer({
     id: params.playerId,
@@ -224,12 +223,7 @@ export async function getFrogState(params: {
     tzOffset: params.tzOffset,
   })
   const tz = clampTz(params.tzOffset)
-  let row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
-  if (!row && params.backup && params.backup.playerId === params.playerId) {
-    // База пересоздавалась (деплой с перезаливкой), а у клиента есть бэкап —
-    // восстанавливаем лягушку: имя, словарь забега, дни и рекорды целиком.
-    row = await upsertFrogFromBackup(params.playerId, params.backup, tz)
-  }
+  const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
   if (!row) {
     return { state: emptyFrogState(), rollover: { kind: 'none', fromNorm: 0, toNorm: 0 }, stats: toPublicPlayerDto(stats) }
   }
@@ -347,79 +341,6 @@ function cleanFrogName(raw: string): string {
 // Вызывается, когда у игрока в БД ещё нет лягушки (файл базы пересоздан деплоем),
 // а клиент прислал сохранённый снапшот. Все поля чистятся и зажимаются в разумные
 // пределы: бэкап приходит из localStorage, доверять ему полностью нельзя.
-export interface FrogBackupInput {
-  playerId: string
-  state?: {
-    frogName?: unknown
-    alive?: unknown
-    dayNumber?: unknown
-    dailyNorm?: unknown
-    fedToday?: unknown
-    totalWords?: unknown
-    escapes?: unknown
-    deaths?: unknown
-    bestTotalWords?: unknown
-    lastDayKey?: unknown
-    tzOffsetMinutes?: unknown
-    fedWords?: unknown
-  }
-}
-
-function clampInt(v: unknown, min: number, max: number): number {
-  const n = Math.floor(Number(v) || 0)
-  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min
-}
-
-async function upsertFrogFromBackup(playerId: string, backup: FrogBackupInput, tz: number) {
-  const s = backup.state ?? {}
-  const alive = Boolean(s.alive)
-  const dayNumber = Math.max(1, clampInt(s.dayNumber, 1, 100_000))
-  const dailyNorm = Math.max(1, clampInt(s.dailyNorm, 1, 1000))
-  const fedWordsRaw = Array.isArray(s.fedWords) ? s.fedWords : []
-  const fedWords: FrogFedWord[] = []
-  for (const w of fedWordsRaw.slice(-3000)) {
-    const item = (w ?? {}) as Record<string, unknown>
-    const ru = String(item.ru ?? '').toLowerCase().slice(0, 40).trim()
-    const en = String(item.en ?? '').toLowerCase().slice(0, 40).trim()
-    if (!ru || !en) continue
-    fedWords.push({ ru, en, day: Math.max(1, clampInt(item.day, 1, 100_000)) })
-  }
-  const totalWords = Math.max(fedWords.length, clampInt(s.totalWords, 0, 1_000_000))
-  const fedToday = Math.min(dailyNorm, Math.max(0, clampInt(s.fedToday, 0, 1_000_000)))
-  const bestTotalWords = Math.max(totalWords, clampInt(s.bestTotalWords, 0, 1_000_000))
-  const lastDayRaw = String(s.lastDayKey ?? '')
-  const lastDayKey = /^\d{4}-\d{2}-\d{2}$/.test(lastDayRaw) ? lastDayRaw : frogLocalDayKey(Date.now(), tz)
-  try {
-    return await db.frogEscape.upsert({
-      where: { playerId },
-      update: {}, // строка есть — ничего не перетираем (серверное состояние главнее)
-      create: {
-        playerId,
-        frogName: cleanFrogName(String(s.frogName ?? '')),
-        alive,
-        dayNumber,
-        dailyNorm,
-        fedToday,
-        totalWords,
-        escapes: clampInt(s.escapes, 0, 1_000_000),
-        deaths: clampInt(s.deaths, 0, 1_000_000),
-        bestTotalWords,
-        lastDayKey,
-        tzOffsetMinutes: tz,
-        // FrogFedWord[] → InputJsonValue: интерфейс без индексной подписи,
-        // приводим явно (данные валидируются выше при сборке массива)
-        fedWords: fedWords as unknown as Prisma.InputJsonValue,
-        // Обряд в бэкапе не хранится — после восстановления его можно начать заново
-        ritualQueue: [],
-        ritualTotal: 0,
-        ritualBurned: 0,
-      },
-    })
-  } catch {
-    return null
-  }
-}
-
 // ─── Нормализация ввода ──────────────────────────────────────────────────────
 
 // Пробелы СОХРАНЯЕМ: словосочетания («морской котик», «interim committee») —

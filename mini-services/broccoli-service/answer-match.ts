@@ -107,6 +107,10 @@ function coreNormalize(value: string, expand: boolean): string {
   }
   s = s.replace(/'/g, '')
   s = s.replace(PUNCTUATION_RE, ' ')
+  // Отдельное слово «или» — просто разделитель вариантов перевода
+  // («носить (одежду) или надевать» = «носить (одежду), надевать»): убираем
+  // его симметрично и у ответа ученика, и у эталона
+  s = s.replace(/(^|\s)или(\s|$)/g, ' ')
   s = s
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
@@ -131,6 +135,58 @@ export function normalizeAnswer(v: string): string {
   return withoutLines(coreNormalize(v, true))
 }
 
+// ─── Разбор эталона на равнозначные варианты ──────────────────────────────────
+// Эталон может перечислять переводы не только через «|», но и словами:
+// «носить (одежду) или надевать», «носить (одежду), надевать», «шить / шитьё».
+// Разворачиваем эталон в плоский список равнозначных вариантов:
+//   - «|» — явное перечисление вариантов;
+//   - « или », запятая, «;», «/» — перечисление переводов внутри одного варианта;
+//   - «(...)» — уточнение, которое можно опустить: «носить (одежду)» = «носить».
+// Ученик, написавший «носить», больше не получает «неправильно» на правильный ответ.
+export interface AnswerVariant {
+  text: string // вариант для сравнения
+  parent: string // исходный вариант эталона (для показа «правильный ответ»)
+}
+
+export function expandAnswerVariants(correctAnswer: string): AnswerVariant[] {
+  const raw = String(correctAnswer ?? '')
+  const out: AnswerVariant[] = []
+  const seen = new Set<string>()
+  const push = (text: string, parent: string): void => {
+    const t = text.trim()
+    if (!t) return
+    const key = coreNormalize(t, true)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    out.push({ text: t, parent })
+  }
+  const SPLIT_RE = /,|;|\/|\s+или\s+/i
+  for (const alt of raw.split('|')) {
+    const a = alt.trim()
+    if (!a) continue
+    push(a, a)
+    // Вариант без уточнений в скобках: «носить (одежду)» → «носить»
+    const noParens = a.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+    if (noParens && noParens !== a) push(noParens, a)
+    // Перечисления внутри варианта: запятые, слэш, точка с запятой, « или »
+    for (const part of a.split(SPLIT_RE)) {
+      const p = part.trim()
+      if (!p || p === a) continue
+      push(p, a)
+      const pNoParens = p.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+      if (pNoParens && pNoParens !== p) push(pNoParens, a)
+    }
+    // Перечисления и в варианте без скобок («носить одежду или надевать»)
+    if (noParens && noParens !== a) {
+      for (const part of noParens.split(SPLIT_RE)) {
+        const p = part.trim()
+        if (p && p !== noParens) push(p, a)
+      }
+    }
+  }
+  return out
+}
+
 // Проверка текстового ответа: typed — что ввёл игрок, correctAnswer — эталон (варианты через «|»)
 export function isTextAnswerCorrect(typed: string, correctAnswer: string): boolean {
   const typedExp = coreNormalize(typed, true)
@@ -140,7 +196,8 @@ export function isTextAnswerCorrect(typed: string, correctAnswer: string): boole
   // «Гибкий» вариант ответа: без слов-маячков (now, сейчас, at the moment…)
   const typedFlex = stripFillerWords(typedExp)
 
-  for (const alt of String(correctAnswer ?? '').split('|')) {
+  for (const variant of expandAnswerVariants(correctAnswer)) {
+    const alt = variant.text
     const altExp = coreNormalize(alt, true)
     const altStr = coreNormalize(alt, false)
     const altFlex = stripFillerWords(altExp)
@@ -239,8 +296,8 @@ function findMatchedAlt(typed: string, correctAnswer: string): string | null {
 function isStrictMatchLite(typed: string, correctAnswer: string): boolean {
   const typedNorm = normalizeAnswer(typed)
   if (!typedNorm) return false
-  for (const alt of String(correctAnswer ?? '').split('|')) {
-    if (typedNorm === normalizeAnswer(alt)) return true
+  for (const variant of expandAnswerVariants(correctAnswer)) {
+    if (typedNorm === normalizeAnswer(variant.text)) return true
   }
   return false
 }

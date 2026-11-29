@@ -1,5 +1,6 @@
 import type {
   CourseWithUnits,
+  CourseWordsDto,
   GrammarItem,
   QuestionItem,
   GeneratedSet,
@@ -18,36 +19,9 @@ import type { RivalrySummary } from './server/rivalry'
 import type { FrogFeedStatus, FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
 import type { CustomShopAvatar } from './shop'
-import {
-  captureStatsBackup,
-  captureBunsBackup,
-  captureBunBackupOne,
-  readStatsBackup,
-  readBunsBackup,
-  readShopAvatarsBackup,
-  shouldRestoreStats,
-  readMyAvatarBackup,
-  captureMyAvatarBackupFromUrl,
-  captureMyAvatarBackupFromDataUrl,
-} from './stats-backup'
-import {
-  captureFriendsBackup,
-  captureChatBackup,
-  captureChatBackupOne,
-  readSocialBackup,
-} from './social-backup'
 
-// ─── Хук «контент изменился»: после правок курса/юнитов/слов снимаем снапшот ───
-// Регистрируется из content-backup.ts (обратный импорт из api.ts создал бы цикл).
-let contentChangedHook: (() => void) | null = null
-export function setContentChangedHook(fn: () => void): void {
-  contentChangedHook = fn
-}
-
-// URL-префиксы мутирующих контент-эндпоинтов (после успешного вызова — снапшот)
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|import|content\/restore)/
-// Только-чтение POST-эндпоинты, которые не меняют контент
-const CONTENT_READONLY_POST = new Set(['/api/questions/by-ids'])
+// URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков)
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|import)/
 
 // ─── Пуш аватара только при изменении ────────────────────────────────────────
 // Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
@@ -115,20 +89,6 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
     cache: 'no-store',
     ...filterAvatarPush(init),
   })
-  if (
-    res.ok &&
-    method !== 'GET' &&
-    CONTENT_MUTATION_RE.test(url) &&
-    !CONTENT_READONLY_POST.has(url) &&
-    !url.startsWith('/api/content/restore')
-  ) {
-    // Правка контента прошла — обновляем защитный снапшот (дебаунс внутри хука)
-    try {
-      contentChangedHook?.()
-    } catch {
-      // снапшот не критичен
-    }
-  }
   let data: unknown = null
   try {
     data = await res.json()
@@ -216,16 +176,7 @@ export const api = {
       const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
       throw new Error(msg)
     }
-    const out = data as { url: string; size: number; width?: number; height?: number }
-    // Сразу бэкапим СВОЮ аватарку: сразу после загрузки файл на сервере точно жив —
-    // скачаем копию в localStorage, чтобы пережить деплой (см. playerState)
-    try {
-      const playerId = usePlayer.getState().profile.id
-      if (playerId && out.url) void captureMyAvatarBackupFromUrl(playerId, out.url)
-    } catch {
-      // бэкап не критичен
-    }
-    return out
+    return data as { url: string; size: number; width?: number; height?: number }
   },
 
   // Список уже загруженных своих аватарок (public/avatars/custom/), свежие первыми
@@ -277,95 +228,50 @@ export const api = {
 
   exportData: () => json<unknown>('/api/export'),
 
+  // Словарные слова курса, сгруппированные по юнитам (браузер слов, экспорт в Anki)
+  getCourseWords: (courseId: string) =>
+    json<CourseWordsDto>(`/api/courses/${encodeURIComponent(courseId)}/words`),
+
+  // Скачать колоду Anki (.apkg) из выбранных слов: сервер собирает zip
+  // (collection.anki2 + media), клиент сохраняет файл через <a download>.
+  downloadAnkiDeck: async (data: { courseName: string; wordIds: string[] }): Promise<void> => {
+    const res = await fetch('/api/anki/deck', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+    if (!res.ok) {
+      const out = (await res.json().catch(() => ({}))) as { error?: string }
+      throw new Error(out.error || `Ошибка ${res.status}`)
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${(data.courseName || 'deck').replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'deck'}.apkg`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  },
+
   importData: (payload: unknown) =>
     json<{ stats: { courses: number; units: number; words: number; grammar: number; questions: number } }>(
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
 
-  // Восстановление контента курсов по постоянным id после сброса базы (деплой)
-  restoreContent: (data: { courses: unknown[] }) =>
-    json<{ ok: boolean; stats: {
-      courses: { created: number; updated: number }
-      units: { created: number; updated: number }
-      words: { created: number; updated: number; deleted: number }
-      grammar: { created: number; updated: number; deleted: number }
-      questions: { created: number; updated: number; deleted: number }
-    } }>('/api/content/restore', { method: 'POST', body: JSON.stringify(data) }),
-
-  // Восстановление друзей и переписки из localStorage-бэкапа после сброса базы
-  socialRestore: (data: {
-    playerId: string
-    friends?: { friendId: string; createdAt?: string }[]
-    messages?: { id?: string; fromId: string; toId: string; text: string; createdAt?: string; editedAt?: string | null }[]
-  }) =>
-    json<{ ok: boolean; friends: number; messages: number; dbEpoch: string }>(
-      '/api/player/social/restore',
-      { method: 'POST', body: JSON.stringify(data) },
-    ),
-
   // --- игроки, лиги, магазин ---------------------------------------------
 
-  // Загружаем состояние профиля; попутно защищаем его от сброса базы при деплое:
-  // если серверная строка пересоздана ПОЗЖЕ предыдущего бэкапа (верный признак
-  // деплоя с перезаливкой БД) — восстанавливаем статистику на сервере из бэкапа.
-  // Порядок важен: сначала читаем СТАРЫЙ бэкап и решаем, был ли сброс,
-  // и только потом обновляем бэкап актуальным ответом сервера.
-  playerState: async (player: { id: string; name?: string; avatar?: string }) => {
-    const res = await json<{ stats: ServerStats }>('/api/player/state', {
+  // Загружаем состояние профиля. Серверная база — единственная правда о данных:
+  // никакого перезаписывания сервера локальными копиями профиля (именно
+  // localStorage-«зеркала» раньше устраивали «у каждого своя копия профиля»:
+  // бипки 7→3→0→7, аватарки слетали, XP откатывался).
+  playerState: (player: { id: string; name?: string; avatar?: string }) =>
+    json<{ stats: ServerStats }>('/api/player/state', {
       method: 'POST',
       body: JSON.stringify({ playerId: player.id, name: player.name, avatar: player.avatar }),
-    })
-    const prevBackup = readStatsBackup()
-    // Восстанавливаем только бэкап ЭТОГО профиля: на одном устройстве могут
-    // по очереди входить разные аккаунты — чужой бэкап заливать нельзя.
-    const isSamePlayer = prevBackup?.stats?.id === player.id
-    const needRestore = isSamePlayer && shouldRestoreStats(res.stats)
-
-    if (needRestore && prevBackup) {
-      try {
-        const restored = await json<{ stats: ServerStats }>('/api/player/restore', {
-          method: 'POST',
-          body: JSON.stringify({
-            playerId: player.id,
-            name: player.name,
-            avatar: player.avatar,
-            savedAt: prevBackup.savedAt,
-            savedServerMs: prevBackup.savedServerMs,
-            // Эпоха базы на момент бэкапа: сервер сравнит с текущей — смена
-            // эпохи однозначно доказывает сброс базы (перезаливку файла БД).
-            savedEpoch: prevBackup.dbEpoch ?? '',
-            // Свидетельство сброса: каким был серверный lastSeen в ответе state.
-            // Сам вызов state уже обновил lastSeen, поэтому сервер обязан доверять
-            // этому значению, а не перечитывать строку (она уже «освежена»).
-            rowLastSeenMs: res.stats.rowLastSeenMs,
-            stats: prevBackup.stats,
-            lastStudyDay: prevBackup.lastStudyDay,
-            buns: readBunsBackup(player.id),
-            shopAvatars: readShopAvatarsBackup(),
-            // СВОЯ загруженная аватарка: после сброса базы её файл и строка
-            // CustomAvatar пропадали — картинка по url не открывалась
-            myAvatar: readMyAvatarBackup(player.id),
-          }),
-        })
-        captureStatsBackup(restored.stats)
-        return restored
-      } catch {
-        // Восстановить не удалось (например, сервер отдаёт 500 сразу после деплоя).
-        // НЕ перезаписываем бэкап пустым серверным состоянием — попробуем снова
-        // при следующем вызове, иначе бэкап «самоуничтожится» и прогресс пропадёт.
-        return res
-      }
-    }
-
-    captureStatsBackup(res.stats)
-    // Своя загруженная аватарка (url из /avatars/custom/): держим base64-копию
-    // в localStorage — после сброса базы restore вернёт файл и строку на сервер
-    if (typeof res.stats.avatar === 'string' && res.stats.avatar.startsWith('/avatars/custom/')) {
-      void captureMyAvatarBackupFromUrl(player.id, res.stats.avatar)
-    }
-    return res
-  },
+    }),
 
   // ─── Аккаунт: один профиль на всех устройствах ──────────────────────────
 
@@ -392,10 +298,6 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  // Текущая «эпоха» базы: сменилась — база пересоздавалась (деплой),
-  // и «Мои списки» надо восстановить из localStorage-бэкапа.
-  getDbEpoch: () => json<{ epoch: string }>('/api/db-epoch'),
-
   // Отметить учебный день (юнит пройден): бипка, стрик, булочка за 30 подряд.
   // bip: false — засчитать только юнит без бипки (дозасчитывание задним числом).
   // localDay/tzOffset — календарь ученика: стрик считается по его дням, не по UTC.
@@ -421,38 +323,17 @@ export const api = {
   getPlayerProfile: (playerId: string) =>
     json<{ profile: PublicProfile; buns: BunDto[] }>(`/api/player/profile?id=${encodeURIComponent(playerId)}`),
 
-  // Булочки Галлины игрока (заодно обновляем бэкап желаний — защита от сброса базы)
-  getBuns: async (playerId: string) => {
-    const res = await json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`)
-    captureBunsBackup(playerId, res.buns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
-    return res
-  },
+  // Булочки Галлины игрока
+  getBuns: (playerId: string) =>
+    json<{ buns: BunDto[] }>(`/api/player/buns?playerId=${encodeURIComponent(playerId)}`),
 
   // Обменять булочку на подарок: вписать/изменить желание или отметить «уже получил».
-  // Успешная правка сразу попадает в бэкап желаний — правка, сделанная прямо перед
-  // деплоем, не потеряется до ближайшего GET /api/player/buns.
-  updateBun: async (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) => {
-    const res = await json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) })
-    try {
-      captureBunBackupOne(data.playerId, { index: res.bun.index, giftText: res.bun.giftText, giftState: res.bun.giftState })
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+  updateBun: (data: { playerId: string; bunId: string; giftText?: string; giftState?: 'WISH' | 'RECEIVED' }) =>
+    json<{ bun: BunDto }>('/api/player/buns', { method: 'PATCH', body: JSON.stringify(data) }),
 
   // Соперничество в дуэлях: дневной счёт с каждым соперником, желанные бипки, булочки.
-  // Булочки за соперничество (индексы 1000+) тоже попадают в бэкап желаний:
-  // раньше их желания при деплое терялись навсегда.
-  getRivalry: async (playerId: string) => {
-    const res = await json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`)
-    try {
-      captureBunsBackup(playerId, res.rivalryBuns.map((b) => ({ index: b.index, giftText: b.giftText, giftState: b.giftState })))
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+  getRivalry: (playerId: string) =>
+    json<RivalrySummary>(`/api/player/rivalry?playerId=${encodeURIComponent(playerId)}`),
 
   // ─── God-режим (тестирование): правка профилей и уборка тестовых ─────────
   // Сервер разрешает god-операции ТОЛЬКО аккаунту Li: каждый запрос несёт
@@ -638,9 +519,7 @@ export const api = {
   // ─── Мини-игра «Побег от Оли» ─────────────────────────────────────────────
 
   // Состояние лягушки + закрытие вчерашнего дня (побег/смерть на сервере).
-  // backup — снапшот лягушки с устройства: при пересоздании базы сервер
-  // восстановит лягушку по нему (имя, словарь забега, рекорды).
-  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number; backup?: unknown }) =>
+  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number }) =>
     json<{ state: FrogStateDto; rollover: { kind: 'none' | 'escaped' | 'died' }; stats: ServerStats }>('/api/frog/state', {
       method: 'POST',
       body: JSON.stringify(data),
@@ -676,9 +555,8 @@ export const api = {
   // Список друзей + заявки + непрочитанные. Дружба появляется ТОЛЬКО после
   // принятия заявки (обе стороны должны подтвердить).
   // «был(а) N назад» клиент считает сам из lastSeen — текст с сервера не гоняем.
-  // Каждый ответ снимает соц-бэкап (друзья) — переживает сброс базы при деплое.
-  friends: async (playerId: string) => {
-    const res = await json<{
+  friends: (playerId: string) =>
+    json<{
       friends: FriendDto[]
       friendCount: number
       // НЕ-друзья с непрочитанными сообщениями: писать можно любому игроку,
@@ -686,15 +564,7 @@ export const api = {
       others: FriendDto[]
       incoming: FriendRequestDto[]
       outgoing: FriendRequestDto[]
-      dbEpoch?: string
-    }>(`/api/player/friends?playerId=${encodeURIComponent(playerId)}`)
-    try {
-      captureFriendsBackup(playerId, res.friends, String(res.dbEpoch ?? ''))
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+    }>(`/api/player/friends?playerId=${encodeURIComponent(playerId)}`),
 
   // Отправить заявку в друзья: по id игрока (клик в списке) или по логину (ручной ввод)
   requestFriend: (data: { playerId: string; friendId?: string; username?: string }) =>
@@ -732,62 +602,25 @@ export const api = {
     }),
 
   // Чат с другом: последние 100 сообщений (markRead — гасит бейдж непрочитанного).
-  // Каждый ответ снимает соц-бэкап переписки — сообщения переживают деплой.
-  chat: async (playerId: string, peerId: string, markRead = false) => {
-    const res = await json<{ messages: ChatMessageDto[]; peer: FriendDto; dbEpoch?: string }>(
+  chat: (playerId: string, peerId: string, markRead = false) =>
+    json<{ messages: ChatMessageDto[]; peer: FriendDto }>(
       `/api/player/chat?playerId=${encodeURIComponent(playerId)}&peerId=${encodeURIComponent(peerId)}${markRead ? '&markRead=1' : ''}`,
-    )
-    try {
-      captureChatBackup(playerId, peerId, res.messages, String(res.dbEpoch ?? ''))
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+    ),
 
   // Отправить сообщение другу (сервер проверяет взаимную дружбу).
   // replyToId — ответ на конкретное сообщение переписки (цитата в пузыре).
-  // Успех сразу попадает в соц-бэкап: сообщение, отправленное прямо перед
-  // деплоем, не потеряется до ближайшего GET чата.
-  sendChat: async (playerId: string, peerId: string, text: string, replyToId?: string) => {
-    const res = await json<{ message: ChatMessageDto }>('/api/player/chat', {
+  sendChat: (playerId: string, peerId: string, text: string, replyToId?: string) =>
+    json<{ message: ChatMessageDto }>('/api/player/chat', {
       method: 'POST',
       body: JSON.stringify({ playerId, peerId, text, replyToId: replyToId || undefined }),
-    })
-    try {
-      captureChatBackupOne(playerId, peerId, res.message)
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+    }),
 
   // Правка СВОЕГО отправленного сообщения (сервер ставит штамп editedAt).
-  // Отредактированный текст тоже сразу в соц-бэкап.
-  editChat: async (playerId: string, messageId: string, text: string) => {
-    const res = await json<{ message: ChatMessageDto }>('/api/player/chat', {
+  editChat: (playerId: string, messageId: string, text: string) =>
+    json<{ message: ChatMessageDto }>('/api/player/chat', {
       method: 'PATCH',
       body: JSON.stringify({ playerId, messageId, text }),
-    })
-    try {
-      // peerId ищем в соц-бэкапе: чаты лежат по собеседнику, а в ответе PATCH
-      // сервер ид собеседника не отдаёт
-      const bak = readSocialBackup(playerId)
-      let peerId = ''
-      if (bak) {
-        for (const [pid, list] of Object.entries(bak.chats)) {
-          if (list.some((m) => m.id === messageId)) {
-            peerId = pid
-            break
-          }
-        }
-      }
-      if (peerId) captureChatBackupOne(playerId, peerId, res.message)
-    } catch {
-      // бэкап не критичен
-    }
-    return res
-  },
+    }),
 
   // Подтвердить текущую активность ('' — сбросить): сердцебиение хука useActivity
   setActivity: (playerId: string, key: string, label: string) =>

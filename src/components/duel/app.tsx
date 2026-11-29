@@ -17,9 +17,6 @@ import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
-import { restoreBroccoliLists } from '@/lib/broccoli-backup'
-import { restoreContent } from '@/lib/content-backup'
-import { restoreSocial } from '@/lib/social-backup'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { api } from '@/lib/api'
 import { syncGodAutoEnable } from '@/lib/god-mode'
@@ -184,63 +181,11 @@ export default function App() {
     }
   }, [mounted, accountReady, toast])
 
-  // Защита контента курсов от сброса базы при деплое: при запуске проверяем
-  // «эпоху» базы и, если файл БД пересоздавался, поднимаем правки юнитов
-  // (слова/грамматика/вопросы) из localStorage-снапшота по постоянным id.
-  // Ждём завершения до показа вкладок — чтобы «Обучение» сразу открылось
-  // с восстановленным контентом. Таймаут-страховка: зависший сервер не блокирует старт.
-  useEffect(() => {
-    if (!mounted) return
-    let alive = true
-    void (async () => {
-      const report = await Promise.race([
-        restoreContent(),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 9000)),
-      ])
-      if (!alive) return
-      if (report?.changed) {
-        const s = report.stats
-        const words = s.words.created + s.words.updated
-        const questions = s.questions.created + s.questions.updated
-        const parts = [
-          words ? `слов: ${words}` : '',
-          s.grammar.created + s.grammar.updated ? `правил: ${s.grammar.created + s.grammar.updated}` : '',
-          questions ? `вопросов: ${questions}` : '',
-          s.units.created ? `юнитов: ${s.units.created}` : '',
-        ].filter(Boolean)
-        toast({
-          title: '📚 Правки контента восстановлены',
-          description: `После обновления приложения вернулись ваши изменения${parts.length ? ` (${parts.join(', ')})` : ''}.`,
-        })
-      }
-    })()
-    void restoreBroccoliLists().catch(() => undefined)
-  }, [mounted, toast])
-
-  // Защита друзей и переписки от сброса базы при деплое: при запуске сверяем
-  // «эпоху» базы и, если файл БД пересоздавался, возвращаем друзей и чаты из
-  // localStorage-бэкапа (/api/player/social/restore вставляет только недостающее).
-  // Ждёт accountReady — ид профиля мог смениться при тихом входе в аккаунт.
-  useEffect(() => {
-    if (!mounted || !accountReady) return
-    const playerId = usePlayer.getState().profile.id
-    if (!playerId) return
-    void restoreSocial(playerId)
-      .then((report) => {
-        if (report?.restored && (report.friends > 0 || report.messages > 0)) {
-          toast({
-            title: '👥 Друзья и переписка восстановлены',
-            description: `После обновления приложения вернулись: друзей ${report.friends}, сообщений ${report.messages}.`,
-          })
-          window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
-        }
-      })
-      .catch(() => undefined)
-  }, [mounted, accountReady, toast])
-
-  // Защита от сброса базы при обновлении приложения: при каждом запуске
-  // проверяем «Мои списки» броуГалли и восстанавливаем их из localStorage-бэкапа,
-  // если сервер после деплоя потерял данные (эффект выше; там же — контент курсов).
+  // Примечание: раньше здесь был набор «восстановлений» из localStorage-бэкапов
+  // (контент, друзья, чаты, списки броуГалли) — каждая копия приложения
+  // перезаписывала сервер своими данными, отсюда дубли юнитов и «свои профили»
+  // на каждом устройстве. Теперь серверная база — единственная правда, её
+  // целость охраняют снапшоты и бутстрап на сервере (см. src/lib/server/db-persistence.ts).
 
   const handleTabChange = useCallback(
     (next: Tab) => {

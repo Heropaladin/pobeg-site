@@ -22,7 +22,6 @@ import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
-import { captureShopAvatarsBackup } from '@/lib/stats-backup'
 import { frogStageOf } from '@/lib/frog'
 import type { FrogSummary } from '@/lib/frog'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
@@ -180,33 +179,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   useEffect(() => {
     if (!mounted) return
     let alive = true
-    // Купленные аватарки магазина — в защитный бэкап (с копиями картинок):
-    // после сброса базы (деплой) файлы и строки товаров пропадают, и восстановить
-    // покупку можно только из этого localStorage-бэкапа.
-    const backupOwnedShopAvatars = (items: CustomShopAvatar[]) => {
-      const owned = new Set(usePlayer.getState().profile.ownedItems)
-      const targets = items.filter((i) => owned.has(`custom-${i.id}`)).slice(0, 8)
-      if (targets.length === 0) return
-      Promise.all(
-        targets.map(async (i) => {
-          let imageData = ''
-          try {
-            imageData = (await api.getShopAvatarImage(i.id)).dataUrl
-          } catch {
-            imageData = ''
-          }
-          return { id: i.id, url: i.url, name: i.name, price: i.price, imageData }
-        }),
-      )
-        .then((items2) => captureShopAvatarsBackup(items2))
-        .catch(() => undefined)
-    }
     const loadCustomShop = () => {
       api
         .listShopAvatars()
         .then((res) => {
           if (alive) setCustomShop(res.items)
-          backupOwnedShopAvatars(res.items)
         })
         .catch(() => undefined)
     }
@@ -216,7 +193,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       .catch(() => undefined)
     loadCustomShop()
     // God-панель могла опубликовать/убрать товар, покупка могла добавиться в инвентарь —
-    // перечитываем каталог без перезагрузки (и заодно обновляем бэкап)
+    // перечитываем каталог без перезагрузки
     window.addEventListener('shop-avatars-changed', loadCustomShop)
     return () => {
       alive = false

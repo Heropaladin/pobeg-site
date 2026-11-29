@@ -5,7 +5,9 @@
 //  - апострофы любые (клавиатурный ' и типографский ’ равнозначны)
 //  - полная и краткая форма равнозначны: i am = i'm, is not = isn't, they are = they're…
 //  - порядок строк не важен (можно вводить строки эталона в любом порядке)
-//  - эталон может содержать варианты через «|» — засчитывается любой
+//  - эталон может содержать варианты через «|» — засчитывается любой; внутри
+//    варианта перечисления « или », запятая, «;», «/» тоже равнозначны, а
+//    уточнения в скобках можно опускать: «носить (одежду)» = «носить»
 //  - лишние слова-«маячки» времени не считаются ошибкой, если костяк предложения
 //    верный: «я сейчас работаю» можно перевести и как i'm working, и как
 //    i'm working now — русское «сейчас» провоцирует лишнее now, и это не ошибка
@@ -114,6 +116,10 @@ function coreNormalize(value: string, expand: boolean): string {
   }
   s = s.replace(/'/g, '')
   s = s.replace(PUNCTUATION_RE, ' ')
+  // Отдельное слово «или» — просто разделитель вариантов перевода
+  // («носить (одежду) или надевать» = «носить (одежду), надевать»): убираем
+  // его симметрично и у ответа ученика, и у эталона
+  s = s.replace(/(^|\s)или(\s|$)/g, ' ')
   s = s
     .split('\n')
     .map((line) => line.replace(/\s+/g, ' ').trim())
@@ -174,6 +180,58 @@ function strictMatch(
     if (withoutLines(typedExp) === withoutLines(altFlex)) return true
   }
   return false
+}
+
+// ─── Разбор эталона на равнозначные варианты ──────────────────────────────────
+// Эталон может перечислять переводы не только через «|», но и словами:
+// «носить (одежду) или надевать», «носить (одежду), надевать», «шить / шитьё».
+// Разворачиваем эталон в плоский список равнозначных вариантов:
+//   - «|» — явное перечисление вариантов;
+//   - « или », запятая, «;», «/» — перечисление переводов внутри одного варианта;
+//   - «(...)» — уточнение, которое можно опустить: «носить (одежду)» = «носить».
+// Ученик, написавший «носить», больше не получает «неправильно» на правильный ответ.
+export interface AnswerVariant {
+  text: string // вариант для сравнения
+  parent: string // исходный вариант эталона (для показа «правильный ответ»)
+}
+
+export function expandAnswerVariants(correctAnswer: string): AnswerVariant[] {
+  const raw = String(correctAnswer ?? '')
+  const out: AnswerVariant[] = []
+  const seen = new Set<string>()
+  const push = (text: string, parent: string): void => {
+    const t = text.trim()
+    if (!t) return
+    const key = coreNormalize(t, true)
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    out.push({ text: t, parent })
+  }
+  const SPLIT_RE = /,|;|\/|\s+или\s+/i
+  for (const alt of raw.split('|')) {
+    const a = alt.trim()
+    if (!a) continue
+    push(a, a)
+    // Вариант без уточнений в скобках: «носить (одежду)» → «носить»
+    const noParens = a.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+    if (noParens && noParens !== a) push(noParens, a)
+    // Перечисления внутри варианта: запятые, слэш, точка с запятой, « или »
+    for (const part of a.split(SPLIT_RE)) {
+      const p = part.trim()
+      if (!p || p === a) continue
+      push(p, a)
+      const pNoParens = p.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim()
+      if (pNoParens && pNoParens !== p) push(pNoParens, a)
+    }
+    // Перечисления и в варианте без скобок («носить одежду или надевать»)
+    if (noParens && noParens !== a) {
+      for (const part of noParens.split(SPLIT_RE)) {
+        const p = part.trim()
+        if (p && p !== noParens) push(p, a)
+      }
+    }
+  }
+  return out
 }
 
 export function isTextAnswerCorrect(typed: string, correctAnswer: string): boolean {
@@ -255,13 +313,14 @@ export function evaluateTextAnswer(typed: string, correctAnswer: string): Answer
     .filter(Boolean)
   if (alts.length === 0) return EMPTY_EVAL
 
-  // 1) Строгое сравнение по всем вариантам
-  for (const alt of alts) {
-    const altExp = coreNormalize(alt, true)
-    const altStr = coreNormalize(alt, false)
+  // 1) Строгое сравнение по всем вариантам эталона (включая разбор
+  //    «или»/запятых/слэшей и опускаемых уточнений в скобках)
+  for (const variant of expandAnswerVariants(correctAnswer)) {
+    const altExp = coreNormalize(variant.text, true)
+    const altStr = coreNormalize(variant.text, false)
     const altFlex = stripFillerWords(altExp)
     if (strictMatch(typedExp, typedStr, typedFlex, altExp, altStr, altFlex)) {
-      return { correct: true, strict: true, matched: alt, issues: [], softWordIndexes: [] }
+      return { correct: true, strict: true, matched: variant.parent, issues: [], softWordIndexes: [] }
     }
   }
 
