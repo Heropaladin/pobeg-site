@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { normalizeUsername, verifyPassword } from '@/lib/server/auth'
+import { decodeGodHeaderValue } from '@/lib/server/god'
 import { db } from '@/lib/db'
 import { storageDiagnostics } from '@/lib/server/db-persistence'
 
@@ -19,8 +20,10 @@ import { storageDiagnostics } from '@/lib/server/db-persistence'
 const GOD_USERNAME = 'li'
 
 async function isAuthorizedGod(req: NextRequest): Promise<boolean> {
-  const username = normalizeUsername(String(req.headers.get('x-god-user') ?? ''))
-  const password = String(req.headers.get('x-god-pass') ?? '')
+  // Заголовки приходят в base64 (b64:…, кириллический пароль в raw-виде ронял
+  // fetch на клиенте) — декодируем так же, как src/lib/server/god.ts
+  const username = normalizeUsername(decodeGodHeaderValue(String(req.headers.get('x-god-user') ?? '')))
+  const password = decodeGodHeaderValue(String(req.headers.get('x-god-pass') ?? ''))
   if (username !== GOD_USERNAME || !password) return false
   try {
     const row = await db.playerStats.findUnique({

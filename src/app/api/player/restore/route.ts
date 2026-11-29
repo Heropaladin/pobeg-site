@@ -104,10 +104,12 @@ export async function POST(req: NextRequest) {
     // откатывался к недельной давности бэкапу ПК, хотя телефон нёс свежее.
     // Порог 5 минут: обычная пауза между визитами не срабатывает.
     const backupNewer = savedServerMs > 0 && currentLastSeenMs > 0 && savedServerMs > currentLastSeenMs + 300_000
-    // mergeMode — бэкап строго свежее серверной строки: монотонные счётчики
-    // берём по максимуму (прогресс только растёт), коллекции объединяем —
-    // тогда два устройства сходятся к объединённому прогрессу, а не к «кто первый».
-    const mergeMode = !freshRow && !frozenRow && !epochChanged && backupNewer
+    // Раньше существовал отдельный «mergeMode» (бэкап строго свежее строки):
+    // монотонные счётчики по максимуму применялись только в нём, а «свежая
+    // строка» перетиралась бэкапом целиком — из-за этого два устройства
+    // «воевали» копиями профиля (7 бипок → 3 → 0 → 7). Теперь слияние
+    // монотонно ВСЕГДА (см. ниже), и различие режимов осталось только в
+    // ранге/промо/последнем учебном дне, которые переносятся из бэкапа.
     if (!freshRow && !frozenRow && !epochChanged && !backupNewer) {
       return NextResponse.json({
         restored: false,
@@ -116,29 +118,37 @@ export async function POST(req: NextRequest) {
     }
 
     const s = (body.stats ?? {}) as Record<string, unknown>
-    // owned: в mergeMode объединяем с серверным (покупка с другого устройства не теряется)
+    // owned: объединяем с серверным ВСЕГДА (покупка с другого устройства не теряется).
+    // Раньше в режиме «свежая строка» бэкап перетирал инвентарь целиком — два
+    // устройства «воевали»: у каждого своя копия профиля, и последний вошедший
+    // откатывал чужие покупки («аватарка вернулась в магазин»). Объединение
+    // делает восстановление монотонным: устройства только докладывают
+    // потерянное, откатиться назад не может ни одно из них.
     const backupOwned = Array.isArray(s.owned) ? (s.owned as unknown[]).map((x) => String(x).slice(0, 64)) : []
     const currentOwned = Array.isArray(row.owned) ? (row.owned as unknown[]).map((x) => String(x)) : []
-    const owned = mergeMode ? [...new Set([...currentOwned, ...backupOwned])] : backupOwned
+    const owned = [...new Set([...currentOwned, ...backupOwned])]
     const promoBestOf = clampInt((s.promo as Record<string, unknown> | undefined)?.bestOf, 0, 5)
     const promoOk = promoBestOf === 3 || promoBestOf === 5
 
     // Бипки ≡ стрик (один счётчик серии учёбы): восстанавливаем одинаково,
     // чтобы после восстановления счётчики не разъезжались.
-    // В mergeMode монотонные счётчики берём по максимуму.
+    // Монотонные счётчики ВСЕГДА по максимуму: иначе второй вошедший со старым
+    // бэкапом откатывал бы прогресс первого («было 7 бипок — стало 3»). Легитимный
+    // сброс стрика за пропуск дня делает earn-эндпоинт, не restore — здесь
+    // максимум безопасен.
     const backupStudyStreak = clampInt(s.studyStreak, 0, 100_000)
-    const studyStreak = mergeMode ? Math.max(Number(row.studyStreak) || 0, backupStudyStreak) : backupStudyStreak
+    const studyStreak = Math.max(Number(row.studyStreak) || 0, backupStudyStreak)
 
     const maxOr = (backupVal: unknown, max: number, currentVal: number): number =>
-      mergeMode ? Math.max(Number(currentVal) || 0, clampInt(backupVal, 0, max)) : clampInt(backupVal, 0, max)
+      Math.max(Number(currentVal) || 0, clampInt(backupVal, 0, max))
 
     // Учебный прогресс: восстанавливаем список пройденных юнитов из бэкапа и
     // пересчитываем счётчики (unitsCompleted, wordsLearned) из него — чтобы
     // «Юнитов пройдено» и «Слов выучено» не обнулились при деплое.
-    // В mergeMode объединяем список пройденных с серверным.
+    // Объединяем с серверным списком ВСЕГДА (монотонность, см. owned выше).
     const backupUnitsDone = Array.isArray(s.unitsDone) ? s.unitsDone.map((x) => String(x)) : []
     const currentUnitsDone = Array.isArray(row.unitsDone) ? (row.unitsDone as unknown[]).map((x) => String(x)) : []
-    const unitsDoneMerged = mergeMode ? [...new Set([...currentUnitsDone, ...backupUnitsDone])] : backupUnitsDone
+    const unitsDoneMerged = [...new Set([...currentUnitsDone, ...backupUnitsDone])]
     const progress = await recountUnitsProgress(unitsDoneMerged)
 
     const updated = await db.playerStats.update({

@@ -16,11 +16,28 @@ import { normalizeUsername, verifyPassword } from './auth'
 
 export const GOD_USERNAME = 'li'
 
+// ── Декодирование god-заголовков ─────────────────────────────────────────────
+// Клиент (src/lib/api.ts) кодирует значения в base64 с маркером «b64:»:
+// пароль Li содержит кириллицу, а HTTP-заголовки допускают только ISO-8859-1 —
+// raw-значение роняло fetch ещё на клиенте («Соло не работает»). Значения без
+// маркера (старый клиент) принимаются как есть — обратная совместимость.
+export function decodeGodHeaderValue(v: string): string {
+  if (!v.startsWith('b64:')) return v
+  try {
+    const decoded = Buffer.from(v.slice(4), 'base64').toString('utf8')
+    return decoded || v // пустой декод — вернули мусор, пробуем raw
+  } catch {
+    return ''
+  }
+}
+
 // Авторизован ли запрос как god (аккаунт Li). Учётные данные: заголовки
 // x-god-user/x-god-pass либо поля body (bodyUsername/bodyPassword).
 export async function isAuthorizedGod(req: NextRequest, bodyUsername?: unknown, bodyPassword?: unknown): Promise<boolean> {
-  const username = normalizeUsername(String(bodyUsername ?? req.headers.get('x-god-user') ?? ''))
-  const password = String(bodyPassword ?? req.headers.get('x-god-pass') ?? '')
+  const headerUser = decodeGodHeaderValue(String(req.headers.get('x-god-user') ?? ''))
+  const headerPass = decodeGodHeaderValue(String(req.headers.get('x-god-pass') ?? ''))
+  const username = normalizeUsername(String(bodyUsername ?? headerUser ?? ''))
+  const password = String(bodyPassword ?? headerPass ?? '')
   if (username !== GOD_USERNAME || !password) return false
   try {
     const row = await db.playerStats.findUnique({

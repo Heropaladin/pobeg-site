@@ -23,7 +23,6 @@ process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db';
 import { PrismaClient } from '@prisma/client';
 import { extraEnglishUnits } from './english-units';
 import { englishUnits5to8 } from './english-units-5-8';
-import { englishUnits9to12 } from './english-units-9-12';
 import { englishUnit1 } from './english-unit1';
 import { spanishUnit0 } from './spanish-unit0';
 import { replacedSpanishUnits } from './spanish-units-replacement';
@@ -109,8 +108,10 @@ const english: CourseSeed = {
     ...extraEnglishUnits,
     // Юниты 5-8 (продолжение учебника: don't/doesn't, do/does, continuous vs simple, have got)
     ...englishUnits5to8,
-    // Юниты 9-12 (was/were, past simple, didn't/Did you, past continuous)
-    ...englishUnits9to12,
+    // Юниты 9-12 (was/were, past simple, past continuous) владелец НЕ заказывал —
+    // прошлый сеанс вставил их сам, они удалены с надгробиями. Файл остаётся
+    // (prisma/english-units-9-12.ts), но в сид НЕ включается: иначе сид при
+    // каждом запуске восстанавливал бы «лишние» юниты в английском.
   ],
 };
 

@@ -74,6 +74,23 @@ function filterAvatarPush(init?: RequestInit): RequestInit | undefined {
   return init
 }
 
+// ─── God-заголовки: base64-кодировка значений ────────────────────────────────
+// HTTP-заголовки допускают только ISO-8859-1. Пароль Li содержит кириллицу —
+// fetch падал ЕЩЁ ДО отправки запроса («Failed to read the 'headers' property
+// from 'RequestInit': String contains non ISO-8859-1 code point»), и Соло/
+// тренировка не стартовала вовсе. Кодируем значения в base64 с маркером «b64:»,
+// сервер (src/lib/server/god.ts) декодирует обратно в UTF-8.
+function encodeGodHeaderValue(value: string): string {
+  try {
+    const bytes = new TextEncoder().encode(value)
+    let bin = ''
+    for (const b of bytes) bin += String.fromCharCode(b)
+    return 'b64:' + btoa(bin)
+  } catch {
+    return ''
+  }
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const method = init?.method ?? 'GET'
   // ── God-заголовки для правок контента ──
@@ -448,7 +465,12 @@ export const api = {
       if (!raw) return {}
       const parsed = JSON.parse(raw) as { username?: string; password?: string }
       if (!parsed?.username || !parsed?.password) return {}
-      return { 'x-god-user': parsed.username, 'x-god-pass': parsed.password }
+      // base64 с маркером «b64:»: пароль с кириллицей раньше ронял fetch
+      // ещё до запроса (не-ISO-8859-1 символы в заголовке) — «Соло не работает»
+      const user = encodeGodHeaderValue(parsed.username)
+      const pass = encodeGodHeaderValue(parsed.password)
+      if (!user || !pass) return {}
+      return { 'x-god-user': user, 'x-god-pass': pass }
     } catch {
       return {}
     }

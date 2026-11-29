@@ -614,7 +614,9 @@ function playerUpdateData(r: Record<string, unknown>) {
 interface LiveIndex {
   bunIds: Set<string>
   bunSlots: Set<string> // `${playerId}|${index}` — уникальная пара из схемы
+  bunUpdated: Set<string> // слоты, в которые слияние УЖЕ записало желание из копии (новейшая копия первая)
   frogPlayerIds: Set<string>
+  frogUpdated: Set<string> // игроки, чья лягушка УЖЕ восстановлена из новейшей копии в этом прогоне
   linkPairs: Set<string> // `${playerId}|${friendId}`
   requestIds: Set<string>
   messageIds: Set<string>
@@ -657,7 +659,9 @@ async function loadLiveIndex(): Promise<LiveIndex> {
   return {
     bunIds: new Set(buns.map((b) => b.id)),
     bunSlots: new Set(buns.map((b) => `${b.playerId}|${b.index}`)),
+    bunUpdated: new Set<string>(),
     frogPlayerIds: new Set(frogs.map((f) => f.playerId)),
+    frogUpdated: new Set<string>(),
     linkPairs: new Set(links.map((l) => `${l.playerId}|${l.friendId}`)),
     requestIds: new Set(requests.map((r) => r.id)),
     messageIds: new Set(messages.map((m) => m.id)),
@@ -680,6 +684,17 @@ async function loadLiveIndex(): Promise<LiveIndex> {
 // Булочки и лягушка конкретного игрока: добавляем недостающие строки.
 // Строки копии передаются готовыми списками (читаются ОДИН раз на копию, а не
 // на каждого игрока), проверки существования — по множествам живого индекса.
+//
+// ВАЖНО (лягушка и желания булочек после деплоя): раньше строки только
+// ДОБАВЛЯЛИСЬ — если сервер успел создать пустую строку (новую лягушку при
+// первом визите игрока после сброса базы, пустые слоты булочек), копия с
+// настоящими данными (21 скормленное слово, живая лягушка, тексты желаний)
+// навсегда пропускалась: «лягушка умирает после каждого деплоя и считает,
+// что слов было 2, а не 21», «текст в булочках желаний исчез». Теперь:
+//   • свежесозданная строка (обновлена-создана < окна новизны) — это пустышка
+//     после сброса базы, данные копии её ПЕРЕЗАПИСЫВАЮТ;
+//   • копия с более свежим updatedAt тоже побеждает (прогресс-счётчики при
+//     этом берутся по максимуму — назад откатываться нельзя).
 async function mergePlayerBelongings(
   candBuns: Record<string, unknown>[],
   candFrogs: Record<string, unknown>[],
@@ -691,7 +706,32 @@ async function mergePlayerBelongings(
     const id = typeof b.id === 'string' ? b.id : null
     if (!id || idx.bunIds.has(id)) continue
     const index = Number(b.index) || 0
-    if (idx.bunSlots.has(`${playerId}|${index}`)) continue // слот уже занят другой строкой
+    const slotKey = `${playerId}|${index}`
+    const candText = typeof b.giftText === 'string' ? b.giftText : ''
+    const candState = typeof b.giftState === 'string' && b.giftState ? b.giftState : 'WISH'
+    const candUpdatedAt = b.giftUpdatedAt ? toDate(b.giftUpdatedAt, new Date(0)) : null
+    if (idx.bunSlots.has(slotKey)) {
+      // Слот занят живой строкой. Если в ней нет желания, а в копии есть —
+      // переносим желание в живую строку (после сброса базы сервер создаёт
+      // пустые слоты, и копия с настоящими текстами раньше пропускалась).
+      if (idx.bunUpdated.has(slotKey)) continue // новейшая копия уже записала своё — более старую не применяем
+      const live = await db.galinasBun.findFirst({ where: { playerId, index } })
+      if (!live) continue
+      const liveNewer = live.giftUpdatedAt && (!candUpdatedAt || live.giftUpdatedAt.getTime() >= candUpdatedAt.getTime())
+      if (liveNewer || (live.giftText.trim().length >= candText.trim().length && !live.giftUpdatedAt)) continue
+      await db.galinasBun
+        .update({
+          where: { id: live.id },
+          data: {
+            giftText: candText,
+            giftState: candState,
+            giftUpdatedAt: candUpdatedAt,
+          },
+        })
+        .catch(() => {})
+      idx.bunUpdated.add(slotKey)
+      continue
+    }
     await db.galinasBun
       .create({
         data: {
@@ -699,46 +739,96 @@ async function mergePlayerBelongings(
           playerId,
           index,
           source: typeof b.source === 'string' ? b.source : 'streak',
-          giftText: typeof b.giftText === 'string' ? b.giftText : '',
-          giftState: typeof b.giftState === 'string' ? b.giftState : 'WISH',
-          giftUpdatedAt: b.giftUpdatedAt ? toDate(b.giftUpdatedAt) : null,
+          giftText: candText,
+          giftState: candState,
+          giftUpdatedAt: candUpdatedAt,
           createdAt: toDate(b.createdAt),
         },
       })
       .catch(() => {})
     idx.bunIds.add(id)
-    idx.bunSlots.add(`${playerId}|${index}`)
+    idx.bunSlots.add(slotKey)
   }
   for (const f of candFrogs) {
     if (f.playerId !== playerId) continue
-    if (idx.frogPlayerIds.has(playerId)) continue
-    await db.frogEscape
-      .create({
-        data: {
-          playerId,
-          frogName: typeof f.frogName === 'string' && f.frogName ? f.frogName : 'Лягушка',
-          alive: Boolean(f.alive),
-          dayNumber: Number(f.dayNumber) || 1,
-          dailyNorm: Number(f.dailyNorm) || 10,
-          fedToday: Number(f.fedToday) || 0,
-          totalWords: Number(f.totalWords) || 0,
-          escapes: Number(f.escapes) || 0,
-          deaths: Number(f.deaths) || 0,
-          bestTotalWords: Number(f.bestTotalWords) || 0,
-          lastDayKey: typeof f.lastDayKey === 'string' ? f.lastDayKey : '',
-          tzOffsetMinutes: Number(f.tzOffsetMinutes) || 0,
-          fedWords: jsonInput(f.fedWords ?? []),
-          // JSON-колонку обряда задаём ЯВНО: SQLite-дефолт [] материализуется пустой
-          // строкой, на которой типизированные чтения падают (normalizeJsonColumns
-          // подстрахует, но дешевле не создавать мусор)
-          ritualQueue: jsonInput(f.ritualQueue ?? []),
-          ritualTotal: Number(f.ritualTotal) || 0,
-          ritualBurned: Number(f.ritualBurned) || 0,
-          createdAt: toDate(f.createdAt),
-          updatedAt: toDate(f.updatedAt),
-        },
-      })
-      .catch(() => {})
+    const cand = {
+      frogName: typeof f.frogName === 'string' && f.frogName ? f.frogName : 'Лягушка',
+      alive: Boolean(f.alive),
+      dayNumber: Number(f.dayNumber) || 1,
+      dailyNorm: Number(f.dailyNorm) || 10,
+      fedToday: Number(f.fedToday) || 0,
+      totalWords: Number(f.totalWords) || 0,
+      escapes: Number(f.escapes) || 0,
+      deaths: Number(f.deaths) || 0,
+      bestTotalWords: Number(f.bestTotalWords) || 0,
+      lastDayKey: typeof f.lastDayKey === 'string' ? f.lastDayKey : '',
+      tzOffsetMinutes: Number(f.tzOffsetMinutes) || 0,
+      fedWords: jsonInput(f.fedWords ?? []),
+      // JSON-колонку обряда задаём ЯВНО: SQLite-дефолт [] материализуется пустой
+      // строкой, на которой типизированные чтения падают (normalizeJsonColumns
+      // подстрахует, но дешевле не создавать мусор)
+      ritualQueue: jsonInput(f.ritualQueue ?? []),
+      ritualTotal: Number(f.ritualTotal) || 0,
+      ritualBurned: Number(f.ritualBurned) || 0,
+      createdAt: toDate(f.createdAt),
+      updatedAt: toDate(f.updatedAt),
+    }
+    if (idx.frogPlayerIds.has(playerId)) {
+      // Живая лягушка уже есть. Если она свежесозданная пустышка (сброс базы,
+      // первый визит игрока) — перезаписываем её настоящим состоянием из копии:
+      // иначе после каждого деплоя игрок получал новую/мёртвую лягушку с нулём
+      // слов вместо своей. Прожитую строку (игрок уже действовал: воскресил,
+      // покормил) копия перезаписывает ТОЛЬКО по явной свежести updatedAt —
+      // totalWords сбрасывается между забегами, «богатство» тут не критерий:
+      // мёртвый старый забег из зеркала не должен убивать новый живой.
+      if (idx.frogUpdated.has(playerId)) continue // новейшая копия уже применена
+      const live = await db.frogEscape.findUnique({ where: { playerId } })
+      if (!live) continue
+      const liveIsBrandNew = live.updatedAt.getTime() - live.createdAt.getTime() < BRAND_NEW_WINDOW_MS
+      const candWords = Array.isArray(cand.fedWords) ? cand.fedWords.length : 0
+      const liveWords = Array.isArray(live.fedWords) ? live.fedWords.length : 0
+      let apply: boolean
+      if (liveIsBrandNew) {
+        // Пустышка после сброса базы: копия побеждает, если несёт больше
+        // скормленных слов (историю забега) или живое состояние при мёртвой
+        // живой строке. Активную игру (живая строка со словами) не трогаем.
+        apply =
+          (candWords > liveWords && !(live.alive && !cand.alive && liveWords > 0)) ||
+          (cand.alive && !live.alive)
+      } else {
+        apply = cand.updatedAt.getTime() > live.updatedAt.getTime() + 60_000
+      }
+      if (!apply) continue
+      await db.frogEscape
+        .update({
+          where: { playerId },
+          data: {
+            // Прогресс-счётчики — по максимуму (назад откатываться нельзя)
+            totalWords: Math.max(cand.totalWords, live.totalWords),
+            escapes: Math.max(cand.escapes, live.escapes),
+            deaths: Math.max(cand.deaths, live.deaths),
+            bestTotalWords: Math.max(cand.bestTotalWords, live.bestTotalWords),
+            // Состояние — из победившей копии
+            frogName: cand.frogName || live.frogName,
+            alive: cand.alive,
+            dayNumber: cand.dayNumber,
+            dailyNorm: cand.dailyNorm,
+            fedToday: cand.fedToday,
+            lastDayKey: cand.lastDayKey,
+            tzOffsetMinutes: cand.tzOffsetMinutes,
+            fedWords: (candWords >= liveWords ? cand.fedWords : (live.fedWords ?? [])) as Prisma.InputJsonValue,
+            ritualQueue:
+              (cand.ritualTotal >= live.ritualTotal ? cand.ritualQueue : (live.ritualQueue ?? [])) as Prisma.InputJsonValue,
+            ritualTotal: Math.max(cand.ritualTotal, live.ritualTotal),
+            ritualBurned: cand.ritualTotal >= live.ritualTotal ? cand.ritualBurned : live.ritualBurned,
+            updatedAt: new Date(),
+          },
+        })
+        .catch(() => {})
+      idx.frogUpdated.add(playerId)
+      continue
+    }
+    await db.frogEscape.create({ data: { playerId, ...cand } }).catch(() => {})
     idx.frogPlayerIds.add(playerId)
   }
 }
@@ -1179,6 +1269,34 @@ async function copyHasUnmergedData(copy: string): Promise<boolean> {
       if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) return true
       // Аккаунт есть только в копии (живая строка без пароля) — тоже не затирать
       if (!live.hasPassword && typeof r.passwordHash === 'string' && r.passwordHash) return true
+    }
+    // Лягушки: копия может знать лягушку, которой нет в живой базе, или иметь
+    // больше скормленных слов (после сброса базы живая строка — пустышка).
+    // Без проверки зеркало затирало бы копию с настоящей лягушкой нулевым снапшотом.
+    const liveFrogs = await db.frogEscape
+      .findMany({ select: { playerId: true, totalWords: true } })
+      .catch(() => [] as { playerId: string; totalWords: number }[])
+    const liveFrogByPlayer = new Map(liveFrogs.map((f) => [f.playerId, f.totalWords]))
+    for (const f of await rawAll(client, 'FrogEscape')) {
+      const pid = typeof f.playerId === 'string' ? f.playerId : null
+      if (!pid || tombstones.has(pid)) continue
+      const candTotal = Number(f.totalWords) || 0
+      if (!liveFrogByPlayer.has(pid)) return true
+      if (candTotal > (liveFrogByPlayer.get(pid) ?? 0)) return true
+    }
+    // Желания булочек: в копии текст богаче живой строки — зеркало затирать нельзя
+    const liveBuns = await db.galinasBun
+      .findMany({ select: { playerId: true, index: true, giftText: true } })
+      .catch(() => [] as { playerId: string; index: number; giftText: string }[])
+    const liveBunSlot = new Map(liveBuns.map((b) => [`${b.playerId}|${b.index}`, String(b.giftText ?? '')]))
+    for (const b of await rawAll(client, 'GalinasBun')) {
+      const pid = typeof b.playerId === 'string' ? b.playerId : null
+      if (!pid || tombstones.has(pid)) continue
+      const key = `${pid}|${Number(b.index) || 0}`
+      const candText = String(typeof b.giftText === 'string' ? b.giftText : '')
+      const liveText = liveBunSlot.get(key)
+      if (liveText === undefined) return true // слота нет вовсе — данные есть только в копии
+      if (candText.trim().length > liveText.trim().length) return true
     }
     // Переписка и заявки: в копии строк больше, чем в живой базе — там есть
     // неперенесённые сообщения (слияние их добавит, зеркало затирать нельзя)
