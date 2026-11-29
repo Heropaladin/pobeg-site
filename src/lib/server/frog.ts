@@ -7,6 +7,10 @@ import {
   frogLocalDayKey,
   frogNormForDay,
   type FrogFedWord,
+  type FrogRitualDir,
+  type FrogRitualDto,
+  type FrogRitualStatus,
+  type FrogRitualWord,
   type FrogStateDto,
 } from '@/lib/frog'
 
@@ -30,6 +34,9 @@ interface FrogRow {
   tzOffsetMinutes: number
   fedWords: Prisma.JsonValue
   godUnlocked: boolean
+  ritualQueue: Prisma.JsonValue
+  ritualTotal: number
+  ritualBurned: number
   createdAt: Date
   updatedAt: Date
 }
@@ -51,6 +58,33 @@ function fedWordsOf(row: FrogRow): FrogFedWord[] {
     .map((w) => ({ ru: String(w.ru), en: String(w.en), day: Number(w.day) || row.dayNumber }))
 }
 
+// Очередь обряда воскрешения (строки вида { ru, en, dir } кладём только мы)
+function ritualQueueOf(row: FrogRow): FrogRitualWord[] {
+  if (!Array.isArray(row.ritualQueue)) return []
+  return (row.ritualQueue as unknown[])
+    .filter((w): w is FrogRitualWord => {
+      const item = w as FrogRitualWord | null
+      return Boolean(item) && typeof item?.ru === 'string' && typeof item?.en === 'string'
+    })
+    .map((w) => ({ ru: String(w.ru), en: String(w.en), dir: w.dir === 'EN2RU' ? 'EN2RU' as FrogRitualDir : 'RU2EN' as FrogRitualDir }))
+}
+
+// DTO обряда для клиента. Активен, пока ritualTotal > 0.
+function ritualDtoOf(row: FrogRow): FrogRitualDto | null {
+  if (!row.ritualTotal) return null
+  const queue = ritualQueueOf(row)
+  // Каждое слово, убранное из очереди, либо спасено, либо сгорело
+  const asked = Math.max(0, row.ritualTotal - queue.length)
+  return {
+    active: true,
+    total: row.ritualTotal,
+    asked,
+    kept: Math.max(0, asked - row.ritualBurned),
+    burned: row.ritualBurned,
+    current: queue[0] ?? null,
+  }
+}
+
 export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
   return {
     exists: true,
@@ -67,6 +101,7 @@ export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
     bestTotalWords: row.bestTotalWords,
     fedWords: fedWordsOf(row),
     lastDayKey: row.lastDayKey,
+    ritual: ritualDtoOf(row),
     serverNowMs: now,
   }
 }
@@ -86,6 +121,7 @@ const EMPTY_STATE: FrogStateDto = {
   bestTotalWords: 0,
   fedWords: [],
   lastDayKey: '',
+  ritual: null,
   serverNowMs: Date.now(),
 }
 
@@ -259,6 +295,9 @@ export async function createFrogRun(params: {
         lastDayKey: today,
         tzOffsetMinutes: tz,
         fedWords: [],
+        // Явно задаём JSON-колонку обряда: SQLite-дефолт [] материализуется пустой
+        // строкой, на которой типизированные чтения падают (см. normalizeJsonColumns)
+        ritualQueue: [],
       },
     })
     return { state: frogStateDto(created), stats: toPublicPlayerDto(stats) }
@@ -288,6 +327,10 @@ export async function createFrogRun(params: {
           }
         : {}),
       fedWords: [],
+      // Обряд воскрешения тоже закрывается: новый забег — старые слова больше не спасти
+      ritualQueue: [],
+      ritualTotal: 0,
+      ritualBurned: 0,
       lastDayKey: today,
       tzOffsetMinutes: tz,
     },
@@ -366,6 +409,10 @@ async function upsertFrogFromBackup(playerId: string, backup: FrogBackupInput, t
         // FrogFedWord[] → InputJsonValue: интерфейс без индексной подписи,
         // приводим явно (данные валидируются выше при сборке массива)
         fedWords: fedWords as unknown as Prisma.InputJsonValue,
+        // Обряд в бэкапе не хранится — после восстановления его можно начать заново
+        ritualQueue: [],
+        ritualTotal: 0,
+        ritualBurned: 0,
       },
     })
   } catch {
@@ -719,6 +766,241 @@ export async function feedFrog(params: {
     state: frogStateDto(updated),
     stats: toPublicPlayerDto(player),
   }
+}
+
+// ─── Обряд воскрешения ──────────────────────────────────────────────────────────────
+// Лягушка погибла — игрок может вспомнить скормленные слова и вернуть питомца.
+// Слова предлагаются по одному вразнобой (случайный порядок и направление:
+// то русское — вводи английский, то английское — вводи русский). Верный ответ
+// спасает слово, ошибка — СЖИГАЕТ его навсегда (скормить заново можно будет
+// позже, как новое слово). Когда очередь пуста, лягушка воскрешается, а день
+// забега вычисляется из оставшихся слов: столько дней они «покрывают» по нормам
+// (день 1 — 10 слов, день 2 — еще 11, день 3 — еще 12…), с того дня игрок и
+// продолжает: 30 слов → день 3 с 30/33, осталось скормить 3 до сыта.
+
+// День забега и «съедено сегодня» по общему числу слов словаря:
+// ищем первый день, чья КУМУЛЯТИВНАЯ норма покрывает n слов (10, 21, 33, 46…).
+export function frogDayFromTotalWords(n: number): { dayNumber: number; fedToday: number; dailyNorm: number } {
+  let day = 1
+  let cumulative = 0
+  for (let guard = 0; guard < 100_000; guard++) {
+    const norm = frogNormForDay(day)
+    if (n <= cumulative + norm) {
+      return { dayNumber: day, fedToday: Math.max(0, n - cumulative), dailyNorm: norm }
+    }
+    cumulative += norm
+    day++
+  }
+  return { dayNumber: day, fedToday: 0, dailyNorm: frogNormForDay(day) }
+}
+
+// Переразметка дней скормленных слов под новый забег: слова идут по порядку,
+// день 1 вмещает первые 10, день 2 — следующие 11 и т.д. (как если бы их
+// скормили заново с первого дня).
+function redistributeFedDays(words: FrogFedWord[]): FrogFedWord[] {
+  const out: FrogFedWord[] = []
+  let day = 1
+  let capacity = frogNormForDay(1)
+  for (const w of words) {
+    while (capacity <= 0) {
+      day++
+      capacity = frogNormForDay(day)
+    }
+    out.push({ ru: w.ru, en: w.en, day })
+    capacity--
+  }
+  return out
+}
+
+// Воскрешение: оставшиеся слова словаря становятся новым забегом. Норма «съедено
+// сегодня» уменьшается на слова прошлых дней — докормить нужно только остаток дня.
+async function resurrectFrog(row: FrogRow, tz: number): Promise<FrogRow> {
+  const kept = fedWordsOf(row)
+  const total = kept.length
+  const { dayNumber, fedToday, dailyNorm } = frogDayFromTotalWords(total)
+  const fedWords = redistributeFedDays(kept)
+  return db.frogEscape.update({
+    where: { playerId: row.playerId },
+    data: {
+      alive: true,
+      dayNumber,
+      dailyNorm,
+      fedToday,
+      totalWords: total,
+      fedWords: fedWords as unknown as Prisma.InputJsonValue,
+      lastDayKey: frogLocalDayKey(Date.now(), tz),
+      ritualQueue: [],
+      ritualTotal: 0,
+      ritualBurned: 0,
+    },
+  })
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const arr = [...items]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
+export interface FrogRitualActionParams {
+  playerId: string
+  name?: string
+  avatar?: string
+  tzOffset: number
+  action: 'start' | 'answer' | 'cancel'
+  answer?: string
+}
+
+export interface FrogRitualActionResult {
+  status: FrogRitualStatus
+  message: string
+  state: FrogStateDto | null
+  stats: PlayerStatsDto | null
+}
+
+// Нормализация ответа игрока — как в normalizePair, но для одной стороны.
+// Пробелы сохраняем («морской котик» — легитимное слово), регистр и ё→е приводим.
+function normRuSide(raw: string): string {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/[«»"'.,!?;:()]+/g, '')
+    .replaceAll('ё', 'е')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+function normEnSide(raw: string): string {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/[«»".,!?;:()]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export async function frogRitualAction(params: FrogRitualActionParams): Promise<FrogRitualActionResult> {
+  const { stats } = await ensurePlayer({
+    id: params.playerId,
+    name: params.name,
+    avatar: params.avatar,
+    tzOffset: params.tzOffset,
+  })
+  const dtoStats = toPublicPlayerDto(stats)
+  const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  if (!row) {
+    return { status: 'CANCELED', message: 'Сначала заведи лягушку!', state: null, stats: dtoStats }
+  }
+  const tz = clampTz(params.tzOffset)
+
+  // ── Начать обряд ──
+  if (params.action === 'start') {
+    if (row.alive) {
+      return { status: 'STARTED', message: 'Лягушка жива — обряд не нужен.', state: frogStateDto(row), stats: dtoStats }
+    }
+    if (row.ritualTotal > 0) {
+      // Обряд уже идёт — просто возвращаем его (продолжение после перезагрузки)
+      return { status: 'STARTED', message: 'Обряд продолжается — духи ждут ответа.', state: frogStateDto(row), stats: dtoStats }
+    }
+    const fed = fedWordsOf(row)
+    if (fed.length === 0) {
+      return { status: 'CANCELED', message: 'Лягушка не успела съесть ни одного слова — обряд нечего проводить. Заведи нового питомца.', state: frogStateDto(row), stats: dtoStats }
+    }
+    const queue = shuffle(fed.map((w) => ({ ru: w.ru, en: w.en, dir: (Math.random() < 0.5 ? 'RU2EN' : 'EN2RU') as FrogRitualDir })))
+    const updated = await db.frogEscape.update({
+      where: { playerId: params.playerId },
+      data: {
+        ritualQueue: queue as unknown as Prisma.InputJsonValue,
+        ritualTotal: queue.length,
+        ritualBurned: 0,
+      },
+    })
+    return { status: 'STARTED', message: 'Обряд начат. Духи болота ждут ответа!', state: frogStateDto(updated), stats: dtoStats }
+  }
+
+  // ── Прервать обряд (спасённое/сгоревшее уже учтено, лягушка ждёт нового обряда) ──
+  if (params.action === 'cancel') {
+    const updated = await db.frogEscape.update({
+      where: { playerId: params.playerId },
+      data: { ritualQueue: [], ritualTotal: 0, ritualBurned: 0 },
+    })
+    return { status: 'CANCELED', message: 'Обряд прерван. Слова можно будет вспомнить позже.', state: frogStateDto(updated), stats: dtoStats }
+  }
+
+  // ── Ответ на слово обряда ──
+  if (row.alive || row.ritualTotal <= 0) {
+    return { status: 'CANCELED', message: row.alive ? 'Лягушка жива — обряд не нужен.' : 'Обряд не начат.', state: frogStateDto(row), stats: dtoStats }
+  }
+  const queue = ritualQueueOf(row)
+  const current = queue[0]
+  if (!current) {
+    // Очередь пуста (например, обряд оборвался на воскрешении) — завершаем
+    const revived = await resurrectFrog(row, tz)
+    return { status: 'RESURRECTED', message: 'Лягушка воскрешена!', state: frogStateDto(revived), stats: dtoStats }
+  }
+
+  const answerRaw = String(params.answer ?? '')
+  if (!answerRaw.trim()) {
+    return { status: 'STARTED', message: 'Напиши перевод.', state: frogStateDto(row), stats: dtoStats }
+  }
+
+  // Правильный ответ: точное совпадение с сохранённой парой (регистр/ё/пунктуация не важны),
+  // иначе — проверка пары у LLM: синоним тоже спасает слово, ошибка сжигает.
+  const dirRuToEn = current.dir !== 'EN2RU'
+  const given = dirRuToEn ? normEnSide(answerRaw) : normRuSide(answerRaw)
+  if (!given) {
+    return { status: 'STARTED', message: dirRuToEn ? 'Перевод — латиницей.' : 'Перевод — кириллицей.', state: frogStateDto(row), stats: dtoStats }
+  }
+  const expected = dirRuToEn ? current.en : current.ru
+  let correct = squashKey(given) === squashKey(expected)
+  if (!correct) {
+    // Синонимы: проверяем пару как при кормлении. LLM недоступен — слово НЕ горит
+    // (проверка вернёт «down», игрок попробует еще раз позже).
+    const verdict = dirRuToEn
+      ? await validatePair(current.ru, given)
+      : await validatePair(given, current.en)
+    if (verdict.verdict === 'down') {
+      return { status: 'VALIDATION_DOWN', message: verdict.message, state: frogStateDto(row), stats: dtoStats }
+    }
+    correct = verdict.verdict === 'valid'
+  }
+
+  const nextQueue = queue.slice(1)
+  if (!correct) {
+    // Слово сгорает: выбрасываем из словаря забега НАВСЕГДА (и из очереди обряда)
+    const burnedRu = current.ru
+    const burnedEn = current.en
+    const keptFed = fedWordsOf(row).filter((w) => !(squashKey(w.ru) === squashKey(burnedRu) && squashKey(w.en) === squashKey(burnedEn)))
+    const updated = await db.frogEscape.update({
+      where: { playerId: params.playerId },
+      data: {
+        fedWords: keptFed.map((w) => ({ ru: w.ru, en: w.en, day: w.day })) as unknown as Prisma.InputJsonValue,
+        ritualQueue: nextQueue as unknown as Prisma.InputJsonValue,
+        ritualBurned: { increment: 1 },
+      },
+    })
+    if (nextQueue.length === 0) {
+      const revived = await resurrectFrog(updated, tz)
+      return { status: 'RESURRECTED', message: `Обряд завершен! «${burnedEn}» сгорело, но лягушка воскресла.`, state: frogStateDto(revived), stats: dtoStats }
+    }
+    return {
+      status: 'BURNED',
+      message: `Слово «${dirRuToEn ? burnedRu : burnedEn}» сгорело в пламени обряда!`,
+      state: frogStateDto(updated),
+      stats: dtoStats,
+    }
+  }
+
+  // Слово спасено: убираем из очереди (в словаре оно и остаётся)
+  const updated = await db.frogEscape.update({
+    where: { playerId: params.playerId },
+    data: { ritualQueue: nextQueue as unknown as Prisma.InputJsonValue },
+  })
+  if (nextQueue.length === 0) {
+    const revived = await resurrectFrog(updated, tz)
+    return { status: 'RESURRECTED', message: 'Обряд завершен — лягушка воскресла!', state: frogStateDto(revived), stats: dtoStats }
+  }
+  return { status: 'SAVED', message: 'Слово спасено! Духи болота довольны.', state: frogStateDto(updated), stats: dtoStats }
 }
 
 // ─── God-операции с лягушкой другого игрока ──────────────────────────────────

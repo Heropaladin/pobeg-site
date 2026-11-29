@@ -186,6 +186,46 @@ function jsonInput(v: unknown): Prisma.InputJsonValue {
   return (parsed ?? []) as Prisma.InputJsonValue
 }
 
+// ── Самолечение JSON-колонок ──────────────────────────────────────────────────
+// SQLite-колонки JSONB добавляются со странным DEFAULT []: SQLite трактует это
+// как пустую СТРОКУ — и в существующих строках (ALTER TABLE ADD COLUMN) и в
+// новых, если INSERT не задал поле явно. Типизированный Prisma-клиент на такой
+// строке падает с «Inconsistent column data: Conversion failed» — все API
+// лягушки/профиля отдают 500, health-check деплоя не проходит. Чиним: пустые
+// текстовые значения любых JSON-колонок превращаем обратно в '[]' (сам вызов
+// дешёвый: по одному UPDATE на JSON-колонку, обычно 0 строк).
+async function normalizeJsonColumns(): Promise<void> {
+  try {
+    const tables = await db.$queryRawUnsafe<{ name: string }[]>(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != '_prisma_migrations'`,
+    )
+    for (const t of tables) {
+      let cols: { name: string; type: string }[] = []
+      try {
+        cols = await db.$queryRawUnsafe<{ name: string; type: string }[]>(
+          `SELECT name, type FROM pragma_table_info(?)`,
+          t.name,
+        )
+      } catch {
+        continue
+      }
+      for (const c of cols) {
+        if (!String(c.type ?? '').toUpperCase().includes('JSON')) continue
+        try {
+          const res = await db.$executeRawUnsafe(
+            `UPDATE "${String(t.name).replace(/"/g, '""')}" SET "${String(c.name).replace(/"/g, '""')}" = '[]' WHERE "${String(c.name).replace(/"/g, '""')}" = ''`,
+          )
+          if (res > 0) console.warn(`[db-persistence] нормализовано пустых JSON-значений: ${t.name}.${c.name} → '[]' (${res})`)
+        } catch {
+          // таблица может не существовать в этой базе — не критично
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[db-persistence] нормализация JSON-колонок не удалась:', e instanceof Error ? e.message : e)
+  }
+}
+
 // ── Защита от испорченного файла базы ─────────────────────────────────────────
 async function quarantineIfBroken(): Promise<boolean> {
   try {
@@ -572,6 +612,12 @@ async function mergePlayerBelongings(
           lastDayKey: typeof f.lastDayKey === 'string' ? f.lastDayKey : '',
           tzOffsetMinutes: Number(f.tzOffsetMinutes) || 0,
           fedWords: jsonInput(f.fedWords ?? []),
+          // JSON-колонку обряда задаём ЯВНО: SQLite-дефолт [] материализуется пустой
+          // строкой, на которой типизированные чтения падают (normalizeJsonColumns
+          // подстрахует, но дешевле не создавать мусор)
+          ritualQueue: jsonInput(f.ritualQueue ?? []),
+          ritualTotal: Number(f.ritualTotal) || 0,
+          ritualBurned: Number(f.ritualBurned) || 0,
           createdAt: toDate(f.createdAt),
           updatedAt: toDate(f.updatedAt),
         },
@@ -1026,6 +1072,10 @@ export async function runPersistenceRoutine(): Promise<void> {
 
   console.log(`[db-persistence] активная база: ${ACTIVE_DB}`)
 
+  // Сначала самолечение пустых JSON-значений: typed-клиент на них падает раньше,
+  // чем мы успеем что-то слить (см. normalizeJsonColumns)
+  await normalizeJsonColumns()
+
   const quarantined = await quarantineIfBroken().catch(() => false)
   if (quarantined) return // база заменена — ждём перезапуск сервера
 
@@ -1045,6 +1095,7 @@ export async function runPersistenceRoutine(): Promise<void> {
       try {
         // Периодический прогон — лёгкий (без контента, 4 свежие копии): тяжёлое
         // слияние держало блокировку записи SQLite, и API подвисали
+        await normalizeJsonColumns()
         await mergeFromCandidates(false)
       } catch {
         // слияние не удалось — зеркала всё равно обновим (защита копий включена)

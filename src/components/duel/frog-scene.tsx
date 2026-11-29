@@ -453,7 +453,35 @@ function Sparkle({ x, y, s = 1, tone = '#ffffff' }: { x: number; y: number; s?: 
   )
 }
 
-function FrogDeathSceneBase({ className }: { className?: string }) {
+// ─── Гравировка имени на надгробии ────────────────────────────────────────────
+// Длинные имена («Галлина Квакушка Пердушка») переносятся по словам на несколько
+// строк, слишком длинные слова режутся, всё что не поместилось — с многоточием.
+function engraveLines(name: string, maxChars = 12, maxLines = 3): string[] {
+  const words = String(name ?? '').trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return []
+  const parts: string[] = []
+  for (const w of words) {
+    if (w.length <= maxChars) parts.push(w)
+    else for (let i = 0; i < w.length; i += maxChars) parts.push(w.slice(i, i + maxChars))
+  }
+  const lines: string[] = []
+  let cur = ''
+  for (const w of parts) {
+    const candidate = cur ? `${cur} ${w}` : w
+    if (candidate.length <= maxChars) cur = candidate
+    else {
+      if (cur) lines.push(cur)
+      cur = w
+    }
+  }
+  if (cur) lines.push(cur)
+  if (lines.length <= maxLines) return lines
+  // Не влезло — хвост переносим в последнюю строку и режем с многоточием
+  const tail = lines.slice(maxLines - 1).join(' ')
+  return [...lines.slice(0, maxLines - 1), tail.slice(0, maxChars - 1).trimEnd() + '…']
+}
+
+function FrogDeathSceneBase({ className, frogName }: { className?: string; frogName?: string }) {
   return (
     <svg className={className} viewBox="0 0 1200 675" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
@@ -498,10 +526,10 @@ function FrogDeathSceneBase({ className }: { className?: string }) {
       <Reed x={990} baseY={675} h={290} lean={-12} />
 
       {/* Свечение-аура вокруг места захоронения */}
-      <circle cx={430} cy={470} r={230} fill="url(#fd-spook)" />
+      <circle cx={700} cy={470} r={230} fill="url(#fd-spook)" />
 
-      {/* ── Надгробие с лягушачьими лапками (центр сцены) ── */}
-      <g transform="translate(430 430)">
+      {/* ── Надгробие с лягушачьими лапками (справа от панели «Игра окончена») ── */}
+      <g transform="translate(700 430)">
         {/* кувшинка под могилой */}
         <g transform="translate(0 118) rotate(-4)">
           <ellipse rx={200} ry={66} fill="#2b7a57" stroke="#175038" strokeWidth={4} />
@@ -533,6 +561,21 @@ function FrogDeathSceneBase({ className }: { className?: string }) {
         <text x={0} y={34} textAnchor="middle" fontSize={19} fontWeight={800} fill="#6a6b62" letterSpacing={2}>
           R.I.P.
         </text>
+        {/* Имя питомца на плите: длинные имена переносятся по строкам, размер
+            поджимается под самую длинную строку — всё влезает на камень */}
+        {(() => {
+          const lines = engraveLines(frogName ?? '')
+          if (lines.length === 0) return null
+          const maxLen = Math.max(...lines.map((l) => l.length))
+          const size = Math.max(9, Math.min(15, Math.floor(180 / Math.max(4, maxLen * 0.62))))
+          const step = size + 3
+          const startY = 52
+          return lines.map((line, i) => (
+            <text key={`${i}-${line}`} x={0} y={startY + i * step} textAnchor="middle" fontSize={size} fontWeight={700} fill="#63645b" letterSpacing={0.5}>
+              {line}
+            </text>
+          ))
+        })()}
         {/* трещины */}
         <path d="M -58,-84 L -46,-60 L -54,-44" stroke="#6a6b62" strokeWidth={3.5} fill="none" strokeLinecap="round" />
         <path d="M 64,40 L 76,58 L 70,74" stroke="#6a6b62" strokeWidth={3} fill="none" strokeLinecap="round" />

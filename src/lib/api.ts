@@ -640,6 +640,15 @@ export const api = {
       { method: 'POST', body: JSON.stringify(data) },
     ),
 
+  // Обряд воскрешения погибшей лягушки: start / answer / cancel.
+  // Слова погибшего забега предлагаются по одному вразнобой; верный ответ спасает
+  // слово, ошибка сжигает его навсегда. Очередь пуста — лягушка воскрешается.
+  frogRitual: (data: { playerId: string; action: 'start' | 'answer' | 'cancel'; answer?: string; tzOffset: number; name?: string; avatar?: string }) =>
+    json<{ status: import('./frog').FrogRitualStatus; message: string; state: FrogStateDto | null; stats: ServerStats | null }>(
+      '/api/frog/ritual',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
   // ─── Друзья, заявки и чат ─────────────────────────────────────────────────
 
   // Список друзей + заявки + непрочитанные. Дружба появляется ТОЛЬКО после

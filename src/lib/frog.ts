@@ -79,6 +79,43 @@ export interface FrogFedWord {
   day: number // день забега, когда скормлено
 }
 
+// ─── Обряд воскрешения: игрок вспоминает слова погибшего забега ──────────────
+// По одному слову вразнобой: dir RU2EN — показано русское, вводим английский;
+// dir EN2RU — показано английское, вводим русский перевод. Верный ответ — слово
+// спасено, ошибка — слово сгорает навсегда (его можно заново скормить позже).
+export type FrogRitualDir = 'RU2EN' | 'EN2RU'
+
+export interface FrogRitualWord {
+  ru: string
+  en: string
+  dir: FrogRitualDir
+}
+
+// DTO обряда (сервер → клиент)
+export interface FrogRitualDto {
+  active: boolean // обряд идёт (total > 0)
+  total: number // слов в обряде при старте
+  asked: number // сколько слов уже предложено
+  kept: number // сколько спасено (верные ответы)
+  burned: number // сколько сгорело (ошибки)
+  current: FrogRitualWord | null // слово, которое предлагается сейчас (null — очередь пуста)
+}
+
+export type FrogRitualStatus =
+  | 'STARTED' // обряд начат (или продолжается)
+  | 'SAVED' // верный ответ — слово спасено
+  | 'BURNED' // ошибка — слово сгорело
+  | 'VALIDATION_DOWN' // проверка недоступна — слово НЕ горит, ответ можно повторить
+  | 'CANCELED' // обряд прерван игроком (спасённое/сгоревшее уже учтены)
+  | 'RESURRECTED' // обряд завершён — лягушка воскрешена
+
+export interface FrogRitualResult {
+  status: FrogRitualStatus
+  message: string
+  state: FrogStateDto | null
+  stats: import('./player').ServerStats | null
+}
+
 // DTO состояния лягушки (сервер → клиент)
 export interface FrogStateDto {
   exists: boolean
@@ -95,6 +132,7 @@ export interface FrogStateDto {
   bestTotalWords: number
   fedWords: FrogFedWord[]
   lastDayKey: string
+  ritual: FrogRitualDto | null // активный обряд воскрешения (null — не идёт)
   serverNowMs: number
 }
 

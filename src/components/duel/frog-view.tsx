@@ -14,6 +14,7 @@ import {
   frogStageOf,
   type FrogFeedStatus,
   type FrogFedWord,
+  type FrogRitualStatus,
   type FrogStateDto,
 } from '@/lib/frog'
 import { FrogDeathScene, FrogScene, OlyaPeek } from './frog-scene'
@@ -30,7 +31,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { sfx } from '@/lib/sound'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
-import { BookOpen, Dices, Egg, Loader2, X } from 'lucide-react'
+import { BookOpen, Dices, Egg, Flame, Loader2, Sparkles, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары «русское — английское» и кормит ими лягушку, чтобы
@@ -38,7 +39,8 @@ import { BookOpen, Dices, Egg, Loader2, X } from 'lucide-react'
 // Выполненная дневная норма = побег, проваленная = «Лягушка погибла от кринжа».
 // Игра занимает весь экран (fullscreen) в стиле мультяшного болота-референса.
 
-type Phase = 'loading' | 'error' | 'new' | 'game' | 'dead'
+// 'ritual' — обряд воскрешения: духи предлагают слова погибшего забега по одному.
+type Phase = 'loading' | 'error' | 'new' | 'game' | 'dead' | 'ritual'
 
 interface Bubble {
   text: string
@@ -185,6 +187,11 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // Диалог «новая лягушка»: бросить живую лягушку и завести новую (force-рестарт)
   const [newFrogOpen, setNewFrogOpen] = useState(false)
   const [newFrogName, setNewFrogName] = useState(() => pickName())
+  // ── Обряд воскрешения ──
+  const [ritualBusy, setRitualBusy] = useState(false)
+  const [ritualAnswer, setRitualAnswer] = useState('')
+  const [ritualNote, setRitualNote] = useState<{ tone: 'good' | 'warn' | 'info'; text: string } | null>(null)
+  const ritualInputRef = useRef<HTMLInputElement | null>(null)
   const enRef = useRef<HTMLInputElement | null>(null)
   const ruRef = useRef<HTMLInputElement | null>(null)
 
@@ -219,7 +226,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         setPhase('new')
         setBubble(null)
       } else if (!res.state.alive) {
-        setPhase('dead')
+        // Лягушка погибла: если обряд воскрешения уже идёт — сразу в него
+        setPhase(res.state.ritual?.active ? 'ritual' : 'dead')
         setBubble(null)
       } else {
         setPhase('game')
@@ -321,6 +329,93 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (mountedRef.current) setBusy(false)
     }
   }, [profile.id, profile.name, profile.avatar, newName, tzOffset])
+
+  // ── Обряд воскрешения: результат (звуки, переходы фаз, реплика духов) ──────
+  const applyRitualResult = useCallback(
+    (action: 'start' | 'answer' | 'cancel', status: FrogRitualStatus, message: string, nextState: FrogStateDto | null) => {
+      if (action === 'cancel') {
+        setRitualNote(null)
+        setPhase('dead')
+        return
+      }
+      if (action === 'start') {
+        sfx.start()
+        setRitualNote({ tone: 'info', text: message })
+        setPhase('ritual')
+        window.setTimeout(() => ritualInputRef.current?.focus(), 50)
+        return
+      }
+      // action === 'answer'
+      if (status === 'SAVED') {
+        sfx.correct()
+        setRitualNote({ tone: 'good', text: message })
+        setRitualAnswer('')
+        window.setTimeout(() => ritualInputRef.current?.focus(), 50)
+      } else if (status === 'BURNED') {
+        sfx.wrong()
+        setRitualNote({ tone: 'warn', text: message })
+        setRitualAnswer('')
+        window.setTimeout(() => ritualInputRef.current?.focus(), 50)
+      } else if (status === 'VALIDATION_DOWN') {
+        setRitualNote({ tone: 'info', text: message }) // слово НЕ горит — можно повторить
+      } else {
+        setRitualNote({ tone: 'info', text: message })
+      }
+      if (status === 'RESURRECTED' && nextState) {
+        // Обряд завершён: лягушка снова жива — продолжаем забег с нового дня
+        setPhase('game')
+        setRitualNote(null)
+        setRitualAnswer('')
+        sfx.finish()
+        const left = Math.max(0, nextState.dailyNorm - nextState.fedToday)
+        setCelebrate({
+          title: `${nextState.frogName} воскрешена!`,
+          text: `Обряд завершён: в словаре ${nextState.totalWords} ${pluralRu(nextState.totalWords, ['слово', 'слова', 'слов'])}. День ${nextState.dayNumber}: ${nextState.fedToday} из ${nextState.dailyNorm}${left > 0 ? ` — скорми ещё ${left} ${pluralRu(left, ['слово', 'слова', 'слов'])}, и лягушка будет сыта сегодня` : ' — рацион сегодняшнего дня уже выполнен'}.`,
+        })
+      }
+    },
+    [],
+  )
+
+  // action 'start' — духи предлагают слова погибшего забега; 'answer' — ответ на
+  // текущее слово (верный — спасено, ошибочный — сгорело); 'cancel' — прервать.
+  // Обряд завершается воскрешением: сервер сам считает день из оставшихся слов.
+  const ritualAct = useCallback(
+    async (action: 'start' | 'answer' | 'cancel', answer?: string) => {
+      if (ritualBusy) return
+      setRitualBusy(true)
+      try {
+        const res = await api.frogRitual({
+          playerId: profile.id,
+          action,
+          answer,
+          tzOffset,
+          name: profile.name,
+          avatar: profile.avatar,
+        })
+        if (!mountedRef.current) return
+        if (res.stats) applyServerStats(res.stats)
+        if (res.state) {
+          setState(res.state)
+          useFrogStatus.getState().setState(res.state)
+          captureFrogBackup(profile.id, res.state)
+        }
+        applyRitualResult(action, res.status, res.message, res.state)
+      } catch (e) {
+        if (mountedRef.current) {
+          setRitualNote({ tone: 'warn', text: e instanceof Error ? e.message : 'Обряд прервался — попробуй ещё раз' })
+        }
+      } finally {
+        if (mountedRef.current) setRitualBusy(false)
+      }
+    },
+    [ritualBusy, profile.id, profile.name, profile.avatar, tzOffset, applyRitualResult],
+  )
+
+  // Страховка: фаза «ritual» без активного обряда на сервере — вернуться к экрану смерти
+  useEffect(() => {
+    if (phase === 'ritual' && state && !state.ritual?.active) setPhase('dead')
+  }, [phase, state])
 
   // ── Кормление ──────────────────────────────────────────────────────────────
   const feed = useCallback(async () => {
@@ -427,6 +522,118 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     )
   }
 
+  // ── Экран обряда воскрешения (духи предлагают слова погибшего забега) ──
+  if (phase === 'ritual' && state?.ritual?.active) {
+    const ritual = state.ritual
+    const current = ritual.current
+    const remaining = Math.max(0, ritual.total - ritual.asked)
+    const ruToEn = current?.dir !== 'EN2RU'
+    return (
+      <FullScreen
+        scene={
+          <>
+            <FrogDeathScene className="absolute inset-0 h-full w-full" frogName={state.frogName} />
+            <div className="pointer-events-none absolute inset-0 bg-[#02110f]/55" />
+          </>
+        }
+      >
+        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-3 sm:p-4">
+          <div className={`frog-panel-in w-full max-w-md rounded-2xl border-slate-400/30 p-4 sm:p-5 ${PANEL}`}>
+            <h1 className="text-center text-2xl font-black tracking-wide text-purple-300 sm:text-3xl">
+              ОБРЯД ВОСКРЕШЕНИЯ
+            </h1>
+            <p className="mt-1.5 text-center text-xs leading-relaxed text-slate-300 sm:text-sm">
+              Духи болота предлагают слова, которые ела «{state.frogName}». Верный перевод — слово спасено, ошибка —
+              слово <span className="font-bold text-red-300">сгорает навсегда</span>. Когда все слова кончатся — лягушка воскреснет.
+            </p>
+
+            {/* Счёт обряда: спасено / сгорело / осталось */}
+            <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-2 py-2">
+                <div className="text-lg font-black text-emerald-300">{ritual.kept}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-200/80">Спасено</div>
+              </div>
+              <div className="rounded-xl border border-red-400/30 bg-red-500/10 px-2 py-2">
+                <div className="text-lg font-black text-red-300">{ritual.burned}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wide text-red-200/80">Сгорело</div>
+              </div>
+              <div className="rounded-xl border border-slate-400/30 bg-slate-800/70 px-2 py-2">
+                <div className="text-lg font-black text-slate-200">{remaining}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wide text-slate-300">Осталось</div>
+              </div>
+            </div>
+
+            {current ? (
+              <>
+                {/* Текущее слово: то русское (вводим английский), то английское (вводим русский) */}
+                <div className="mt-4 rounded-xl border border-purple-300/30 bg-purple-500/10 px-4 py-3 text-center">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-purple-200/90">
+                    {ruToEn ? 'Переведи на английский:' : 'Переведи на русский:'}
+                  </p>
+                  <p className="frog-timer-glow mt-1 break-words text-2xl font-black text-white sm:text-3xl">
+                    {ruToEn ? current.ru : current.en}
+                  </p>
+                </div>
+                <div className="mt-3">
+                  <label htmlFor="ritual-answer" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+                    Твой перевод
+                  </label>
+                  <Input
+                    id="ritual-answer"
+                    ref={ritualInputRef}
+                    value={ritualAnswer}
+                    disabled={ritualBusy}
+                    onChange={(e) => setRitualAnswer(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && ritualAnswer.trim()) void ritualAct('answer', ritualAnswer.trim())
+                    }}
+                    placeholder={ruToEn ? 'английский перевод' : 'русский перевод'}
+                    className="h-12 border-purple-300/40 bg-slate-800/80 text-lg text-white placeholder:text-slate-500"
+                    autoComplete="off"
+                  />
+                  <Button
+                    onClick={() => void ritualAct('answer', ritualAnswer.trim())}
+                    disabled={ritualBusy || !ritualAnswer.trim()}
+                    className="mt-2.5 h-12 w-full bg-gradient-to-b from-purple-500 to-purple-700 text-base font-black tracking-wide text-white shadow-[0_0_24px_rgba(168,85,247,0.35)] hover:from-purple-400 hover:to-purple-600 disabled:opacity-50"
+                  >
+                    {ritualBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Flame className="mr-1.5 h-4 w-4" />}
+                    Ответить духам
+                  </Button>
+                </div>
+                {ritualNote && (
+                  <p
+                    aria-live="polite"
+                    className={`mt-2.5 text-center text-sm font-bold ${
+                      ritualNote.tone === 'good' ? 'text-emerald-300' : ritualNote.tone === 'warn' ? 'text-red-300' : 'text-sky-200'
+                    }`}
+                  >
+                    {ritualNote.text}
+                  </p>
+                )}
+                <p className="mt-2 text-center text-[11px] text-slate-400">
+                  Слово {Math.min(ritual.asked + 1, ritual.total)} из {ritual.total} · подсказки перевода не будет — вспоминай сам
+                </p>
+              </>
+            ) : (
+              <div className="mt-4 flex items-center justify-center gap-2 text-sm font-bold text-purple-200">
+                <Loader2 className="h-4 w-4 animate-spin" /> Завершаем обряд…
+              </div>
+            )}
+
+            <Button
+              variant="outline"
+              onClick={() => void ritualAct('cancel')}
+              disabled={ritualBusy}
+              className="mt-4 h-10 w-full border-slate-500/50 bg-slate-800/60 font-bold text-slate-300 hover:bg-slate-700/70"
+            >
+              Прервать обряд (спасённое уже учтено)
+            </Button>
+          </div>
+        </div>
+      </FullScreen>
+    )
+  }
+
   // ── Экран заведения лягушки / экран смерти ─────────────────────────────────
   if (phase === 'new' || phase === 'dead') {
     const dead = phase === 'dead'
@@ -437,7 +644,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         scene={
           dead ? (
             <>
-              <FrogDeathScene className="absolute inset-0 h-full w-full" />
+              <FrogDeathScene className="absolute inset-0 h-full w-full" frogName={state?.frogName} />
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-[#02110f] via-[#02110f]/35 to-transparent" />
             </>
           ) : (
@@ -448,7 +655,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           )
         }
       >
-        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-3 sm:p-4">
+        {/* Панель слева на планшетах/десктопе: надгробие с именем питомца остаётся видно
+            справа — раньше центральное меню перекрывало весь фон с могилой */}
+        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-3 sm:p-4 md:justify-items-start md:pl-6">
           <div className={`frog-panel-in w-full max-w-md rounded-2xl border-slate-400/30 p-4 sm:p-5 ${PANEL}`}>
             {dead && state ? (
               <>
@@ -456,7 +665,11 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                   ИГРА ОКОНЧЕНА!
                 </h1>
                 <p className="mt-2 text-center text-sm font-bold text-amber-200 sm:text-base">
-                  Оля настигла и съела лягушку! Она погибла от кринжа…
+                  Оля настигла и съела «{state.frogName}»! Она погибла от кринжа…
+                </p>
+                {/* Надгробие на фоне, но имя читается и в панели: R.I.P. + имя питомца */}
+                <p className="mt-2 text-center text-xs font-black uppercase tracking-[0.2em] text-slate-400">
+                  🕯 R.I.P. — <span className="normal-case tracking-normal">{state.frogName}</span>
                 </p>
                 {/* Реплика Ольги у надгробия (как на референсе) */}
                 <div className="relative mx-auto mt-3 max-w-[95%] rounded-2xl border-2 border-amber-200/70 bg-[#f7f1df] px-4 py-2.5 text-center shadow-[0_6px_20px_rgba(0,0,0,0.45)]">
@@ -485,8 +698,20 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                   </div>
                 </div>
                 <p className="mt-3 text-center text-xs text-slate-400">
-                  Весь прогресс забега сброшен — новый питомец ждёт имени!
+                  {state.totalWords > 0
+                    ? 'Или проведи обряд воскрешения: вспомни скормленные слова — верные спасут лягушку, ошибочные сгорят.'
+                    : 'Весь прогресс забега сброшен — новый питомец ждёт имени!'}
                 </p>
+                {state.totalWords > 0 && (
+                  <Button
+                    onClick={() => void ritualAct('start')}
+                    disabled={ritualBusy}
+                    className="mt-3 h-12 w-full bg-gradient-to-b from-purple-500 to-purple-700 text-base font-black tracking-wide text-white shadow-[0_0_24px_rgba(168,85,247,0.3)] hover:from-purple-400 hover:to-purple-600"
+                  >
+                    {ritualBusy ? <Loader2 className="h-5 w-5 animate-spin" /> : <Sparkles className="mr-1.5 h-5 w-5" />}
+                    ОБРЯД ВОСКРЕШЕНИЯ
+                  </Button>
+                )}
               </>
             ) : (
               <>

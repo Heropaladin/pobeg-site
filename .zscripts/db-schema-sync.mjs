@@ -84,12 +84,28 @@ try {
         if (dstCols.some((d) => d.name === c.name)) continue
         // PRIMARY KEY нельзя добавить через ALTER TABLE — и он не появляется у существующей таблицы
         if (c.pk) continue
+        const isJson = String(c.type || '').toUpperCase().includes('JSON')
+        // JSON-колонки: дефолт из пакета выглядит как [] — SQLite материализует
+        // его ПУСТОЙ СТРОКОЙ, и типизированный Prisma-клиент падает на всех строках
+        // («Inconsistent column data») — API отдают 500, health-check деплоя не
+        // проходит. Пишем корректный строковый литерал DEFAULT '[]'.
         let def = `"${c.name}" ${c.type || 'TEXT'}`
         if (c.notnull) def += ' NOT NULL'
-        if (c.dflt_value !== null && c.dflt_value !== undefined) def += ` DEFAULT ${c.dflt_value}`
+        if (isJson) def += ` DEFAULT '[]'`
+        else if (c.dflt_value !== null && c.dflt_value !== undefined) def += ` DEFAULT ${c.dflt_value}`
         try {
           dst.exec(`ALTER TABLE "${String(t.name).replace(/"/g, '""')}" ADD COLUMN ${def}`)
           addedColumns++
+          if (isJson) {
+            // Существующие строки могли получить пустую строку — нормализуем сразу
+            try {
+              dst.exec(
+                `UPDATE "${String(t.name).replace(/"/g, '""')}" SET "${c.name}" = '[]' WHERE "${c.name}" = ''`,
+              )
+            } catch {
+              // не критично — живая база самолечится при старте сервера
+            }
+          }
         } catch (e) {
           // Например, NOT NULL без DEFAULT на непустой таблице — не валим старт
           problems.push(`${t.name}.${c.name}: ${String(e)}`)

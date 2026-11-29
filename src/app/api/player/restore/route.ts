@@ -237,13 +237,22 @@ export async function POST(req: NextRequest) {
           update: { imageData },
         }).catch(() => undefined)
         await writeAvatarFileFromDataUrl(url, imageData)
-        // Свежая строка (пересоздана после бэкапа) могла остаться с дефолтным
-        // аватаром — возвращаем свой, только если сейчас там что-то другое и ген
-        // «чистый» (god-правки не перетираем)
-        if (freshRow) {
+        // Возвращаем аватар на место не только на «свежей» строке (пересоздана после
+        // бэкапа), но и при смене эпохи базы: строка могла доехать из сида с дефолтным
+        // эмодзи, а файл/строка CustomAvatar — восстановиться сюда (классическое
+        // «сбрасывание аватарок»). Осознанный выбор игрока не перетираем: только если
+        // сейчас стоит НЕ кастомный аватар (эмодзи) и ген «чистый» (god-правок не было).
+        if (freshRow || epochChanged) {
           const cur = await db.playerStats.findUnique({ where: { id: row.id }, select: { avatar: true, avatarGen: true } })
-          if (cur && cur.avatar !== url && Number(cur.avatarGen) <= 1) {
-            await db.playerStats.update({ where: { id: row.id }, data: { avatar: url } }).catch(() => undefined)
+          if (
+            cur &&
+            cur.avatar !== url &&
+            Number(cur.avatarGen) <= 1 &&
+            !cur.avatar.startsWith('/avatars/custom/')
+          ) {
+            await db.playerStats
+              .update({ where: { id: row.id }, data: { avatar: url, avatarGen: Number(cur.avatarGen) + 1 } })
+              .catch(() => undefined)
           }
         }
       }

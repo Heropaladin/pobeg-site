@@ -702,52 +702,56 @@ export function GodEditPanel({
         )}
       </div>
 
-      {showDanger && (
-        <div className="mt-3 border-t border-purple-200 pt-3">
-          {/* Побег от Оли: переименование лягушки и разблокировка дневного лимита */}
-          <FrogGodSection playerId={playerId} displayName={displayName} />
+      {/* Побег от Оли: переименование лягушки и разблокировка дневного лимита.
+          Показываем и в СВОЁМ профиле (раньше секция была только у чужих профилей,
+          и god-игрок не мог снять дневной лимит с самого себя) */}
+      <div className="mt-3 border-t border-purple-200 pt-3">
+        <FrogGodSection playerId={playerId} displayName={displayName} />
 
-          <div className="mt-3 flex items-center justify-between rounded-2xl bg-white px-3 py-2.5">
-            <div className="min-w-0 pr-2">
-              <div className="text-xs font-black text-gray-900">Тестовый профиль</div>
-              <div className="text-[11px] font-semibold text-gray-400">
-                Такие профили удаляются одной кнопкой в настройках
+        {showDanger && (
+          <>
+            <div className="mt-3 flex items-center justify-between rounded-2xl bg-white px-3 py-2.5">
+              <div className="min-w-0 pr-2">
+                <div className="text-xs font-black text-gray-900">Тестовый профиль</div>
+                <div className="text-[11px] font-semibold text-gray-400">
+                  Такие профили удаляются одной кнопкой в настройках
+                </div>
               </div>
+              <Switch checked={testFlag} onCheckedChange={(v) => void toggleTest(v)} aria-label="Тестовый профиль" />
             </div>
-            <Switch checked={testFlag} onCheckedChange={(v) => void toggleTest(v)} aria-label="Тестовый профиль" />
-          </div>
 
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                variant="outline"
-                disabled={busy}
-                className="mt-2 h-11 w-full rounded-2xl border-red-200 font-black text-red-600 hover:bg-red-50"
-              >
-                <Trash2 className="mr-1 h-4 w-4" /> Удалить профиль «{displayName}»
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent className="rounded-3xl">
-              <AlertDialogHeader>
-                <AlertDialogTitle>Удалить профиль «{displayName}»?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Будут удалены XP, бипки, булочки с желаниями и дуэльная статистика этого профиля. Отменить нельзя.
-                  Настоящие игроки останутся в списке.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel className="rounded-full">Отмена</AlertDialogCancel>
-                <AlertDialogAction
-                  onClick={() => void remove()}
-                  className="rounded-full bg-red-600 font-black text-white hover:bg-red-700"
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  className="mt-2 h-11 w-full rounded-2xl border-red-200 font-black text-red-600 hover:bg-red-50"
                 >
-                  <Trash2 className="mr-1 h-4 w-4" /> Удалить
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
-      )}
+                  <Trash2 className="mr-1 h-4 w-4" /> Удалить профиль «{displayName}»
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent className="rounded-3xl">
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Удалить профиль «{displayName}»?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Будут удалены XP, бипки, булочки с желаниями и дуэльная статистика этого профиля. Отменить нельзя.
+                    Настоящие игроки останутся в списке.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel className="rounded-full">Отмена</AlertDialogCancel>
+                  <AlertDialogAction
+                    onClick={() => void remove()}
+                    className="rounded-full bg-red-600 font-black text-white hover:bg-red-700"
+                  >
+                    <Trash2 className="mr-1 h-4 w-4" /> Удалить
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </>
+        )}
+      </div>
 
       {/* Редактор позиционирования аватарки в кружке */}
       <AvatarCropDialog file={cropFile} onOpenChange={(v) => !v && setCropFile(null)} onConfirm={onCropConfirm} />
