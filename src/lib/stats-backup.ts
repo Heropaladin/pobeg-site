@@ -117,6 +117,17 @@ export function shouldRestoreStats(stats: ServerStats): boolean {
   const statsEpoch = String(stats.dbEpoch ?? '')
   if (backupEpoch && statsEpoch && backupEpoch !== statsEpoch) return true
 
+  // Сигнал 3: строка жива и эпоха та же, но серверный lastSeen строки (снятый
+  // ДО этого запроса, самим сервером) сильно старше серверного штампа бэкапа —
+  // базу откатили к старой копии файла (прошлый снимок тома/проекта). Эпоха при
+  // этом НЕ меняется (маркер ездит вместе с файлом), сигнал 1 не срабатывает
+  // (createdAt старый) — а данные на неделю назад. Сверяем только серверные
+  // штампы: клиентские часы в расчёт не идут, гонка вкладок исчезла (штамп
+  // rowLastSeenMs снимает сервер до обработки запроса).
+  const savedServerMs = Math.floor(Number(backup.savedServerMs) || 0)
+  const rowLastSeenMs = Math.floor(Number(stats.rowLastSeenMs) || 0)
+  if (savedServerMs > 0 && rowLastSeenMs > 0 && rowLastSeenMs < savedServerMs - 90_000) return true
+
   // Сигнал 1: строка пересоздана после бэкапа
   if (!stats.createdAt) return false
   const createdMs = Date.parse(stats.createdAt)

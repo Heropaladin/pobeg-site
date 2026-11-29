@@ -129,6 +129,55 @@ if (!row) {
 db.close();
 "
 
+# ─── Гигиена сида: НИКАКОГО прогресса игроков в пакет ────────────────────────
+# Сид — это СТРАХОВКА первого запуска прода: из него должны работать ЛОГИНЫ
+# (имя+пароль+аватар), но не прогресс. Раньше сид уезжал целиком вместе с дев-базой
+# песочницы, и при пересоздании постоянной базы прод получал ЧУЖОЙ прогресс:
+#   — «xp откатилась до уровня недели назад» (дев-строки старше прод-строк),
+#   — «лягушка li умерла после каждого деплоя и считает что всего 2 слова»
+#     (в сиде лежала мёртвая дев-лягушка с 2 словами вместо живой прод-лягушки),
+#   — «аватарка вернулась в магазин» (owned='[]' из сида),
+#   — «профиль у каждого свой / база телефона отличается от пк» (две живые базы
+#     постоянно обменивались мусором).
+# Прогресс после деплоя возвращают КЛИЕНТСКИЕ бэкапы (/api/player/restore —
+# xp, покупки, стрики, булочки; /api/frog/state backup — лягушка со словарём;
+# social/restore — друзья и переписка; content/restore — «Мои списки»).
+# Поэтому: гостей удаляем, у аккаунтов обнуляем всю статистику, лягушки/булочки/
+# друзей/переписку/соперничества удаляем, ВСЕ надгробия и контент сохраняем.
+echo "🧹 Гигиена сида: удаляем прогресс и соц-данные (остаются только логины)..."
+bun -e "
+const { Database } = require('bun:sqlite');
+const db = new Database('$TARGET_DB_PATH');
+try {
+  // 1. Гости (без логина) не уезжают в прод вовсе — вместе с их имуществом
+  const guests = db.prepare(\"SELECT id FROM PlayerStats WHERE username IS NULL OR username = ''\").all();
+  for (const g of guests) {
+    for (const t of ['GalinasBun','FrogEscape','FriendLink','FriendRequest','FriendMessage','DuelRivalry','DuelRivalDay']) {
+      try { db.prepare('DELETE FROM ' + t + ' WHERE playerId = ? OR fromId = ? OR toId = ? OR aId = ? OR bId = ?').run(g.id, g.id, g.id, g.id, g.id); } catch (e) {}
+    }
+  }
+  const dg = db.prepare(\"DELETE FROM PlayerStats WHERE username IS NULL OR username = ''\").run();
+  console.log('  гостей удалено: ' + dg.changes);
+  // 2. Осиротевшее имущество (страховка)
+  for (const [t, col] of [['GalinasBun','playerId'],['FrogEscape','playerId'],['FriendLink','playerId'],['DuelRivalry','aId']]) {
+    try { db.prepare('DELETE FROM ' + t + ' WHERE ' + col + ' NOT IN (SELECT id FROM PlayerStats)').run(); } catch (e) {}
+  }
+  try { db.prepare('DELETE FROM DuelRivalDay WHERE aId NOT IN (SELECT id FROM PlayerStats) OR bId NOT IN (SELECT id FROM PlayerStats)').run(); } catch (e) {}
+  try { db.prepare('DELETE FROM FriendMessage WHERE fromId NOT IN (SELECT id FROM PlayerStats) OR toId NOT IN (SELECT id FROM PlayerStats)').run(); } catch (e) {}
+  try { db.prepare('DELETE FROM FriendRequest WHERE fromId NOT IN (SELECT id FROM PlayerStats) OR toId NOT IN (SELECT id FROM PlayerStats)').run(); } catch (e) {}
+  // 3. У аккаунтов обнуляем прогресс: логин/пароль/имя/аватар — остаются
+  try {
+    db.prepare(\"UPDATE PlayerStats SET xp=0, totalXp=0, rating=0, wins=0, losses=0, ties=0, streak=0, bestStreak=0, bestSpeedrun=0, weeklyPoints=0, league=0, owned='[]', studyStreak=0, bestStudyStreak=0, bips=0, bunsEarned=0, lastStudyDay='', tzOffsetMinutes=0, unitsDone='[]', unitsCompleted=0, wordsLearned=0, mmr=0, rankLeague=0, rankDiv=0, lp=0, demotionShield=0, promoBestOf=0, promoWins=0, promoLosses=0, activityKey='', activityLabel='', activityAt=NULL\").run();
+    console.log('  прогресс аккаунтов обнулён');
+  } catch (e) { console.log('  обнуление прогресса: ' + String(e)); }
+  // 4. Личные/social-таблицы чистятся целиком: в сиде им не место
+  for (const t of ['GalinasBun','FrogEscape','FriendLink','FriendRequest','FriendMessage','DuelRivalry','DuelRivalDay']) {
+    try { const r = db.prepare('DELETE FROM ' + t).run(); if (r.changes) console.log('  ' + t + ': удалено ' + r.changes); } catch (e) {}
+  }
+} catch (e) { console.log('  гигиена сида: ' + String(e)); }
+db.close();
+"
+
 # ─── Автономность сида: чекпоинт WAL + rollback-журнал ────────────────────────
 # Все шаги выше пишут в сид через WAL: если последний -wal не дочекпоинтился
 # (задержавшийся handle prisma-движка от db:push), в артефакт уезжает НЕПОЛНЫЙ

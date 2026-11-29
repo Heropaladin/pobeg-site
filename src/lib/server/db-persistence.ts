@@ -88,6 +88,13 @@ function candidateDirs(): string[] {
   return [...dirs]
 }
 
+// СИД из деплой-пакета (db/seed.db, next-service-dist/db/seed.db) никогда не
+// участвует в слиянии: это снимок дев-базы сборки, а не продолжение прода.
+// Мёртвый путь к сиду в db.ts остаётся только как последний рубеж запуска.
+function isSeedFile(p: string): boolean {
+  return path.basename(p) === 'seed.db'
+}
+
 const ACTIVE_DB = resolvedDatabasePath()
 
 interface DbCandidate {
@@ -113,7 +120,7 @@ function listCandidates(): DbCandidate[] {
     try {
       if (fs.existsSync(backupsDir)) {
         for (const f of fs.readdirSync(backupsDir)) {
-          if (!f.endsWith('.db')) continue
+          if (!f.endsWith('.db') || isSeedFile(f)) continue
           const full = path.join(backupsDir, f)
           out.push({ path: full, mtime: fs.statSync(full).mtimeMs, source: full })
         }
@@ -122,11 +129,30 @@ function listCandidates(): DbCandidate[] {
       // нет каталога бэкапов — ок
     }
   }
-  return out.sort((a, b) => b.mtime - a.mtime).slice(0, MAX_CANDIDATES)
+  return out.filter((c) => !isSeedFile(c.path)).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_CANDIDATES)
 }
 
 function openClient(file: string): PrismaClient {
   return new PrismaClient({ datasourceUrl: `file:${file}`, log: [] })
+}
+
+// Эпоха копии базы (DbMeta.id='epoch'). Пустая строка — маркера нет: это СИД
+// из деплой-пакета (database-runtime-build.sh стирает его) или очень старая
+// копия. Сид — снимок ДРУГОЙ базы (дев-песочницы), его строки игроков —
+// чужой прогресс: перетирать ими живую базу прода нельзя (классические
+// «xp откатилась», «лягушка умерла после деплоя», «аватар вернулся в магазин»).
+// Сиду разрешено только ДОПОЛНЯТЬ отсутствующих игроков и поставлять
+// надгробия/контент — перезаписывать существующие строки нельзя.
+async function readDbEpoch(file: string): Promise<string> {
+  const client = openClient(file)
+  try {
+    const rows = await client.$queryRawUnsafe<{ value?: unknown }[]>(`SELECT value FROM DbMeta WHERE id = 'epoch'`)
+    return String(rows[0]?.value ?? '')
+  } catch {
+    return '' // таблицы нет — сид/старая копия
+  } finally {
+    await client.$disconnect().catch(() => {})
+  }
 }
 
 async function countPlayers(client: PrismaClient): Promise<number> {
@@ -241,6 +267,70 @@ async function ensureTombstoneCourseNameColumn(): Promise<void> {
   }
 }
 
+// ── Перенос надгробий из копий в живую базу ─────────────────────────────────
+// Надгробия (ContentTombstone) и удалённые аккаунты (DeletedAccount) —
+// присоединяемый журнал: объединение строк из ЛЮБОЙ копии безопасно. Раньше
+// копии только читались для фильтрации слияния, но в живую базу не писались —
+// после пересоздания базы (wipe /app/data) надгробия прода исчезали, и зеркала
+// с сид воскрешали удалённые юниты. Теперь: сид из пакета (в котором есть
+// надгробия дев-базы) при первом старте прода переносит их в живую базу — и
+// healContent вычищает воскресший контент сразу же, без второго перезапуска.
+async function importTombstones(candidates: DbCandidate[]): Promise<{ tombstones: number; accounts: number }> {
+  const res = { tombstones: 0, accounts: 0 }
+  try {
+    const liveTs = await db.contentTombstone.findMany({ select: { kind: true, courseId: true, courseName: true, unitId: true, title: true } })
+    const liveKeys = new Set(
+      liveTs.map((t) => `${t.kind}|${t.courseId}|${t.courseName}|${t.unitId}|${t.title}`),
+    )
+    const liveAcc = new Set((await db.deletedAccount.findMany({ select: { id: true } }).catch(() => [])).map((a) => a.id))
+    for (const cand of candidates) {
+      const client = openClient(cand.path)
+      try {
+        for (const t of await rawAll(client, 'ContentTombstone')) {
+          const kind = String(t.kind ?? '') === 'course' ? 'course' : 'unit'
+          const courseId = String(t.courseId ?? '')
+          const courseName = String(t.courseName ?? '')
+          const unitId = String(t.unitId ?? '')
+          const title = String(t.title ?? '')
+          const key = `${kind}|${courseId}|${courseName}|${unitId}|${title}`
+          if (liveKeys.has(key)) continue
+          await db.contentTombstone
+            .create({ data: { kind, courseId, courseName, unitId, title, deletedAt: toDate(t.deletedAt) } })
+            .catch(() => {})
+          liveKeys.add(key)
+          res.tombstones++
+        }
+        for (const a of await rawAll(client, 'DeletedAccount')) {
+          const id = typeof a.id === 'string' ? a.id : null
+          if (!id || liveAcc.has(id)) continue
+          await db.deletedAccount
+            .create({
+              data: {
+                id,
+                username: typeof a.username === 'string' ? a.username : '',
+                name: typeof a.name === 'string' ? a.name : '',
+                deletedAt: toDate(a.deletedAt),
+              },
+            })
+            .catch(() => {})
+          liveAcc.add(id)
+          res.accounts++
+        }
+      } catch {
+        // таблиц нет в старой копии — пропускаем
+      } finally {
+        await client.$disconnect().catch(() => {})
+      }
+    }
+  } catch (e) {
+    console.error('[db-persistence] перенос надгробий не удался:', e instanceof Error ? e.message : e)
+  }
+  if (res.tombstones || res.accounts) {
+    console.log(`[db-persistence] надгробия перенесены в живую базу: контент ${res.tombstones}, аккаунты ${res.accounts}`)
+  }
+  return res
+}
+
 // ── Защита от испорченного файла базы ─────────────────────────────────────────
 async function quarantineIfBroken(): Promise<boolean> {
   try {
@@ -326,6 +416,13 @@ async function mergeFromCandidates(full = true): Promise<number> {
   // 10 минут излишне тяжела. Стартовый прогон смотрит все копии целиком.
   const scanCandidates = full ? candidates : candidates.slice(0, 4)
 
+  // Эпоха каждой копии: пустая — сид/чужой снимок, ему нельзя перетирать
+  // живых игроков (см. readDbEpoch)
+  const epochByPath = new Map<string, string>()
+  for (const cand of scanCandidates) {
+    epochByPath.set(cand.path, await readDbEpoch(cand.path).catch(() => ''))
+  }
+
   // Живой индекс: множества id (сканируем живую базу один раз вместо тысячи
   // findUnique — это и быстрее, и бережёт SQLite-блокировку записи)
   const idx = await loadLiveIndex()
@@ -372,6 +469,10 @@ async function mergeFromCandidates(full = true): Promise<number> {
         if (!id || tombstones.has(id)) continue
         const candXp = Number(r.totalXp) || 0
         const candLastSeen = toDate(r.lastSeen, new Date(0))
+        // Сид/чужой снимок (без эпохи): только дополняем отсутствующих игроков,
+        // существующие строки живой базы не трогаем — иначе чужой прогресс
+        // перетирает прод («xp откатилась», «лягушка умерла после деплоя»)
+        const candIsSeed = !(epochByPath.get(cand.path) ?? '')
         const live = liveById.get(id)
         if (!live) {
           // Копируем username только если он не занят другим живым игроком
@@ -387,7 +488,7 @@ async function mergeFromCandidates(full = true): Promise<number> {
           })
           touched++
           await mergePlayerBelongings(candBuns, candFrogs, id, idx)
-        } else if (candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) {
+        } else if (!candIsSeed && candidateWinsOverLive(candXp, candLastSeen.getTime(), live)) {
           // Копия с бОльшим XP и (не старее живой строки ИЛИ живая строка — свежий
           // сид) — берём её версию строки: прогресс и имя/аватар возвращаются на
           // место (god-правки, снизившие XP, по-прежнему защищены проверкой
@@ -402,7 +503,7 @@ async function mergeFromCandidates(full = true): Promise<number> {
           // существовали только в копии и терялись («текст в булочках желаний»)
           await mergePlayerBelongings(candBuns, candFrogs, id, idx)
         }
-        if (live && !live.hasPassword) {
+        if (live && !live.hasPassword && !candIsSeed) {
           // Аккаунт существовал только в копии (живая строка — свежий сид без пароля):
           // переносим хеш пароля и логин, иначе вход в аккаунт потерян навсегда.
           const candHash = typeof r.passwordHash === 'string' ? r.passwordHash : ''
@@ -1167,8 +1268,8 @@ function unitOrderFromTitle(title: string): number | null {
   return Number.isFinite(num) ? num - 1 : null
 }
 
-async function healContent(): Promise<{ courseDupes: number; unitDupes: number; legacy: number; orders: number }> {
-  const res = { courseDupes: 0, unitDupes: 0, legacy: 0, orders: 0 }
+async function healContent(): Promise<{ courseDupes: number; unitDupes: number; legacy: number; orders: number; tombstoned: number }> {
+  const res = { courseDupes: 0, unitDupes: 0, legacy: 0, orders: 0, tombstoned: 0 }
   try {
     const courses = await db.course.findMany({
       select: { id: true, name: true, createdAt: true, _count: { select: { units: true } } },
@@ -1228,6 +1329,39 @@ async function healContent(): Promise<{ courseDupes: number; unitDupes: number; 
       }
     }
 
+    // 2.5) Контент, совпадающий с надгробиями живой базы, вычищаем. Слияние
+    //    приносит юниты из копий/сида под новыми id; надгробие (по id ИЛИ по
+    //    паре «имя курса + название») запрещает им жить в живой базе. Без
+    //    этого шага воскресший из копии юнит оставался бы в базе до ручного
+    //    удаления («ты подгрузил удаленные юниты», «добавил лишние в английский»).
+    try {
+      const tombIdx = await loadTombstoneIndex()
+      const allCourses = await db.course.findMany({ select: { id: true, name: true } })
+      for (const c of allCourses) {
+        if (isCourseTombstoned(tombIdx, c.id, c.name)) {
+          await db.course.delete({ where: { id: c.id } }).catch(() => {})
+          res.tombstoned++
+          console.warn(`[db-persistence] курс по надгробию вычищен: «${c.name}» (${c.id})`)
+        }
+      }
+      const aliveCourses = await db.course.findMany({ select: { id: true, name: true } })
+      const courseNameById = new Map(aliveCourses.map((c) => [c.id, c.name]))
+      const aliveCourseIds = new Set(aliveCourses.map((c) => c.id))
+      const allUnits = await db.unit.findMany({ select: { id: true, courseId: true, title: true } })
+      for (const u of allUnits) {
+        if (!aliveCourseIds.has(u.courseId)) continue // курс удалили выше — юнит ушёл каскадом
+        if (
+          isUnitTombstoned(tombIdx, u.courseId, u.id, u.title, courseNameById.get(u.courseId) ?? '')
+        ) {
+          await db.unit.delete({ where: { id: u.id } }).catch(() => {})
+          res.tombstoned++
+          console.warn(`[db-persistence] юнит по надгробию вычищен: «${u.title}» (${u.id})`)
+        }
+      }
+    } catch (e) {
+      console.error('[db-persistence] вычистка контента по надгробиям не удалась:', e instanceof Error ? e.message : e)
+    }
+
     // 3) Легаси-юниты испанского: надгробие с именем курса + удаление
     const spanish = await db.course.findFirst({ where: { name: 'Испанский' }, select: { id: true, name: true } })
     if (spanish) {
@@ -1277,12 +1411,21 @@ export async function runPersistenceRoutine(): Promise<void> {
   const quarantined = await quarantineIfBroken().catch(() => false)
   if (quarantined) return // база заменена — ждём перезапуск сервера
 
+  // Надгробия из копий/сида — в живую базу ДО healContent и слияния: тогда
+  // вычистка по надгробиям удаляет воскресший контент уже при этом запуске,
+  // а слияние не приносит его обратно
+  try {
+    await importTombstones(listCandidates())
+  } catch (e) {
+    console.error('[db-persistence] перенос надгробий упал:', e instanceof Error ? e.message : e)
+  }
+
   // Дедуп/чистка контента ДО слияния: надгробия легаси-юнитов должны попасть в
   // живую базу раньше, чем слияние принесёт старое из зеркал и снапшотов
   try {
     const healed = await healContent()
-    if (healed.courseDupes || healed.unitDupes || healed.legacy || healed.orders) {
-      console.log(`[db-persistence] самолечение контента: дубли курсов ${healed.courseDupes}, дубли юнитов ${healed.unitDupes}, легаси ${healed.legacy}, порядок ${healed.orders}`)
+    if (healed.courseDupes || healed.unitDupes || healed.legacy || healed.orders || healed.tombstoned) {
+      console.log(`[db-persistence] самолечение контента: дубли курсов ${healed.courseDupes}, дубли юнитов ${healed.unitDupes}, легаси ${healed.legacy}, порядок ${healed.orders}, по надгробиям ${healed.tombstoned}`)
     }
   } catch (e) {
     console.error('[db-persistence] самолечение контента упало:', e instanceof Error ? e.message : e)

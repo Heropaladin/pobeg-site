@@ -87,12 +87,12 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
                 key={id}
                 onClick={() => onTabChange(id as Tab)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`relative flex min-w-[40px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
+                className={`relative flex min-w-[34px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
                   isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
                 }`}
               >
                 {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-                <span className="flex h-6 items-center justify-center text-xl leading-none" aria-hidden>
+                <span className="flex h-6 items-center justify-center text-lg leading-none sm:text-xl" aria-hidden>
                   {isFrog ? <FrogNavIcon /> : icon}
                 </span>
                 <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">{label}</span>
@@ -104,12 +104,12 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
           <button
             onClick={() => onTabChange('settings')}
             aria-current={active === 'settings' ? 'page' : undefined}
-            className={`relative flex min-w-[40px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
+            className={`relative flex min-w-[34px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
               active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
             }`}
           >
             {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-            <Settings className="h-5 w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
+            <Settings className="h-[18px] w-[18px] sm:h-5 sm:w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
             <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">Настройки</span>
           </button>
         </div>

@@ -97,7 +97,18 @@ export async function POST(req: NextRequest) {
     const frozenRow = savedServerMs > 0 && currentLastSeenMs > 0 && currentLastSeenMs < savedServerMs - 90_000
     const currentEpoch = await ensureDbEpoch()
     const epochChanged = savedEpoch.length > 0 && savedEpoch !== currentEpoch
-    if (!freshRow && !frozenRow && !epochChanged) {
+    // Отдельный случай: база НЕ сброшена, но бэкап устройства заметно СВЕЖЕ
+    // серверной строки (сервер потерял недавнюю активность — откат файла БД,
+    // потерянные записи между двумя инстансами). Раньше такой бэкап
+    // игнорировался: побеждал «кто первый зашёл после деплоя» — и профиль
+    // откатывался к недельной давности бэкапу ПК, хотя телефон нёс свежее.
+    // Порог 5 минут: обычная пауза между визитами не срабатывает.
+    const backupNewer = savedServerMs > 0 && currentLastSeenMs > 0 && savedServerMs > currentLastSeenMs + 300_000
+    // mergeMode — бэкап строго свежее серверной строки: монотонные счётчики
+    // берём по максимуму (прогресс только растёт), коллекции объединяем —
+    // тогда два устройства сходятся к объединённому прогрессу, а не к «кто первый».
+    const mergeMode = !freshRow && !frozenRow && !epochChanged && backupNewer
+    if (!freshRow && !frozenRow && !epochChanged && !backupNewer) {
       return NextResponse.json({
         restored: false,
         stats: { ...toPublicPlayerDto(row), serverNowMs: Date.now(), dbEpoch: currentEpoch },
@@ -105,36 +116,48 @@ export async function POST(req: NextRequest) {
     }
 
     const s = (body.stats ?? {}) as Record<string, unknown>
-    const owned = Array.isArray(s.owned) ? (s.owned as unknown[]).map((x) => String(x).slice(0, 64)) : []
+    // owned: в mergeMode объединяем с серверным (покупка с другого устройства не теряется)
+    const backupOwned = Array.isArray(s.owned) ? (s.owned as unknown[]).map((x) => String(x).slice(0, 64)) : []
+    const currentOwned = Array.isArray(row.owned) ? (row.owned as unknown[]).map((x) => String(x)) : []
+    const owned = mergeMode ? [...new Set([...currentOwned, ...backupOwned])] : backupOwned
     const promoBestOf = clampInt((s.promo as Record<string, unknown> | undefined)?.bestOf, 0, 5)
     const promoOk = promoBestOf === 3 || promoBestOf === 5
 
     // Бипки ≡ стрик (один счётчик серии учёбы): восстанавливаем одинаково,
-    // чтобы после восстановления счётчики не разъезжались
-    const studyStreak = clampInt(s.studyStreak, 0, 100_000)
+    // чтобы после восстановления счётчики не разъезжались.
+    // В mergeMode монотонные счётчики берём по максимуму.
+    const backupStudyStreak = clampInt(s.studyStreak, 0, 100_000)
+    const studyStreak = mergeMode ? Math.max(Number(row.studyStreak) || 0, backupStudyStreak) : backupStudyStreak
+
+    const maxOr = (backupVal: unknown, max: number, currentVal: number): number =>
+      mergeMode ? Math.max(Number(currentVal) || 0, clampInt(backupVal, 0, max)) : clampInt(backupVal, 0, max)
 
     // Учебный прогресс: восстанавливаем список пройденных юнитов из бэкапа и
     // пересчитываем счётчики (unitsCompleted, wordsLearned) из него — чтобы
-    // «Юнитов пройдено» и «Слов выучено» не обнулились при деплое
-    const progress = await recountUnitsProgress(s.unitsDone)
+    // «Юнитов пройдено» и «Слов выучено» не обнулились при деплое.
+    // В mergeMode объединяем список пройденных с серверным.
+    const backupUnitsDone = Array.isArray(s.unitsDone) ? s.unitsDone.map((x) => String(x)) : []
+    const currentUnitsDone = Array.isArray(row.unitsDone) ? (row.unitsDone as unknown[]).map((x) => String(x)) : []
+    const unitsDoneMerged = mergeMode ? [...new Set([...currentUnitsDone, ...backupUnitsDone])] : backupUnitsDone
+    const progress = await recountUnitsProgress(unitsDoneMerged)
 
     const updated = await db.playerStats.update({
       where: { id: row.id },
       data: {
-        xp: clampInt(s.xp, 0, 10_000_000),
-        totalXp: clampInt(s.totalXp, 0, 10_000_000),
-        rating: clampInt(s.rating, 0, 10_000_000),
-        wins: clampInt(s.wins, 0, 1_000_000),
-        losses: clampInt(s.losses, 0, 1_000_000),
-        ties: clampInt(s.ties, 0, 1_000_000),
-        streak: clampInt(s.streak, 0, 100_000),
-        bestStreak: clampInt(s.bestStreak, 0, 100_000),
-        bestSpeedrun: clampInt(s.bestSpeedrun, 0, 100_000),
+        xp: maxOr(s.xp, 10_000_000, row.xp),
+        totalXp: maxOr(s.totalXp, 10_000_000, row.totalXp),
+        rating: maxOr(s.rating, 10_000_000, row.rating),
+        wins: maxOr(s.wins, 1_000_000, row.wins),
+        losses: maxOr(s.losses, 1_000_000, row.losses),
+        ties: maxOr(s.ties, 1_000_000, row.ties),
+        streak: maxOr(s.streak, 100_000, row.streak),
+        bestStreak: maxOr(s.bestStreak, 100_000, row.bestStreak),
+        bestSpeedrun: maxOr(s.bestSpeedrun, 100_000, row.bestSpeedrun),
         owned,
         studyStreak,
-        bestStudyStreak: clampInt(s.bestStudyStreak, 0, 100_000),
+        bestStudyStreak: maxOr(s.bestStudyStreak, 100_000, row.bestStudyStreak),
         bips: studyStreak,
-        bunsEarned: clampInt(s.bunsEarned, 0, 100),
+        bunsEarned: maxOr(s.bunsEarned, 100, row.bunsEarned),
         unitsDone: progress.unitsDone,
         unitsCompleted: progress.unitsCompleted,
         wordsLearned: progress.wordsLearned,
