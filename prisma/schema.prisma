@@ -183,6 +183,8 @@ model PlayerStats {
   frog           FrogEscape?
   sentRequests   FriendRequest[] @relation("requestFrom")
   gotRequests    FriendRequest[] @relation("requestTo")
+  sentJopaRequests JopaRequest[] @relation("jopaFrom")
+  gotJopaRequests  JopaRequest[] @relation("jopaTo")
   sentMessages   FriendMessage[] @relation("msgFrom")
   gotMessages    FriendMessage[] @relation("msgTo")
 
@@ -294,18 +296,35 @@ model FriendLink {
 }
 
 // Список «Жопа»: личный список игрока (как «близкие», только наоборот).
-// НЕ симметричный и без заявок-подтверждений: добавил сам — и всё. Отдельно от
-// FriendLink: друг может быть в «Жопе», а может и не друг вовсе. Когда кто-то
-// из списка онлайн — значок «знакомы?» на панели задач меняется на ЖОПА-бейдж.
+// НЕ симметричный: владелец зовёт жертву заявкой «Будешь моей жопой?» —
+// что бы жертва ни ответила (галочка или крестик), она оказывается в списке.
+// Выйти из списка нельзя никому: убрать из «Жопы» может ТОЛЬКО владелец
+// аккаунта Li через god-режим (сервер требует god-учётные данные).
 model JopaLink {
   id        String   @id @default(cuid())
   playerId  String // чей список
-  jopaId    String // кто в списке
+  jopaId    String // кто в списке (жертва)
   createdAt DateTime @default(now())
 
   @@unique([playerId, jopaId])
   @@index([playerId])
   @@index([jopaId])
+}
+
+// Заявка «Будешь моей жопой?»: владелец зовёт жертву в свой список JopaLink.
+// Решение жертвы ни на что не влияет — любой ответ (✓ или ✗) создаёт ссылку
+// в списке зовущего и приносит жертве тост «Как будто у тебя был выбор...».
+model JopaRequest {
+  id        String      @id @default(cuid())
+  fromId    String
+  from      PlayerStats @relation("jopaFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  toId      String
+  to        PlayerStats @relation("jopaTo", fields: [toId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@unique([fromId, toId])
+  @@index([toId])
+  @@index([fromId])
 }
 
 // Заявка в друзья: игрок прислал — другой должен принять. После принятия обе

@@ -308,6 +308,7 @@ export default function App() {
           friendsOpen={friendsOpen}
           friendsOnline={friendsBadge.online}
           friendRequests={friendsBadge.requests}
+          jopaOnline={friendsBadge.jopaOnline}
         />
       )}
       {/* Панель «знакомы?» — плавающая над панелью задач (кроме режима игры во весь экран) */}

@@ -76,6 +76,10 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
   const isGodAccountUser = isGodAccount(auth?.username)
   const godActive = godEnabled && isGodAccountUser
   const [editorOpen, setEditorOpen] = useState(false)
+  // Инлайн-правка шагов ПРЯМО на странице урока: тот же дизайн, но текст/примеры
+  // становятся полями ввода. Кнопка «Редактор» в шапке включает/выключает её,
+  // никуда не перекидывая (полный редактор остаётся на вкладке «🛠 Редактор»).
+  const [inlineEdit, setInlineEdit] = useState(false)
 
   const reload = useCallback(() => {
     api
@@ -135,15 +139,21 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
             <h1 className="truncate text-xl font-black text-gray-900">{unit.title}</h1>
             {unit.subtitle && <p className="truncate text-sm italic text-gray-400">{unit.subtitle}</p>}
           </div>
-          {/* God-режим: компактная кнопка полного редактора юнита */}
+          {/* God-режим: кнопка инлайн-правки шагов прямо на странице урока.
+              Полный редактор — по вкладке «🛠 Редактор». */}
           {godActive && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setEditorOpen(true)}
-              aria-label="Открыть редактор юнита"
-              title="Редактор юнита (god-режим)"
-              className="h-9 shrink-0 rounded-2xl border-teal-200 px-3 font-black text-teal-600 hover:bg-teal-50"
+              onClick={() => setInlineEdit((v) => !v)}
+              aria-pressed={inlineEdit}
+              aria-label={inlineEdit ? 'Выключить правку шагов на странице' : 'Править шаги прямо на странице'}
+              title={inlineEdit ? 'Выключить правку на странице' : 'Править шаги прямо здесь: текст, примеры, таблицы'}
+              className={`h-9 shrink-0 rounded-2xl px-3 font-black ${
+                inlineEdit
+                  ? 'border-teal-500 bg-teal-500 text-white hover:bg-teal-600'
+                  : 'border-teal-200 text-teal-600 hover:bg-teal-50'
+              }`}
             >
               <Settings2 className="mr-1 h-4 w-4" /> Редактор
             </Button>
@@ -166,7 +176,13 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
 
         {/* ═══ УРОК: пошаговое прохождение с прогресс-шкалой ═══ */}
         <TabsContent value="lesson">
-          <LessonStepper key={unit.id} unit={unit} onStartPractice={onStartPractice} />
+          <LessonStepper
+            key={unit.id}
+            unit={unit}
+            onStartPractice={onStartPractice}
+            edit={godActive && inlineEdit}
+            onUnitChanged={reload}
+          />
         </TabsContent>
 
         {/* ═══ РЕДАКТОР ═══ */}

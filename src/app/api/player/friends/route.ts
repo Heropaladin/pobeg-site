@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { isAuthorizedGod } from '@/lib/server/god'
 
 // /api/player/friends — друзья, заявки и управление связками.
 //
@@ -12,23 +13,30 @@ import { db } from '@/lib/db'
 // GET ?playerId=X → {
 //   friends: [ { …, unread } ],          — друзья (unread: непрочитанные сообщения от него)
 //   friendCount,
-//   jopas: [ { …, unread } ],            — список «Жопа» (личный, без подтверждений)
+//   jopas: [ { …, unread } ],            — мой список «Жопа» (жертвы)
 //   jopaOnline,                          — сколько из «Жопы» сейчас онлайн (для значка на пилюле)
+//   jopaIncoming: [ { id, from: {...} } ],— «Будешь моей жопой?» — заявки, где я жертва
+//   jopaOutgoing: [ { id, to: {...} } ],  — мои исходящие jopa-заявки (жертва ещё не ответила)
 //   others: [ { …, unread } ],           — НЕ-друзья с непрочитанными сообщениями:
 //                                          писать можно любому игроку, так что
 //                                          непрочитанное приходит и не от друга
-//   incoming: [ { id, from: {...} } ],   — заявки, которые Я должен рассмотреть
-//   outgoing: [ { id, to: {...} } ],     — заявки, которые я отправил (ещё не решены)
+//   incoming: [ { id, from: {...} } ],   — заявки в друзья, которые Я должен рассмотреть
+//   outgoing: [ { id, to: {...} } ],     — заявки в друзья, которые я отправил (ещё не решены)
 // }
 //
 // POST { playerId, action, ... }:
-//   request  { friendId? | username? } — отправить заявку (по id или по логину)
-//   accept   { requestId }             — принять входящую заявку
-//   decline  { requestId }             — отклонить входящую заявку
-//   cancel   { requestId }             — отозвать СВОЮ исходящую заявку
-//   remove   { friendId }              — удалить друга (обе ссылки)
-//   jopaAdd    { friendId? | username? } — добавить в список «Жопа» (без подтверждения)
-//   jopaRemove { friendId }            — убрать из списка «Жопа»
+//   request    { friendId? | username? } — отправить заявку в друзья (по id или по логину)
+//   accept     { requestId }             — принять входящую заявку в друзья
+//   decline    { requestId }             — отклонить входящую заявку в друзья
+//   cancel     { requestId }             — отозвать СВОЮ исходящую заявку в друзья
+//   remove     { friendId }              — удалить друга (обе ссылки)
+//   jopaAdd    { friendId? | username? } — послать жертве заявку «Будешь моей жопой?»
+//   jopaCancel { requestId }             — отозвать свою исходящую jopa-заявку
+//   jopaAnswer { requestId }             — ответ жертвы (ЛЮБОЙ — ✓ или ✗): она всё равно
+//                                          оказывается в списке зовущего, и получает
+//                                          «Как будто у тебя был выбор...»
+//   jopaRemove { friendId }              — убрать из списка «Жопа»: ТОЛЬКО god (аккаунт Li,
+//                                          god-заголовки/учётка в теле) — сами жертвы выйти не могут
 
 // Нормализация логина — как normalizeUsernameClient на клиенте. Дублируем локально:
 // god-mode.ts — клиентский zustand-модуль, тянуть его в серверный роут нельзя.
@@ -94,7 +102,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [links, jopaLinks, incoming, outgoing] = await Promise.all([
+    const [links, jopaLinks, incoming, outgoing, jopaIn, jopaOut] = await Promise.all([
       db.friendLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
       db.jopaLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
       db.friendRequest.findMany({
@@ -103,6 +111,16 @@ export async function GET(req: NextRequest) {
         include: { from: { select: PLAYER_SELECT } },
       }),
       db.friendRequest.findMany({
+        where: { fromId: playerId },
+        orderBy: { createdAt: 'asc' },
+        include: { to: { select: PLAYER_SELECT } },
+      }),
+      db.jopaRequest.findMany({
+        where: { toId: playerId },
+        orderBy: { createdAt: 'asc' },
+        include: { from: { select: PLAYER_SELECT } },
+      }),
+      db.jopaRequest.findMany({
         where: { fromId: playerId },
         orderBy: { createdAt: 'asc' },
         include: { to: { select: PLAYER_SELECT } },
@@ -180,6 +198,8 @@ export async function GET(req: NextRequest) {
       friendCount: friends.length,
       jopas,
       jopaOnline: jopas.filter((j) => j.online).length,
+      jopaIncoming: jopaIn.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
+      jopaOutgoing: jopaOut.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
       others,
       incoming: incoming.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
       outgoing: outgoing.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
@@ -288,7 +308,7 @@ export async function POST(req: NextRequest) {
       })
     }
 
-    // ── Список «Жопа»: добавить/убрать (без заявок и подтверждений) ─────────
+    // ── Список «Жопа»: заявка «Будешь моей жопой?» и управление списком ─────
     if (action === 'jopaAdd') {
       const target = await resolveTarget(body, playerId)
       if ('error' in target) return target.error
@@ -296,21 +316,68 @@ export async function POST(req: NextRequest) {
       if (t.id === playerId) {
         return NextResponse.json({ error: 'Себя в список «Жопа» не добавить' }, { status: 400 })
       }
-      await db.jopaLink.upsert({
-        where: { playerId_jopaId: { playerId, jopaId: t.id } },
-        create: { playerId, jopaId: t.id },
-        update: {}, // уже в списке — идемпотентно
+      // Уже в списке зовущего — заявка не нужна, судьба решена
+      const alreadyIn = await db.jopaLink.findFirst({
+        where: { playerId, jopaId: t.id },
+        select: { id: true },
       })
+      if (alreadyIn) {
+        return NextResponse.json({ error: `«${t.name}» уже в списке «Жопа» — судьба решена` }, { status: 400 })
+      }
+      // Заявка уже висит?
+      const pending = await db.jopaRequest.findUnique({
+        where: { fromId_toId: { fromId: playerId, toId: t.id } },
+        select: { id: true },
+      })
+      if (pending) {
+        return NextResponse.json({ error: `«${t.name}» уже получил вопрос «Будешь моей жопой?» — ждём ответа` }, { status: 400 })
+      }
+      await db.jopaRequest.create({ data: { fromId: playerId, toId: t.id } })
       return NextResponse.json({
         ok: true,
-        jopa: playerDto(t, nowMs),
-        message: `«${t.name}» в списке «Жопа»`,
+        message: `«${t.name}» получил вопрос «Будешь моей жопой?» — какой бы ответ ни был, он в списке`,
       })
+    }
+
+    if (action === 'jopaCancel') {
+      const requestId = String(body.requestId ?? '').trim()
+      if (!requestId) return NextResponse.json({ error: 'requestId обязателен' }, { status: 400 })
+      const request = await db.jopaRequest.findUnique({ where: { id: requestId }, select: { id: true, fromId: true } })
+      if (!request || request.fromId !== playerId) {
+        return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 })
+      }
+      await db.jopaRequest.delete({ where: { id: requestId } })
+      return NextResponse.json({ ok: true })
+    }
+
+    if (action === 'jopaAnswer') {
+      const requestId = String(body.requestId ?? '').trim()
+      if (!requestId) return NextResponse.json({ error: 'requestId обязателен' }, { status: 400 })
+      const request = await db.jopaRequest.findUnique({ where: { id: requestId }, select: { id: true, fromId: true, toId: true } })
+      if (!request || request.toId !== playerId) {
+        return NextResponse.json({ error: 'Заявка не найдена' }, { status: 404 })
+      }
+      // ВЫБОРА НЕТ: и галочка, и крестик ведут к одному результату — жертва
+      // оказывается в списке зовущего. Убирается оттуда только god-режимом.
+      await db.jopaLink
+        .create({ data: { playerId: request.fromId, jopaId: request.toId } })
+        .catch(() => undefined) // P2002 — уже в списке (дубль не страшен)
+      await db.jopaRequest.deleteMany({ where: { id: requestId } })
+      return NextResponse.json({ ok: true, message: 'Как будто у тебя был выбор...' })
     }
 
     if (action === 'jopaRemove') {
       const jopaId = String(body.friendId ?? '').trim()
       if (!jopaId) return NextResponse.json({ error: 'friendId обязателен' }, { status: 400 })
+      // Выйти из «Жопы» нельзя ни жертве, ни владельцу списка: удалить может
+      // ТОЛЬКО аккаунт Li через god-режим (god-заголовки или учётка в теле).
+      const god = await isAuthorizedGod(req, body.bodyUsername, body.bodyPassword)
+      if (!god) {
+        return NextResponse.json(
+          { error: 'Убрать из списка «Жопа» может только Li в god-режиме — список пожизненный' },
+          { status: 403 },
+        )
+      }
       await db.jopaLink.deleteMany({ where: { playerId, jopaId } })
       return NextResponse.json({ ok: true })
     }
@@ -366,7 +433,7 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { error: 'Неизвестное действие (action: request | accept | decline | cancel | remove | jopaAdd | jopaRemove)' },
+      { error: 'Неизвестное действие (action: request | accept | decline | cancel | remove | jopaAdd | jopaCancel | jopaAnswer | jopaRemove)' },
       { status: 400 },
     )
   } catch (e) {

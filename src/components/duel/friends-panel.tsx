@@ -10,7 +10,9 @@ import { isImageAvatar } from '@/lib/shop'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { PlayerProfileDialog } from './buns-section'
-import { ArrowLeft, Check, Clock, Loader2, Maximize2, MessageCircle, Minimize2, Pencil, Reply, Send, UserPlus, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, Clock, Loader2, Maximize2, MessageCircle, Minimize2, Pencil, Reply, Send, Trash2, UserPlus, X } from 'lucide-react'
+import { isGodAccount, useGodMode } from '@/lib/god-mode'
+import { useAuthState } from '@/lib/account'
 import { sfx } from '@/lib/sound'
 
 // ─── Панель «знакомы?» ────────────────────────────────────────────────────────
@@ -20,8 +22,12 @@ import { sfx } from '@/lib/sound'
 //     player узнаёт по уведомлению-тосту и красному бейджу на пилюле;
 //   • Друзья — кто онлайн («лампочка»), был(а) N времени назад, чем занят,
 //     чат (💬) и удаление;
-//   • Все игроки — «+» отправить заявку («заявка отправлена» — до решения),
-//     «✓» принять встречную заявку;
+//   • «Будешь моей жопой?» — входящие jopa-заявки: у жертвы две кнопки (✓ и ✗),
+//     но выбор фиктивный — ЛЮБОЙ ответ добавляет её в список зовущего и
+//     приносит тост «Как будто у тебя был выбор...»;
+//   • Жопы — жертвы моего списка «Жопа»: чат есть, выхода из списка нет —
+//     убрать может только Li в god-режиме (список пожизненный);
+//   • Все игроки — «+» заявка в друзья, жаба — послать «Будешь моей жопой?»;
 //   • КЛИК ПО ИГРОКУ → панель профиля со статами, как из таблицы лидеров.
 // Обновление «оптимально быстро»: пока панель открыта, друзья перечитываются
 // каждые 10 секунд, чат — каждые 4; статус онлайна сервер считает из lastSeen
@@ -36,6 +42,9 @@ const ACTIVITY_ICONS: Record<string, string> = {
   quiz: '🧠',
   chat: '💬',
 }
+
+// Иконка-жаба из ЖОПА-бейджа: кнопки «Будешь моей жопой?» и значок списка
+const JOPA_ICON = '/jopa-icon.png'
 
 // id собеседника, чей чат открыт ПРЯМО СЕЙЧАС. Глобальный поллер уведомлений
 // (useFriendsBadge) сверяется с ним: новые сообщения из открытого чата не
@@ -109,9 +118,10 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
   const [badge, setBadge] = useState<FriendsBadge>({ online: 0, requests: 0, unread: 0, jopaOnline: 0, incomingNames: '' })
   const prevRef = useRef<{
     requests: number
+    jopaRequests: number // «Будешь моей жопой?» — входящие jopa-заявки (для тоста)
     unreadByFriend: Record<string, number>
     primed: boolean // первый тик только снимает базу — без «динь-дона» на старых непрочитанных
-  }>({ requests: 0, unreadByFriend: {}, primed: false })
+  }>({ requests: 0, jopaRequests: 0, unreadByFriend: {}, primed: false })
   const { toast } = useToast()
 
   useEffect(() => {
@@ -137,6 +147,8 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
             others.reduce((sum, p) => sum + (p.unread || 0), 0)
           const names = res.incoming.map((r) => r.player.name).join(', ')
           const requests = res.incoming.length
+          const jopaIncoming = res.jopaIncoming ?? []
+          const jopaRequests = jopaIncoming.length
 
           // ── УВЕДОМЛЕНИЯ О НОВЫХ СООБЩЕНИЯХ ──
           // Считаем дельту непрочитанных по КАЖДОМУ собеседнику (друг или нет):
@@ -184,8 +196,40 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
               ),
             })
           }
+          // «Будешь моей жопой?» — у жертвы две кнопки, но ВЫБОРА НЕТ: и галочка,
+          // и крестик добавляют её в список зовущего. Отвечаем прямо из тоста.
+          const freshJopa = jopaIncoming.length > prev.jopaRequests ? jopaIncoming[jopaIncoming.length - 1] : null
+          if (prev.primed && freshJopa) {
+            if (msgSound) sfx.notify()
+            const answer = () =>
+              api
+                .jopaAnswer(playerId, freshJopa.id)
+                .then((r) => {
+                  window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
+                  toast({
+                    title: '🪶 Как будто у тебя был выбор...',
+                    description: `${freshJopa.player.name} внёс(ла) тебя в свой список «Жопа». Список пожизненный — выйти можно только через Li в god-режиме.`,
+                  })
+                })
+                .catch(() => undefined)
+            toast({
+              title: '🪶 Будешь моей жопой?',
+              description: `${freshJopa.player.name} предлагает тебе стать его жопой. Решай скорее — правда, от решения тут ничего не зависит.`,
+              action: (
+                <span className="flex gap-1">
+                  <ToastAction altText="Быть жопой" onClick={() => void answer()}>
+                    Быть жопой
+                  </ToastAction>
+                  <ToastAction altText="Отказаться" onClick={() => void answer()}>
+                    Отказаться
+                  </ToastAction>
+                </span>
+              ),
+            })
+          }
           prevRef.current = {
             requests,
+            jopaRequests,
             unreadByFriend: Object.fromEntries(
               [...res.friends, ...others, ...jopas].map((f) => [f.id, f.unread || 0]),
             ),
@@ -348,9 +392,9 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
     }
   }, [peer.id])
 
-  // Загрузка + полл каждые 4 секунды, пока чат открыт. markRead на КАЖДОМ
-  // видимом тике: сообщения читаются прямо в ленте → бейдж гаснет, у автора
-  // загораются ✓✓, и уведомления не «копятся» на открытый чат.
+  // Загрузка + полл каждые 2 секунды, пока чат открыт (быстрая пересылка сообщений).
+  // Поллим и в фоновых вкладках — чтобы звук нового сообщения дошёл и туда;
+  // прочитанным помечаем только на видимой вкладке (иначе бейдж гас бы незаметно).
   useEffect(() => {
     let alive = true
     const load = (markRead: boolean) =>
@@ -371,23 +415,53 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
         .catch(() => undefined)
     load(true)
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') load(true)
-    }, 4_000)
+      load(document.visibilityState === 'visible')
+    }, 2_000)
     return () => {
       alive = false
       window.clearInterval(timer)
     }
   }, [playerId, peer.id])
 
-  // Новые сообщения → прокрутка вниз
-  useEffect(() => {
+  // «Липкое дно»: автопрокрутка ТОЛЬКО когда читатель у нижнего края ленты.
+  // Иначе чат бесконечно тянул вниз при каждом полле, и вверх прокрутить было
+  // невозможно — листаешь, а через 2 секунды тебя возвращает в конец.
+  const stickToBottomRef = useRef(true)
+  const firstLoadRef = useRef(false)
+  const [showJumpDown, setShowJumpDown] = useState(false)
+
+  const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages])
+    if (!el) return
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' })
+    stickToBottomRef.current = true
+    setShowJumpDown(false)
+  }, [])
+
+  const onFeedScroll = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    stickToBottomRef.current = nearBottom
+    setShowJumpDown(!nearBottom)
+  }, [])
+
+  useEffect(() => {
+    if (messages === null) return
+    if (!firstLoadRef.current) {
+      // Первая загрузка: открываем чат на самом свежем сообщении, без анимации
+      firstLoadRef.current = true
+      scrollToBottom()
+    } else if (stickToBottomRef.current) {
+      // Дочитываем: новые сообщения подтягивают ленту вниз только у нижнего края
+      scrollToBottom(true)
+    }
+  }, [messages, scrollToBottom])
 
   const send = useCallback(async () => {
     const value = text.trim()
     if (!value || sending) return
+    stickToBottomRef.current = true // своё сообщение всегда докручивает ленту до конца
     const replySnapshot = replyTo
     const optimistic: ChatMessageDto = {
       id: `tmp-${Date.now()}`,
@@ -530,47 +604,68 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
         </div>
       </div>
 
-      {/* Лента сообщений */}
-      <div ref={scrollRef} className="nice-scroll flex min-h-[180px] flex-1 flex-col gap-1.5 overflow-y-auto rounded-2xl bg-orange-50/50 p-2.5">
-        {messages === null ? (
-          <div className="grid place-items-center py-6 text-teal-500">
-            <Loader2 className="h-5 w-5 animate-spin" />
-          </div>
-        ) : messages.length === 0 ? (
-          <p className="py-8 text-center text-xs font-semibold text-gray-400">
-            Сообщений пока нет. Напишите первым!
-          </p>
-        ) : (
-          messages.map((m) => (
-            <div key={m.id} className={`group flex items-center gap-1 ${m.mine ? 'justify-end' : 'justify-start'}`}>
-              {/* Свои: кнопки ответить/править слева; чужие — справа (reply) */}
-              {m.mine && actionButtons(m, 'before')}
-              <div
-                className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm font-semibold shadow-sm ${
-                  m.mine ? 'bg-teal-500 text-white' : 'border border-orange-100 bg-white text-gray-800'
-                }`}
-              >
-                {/* Цитата (reply) над текстом сообщения */}
-                {m.replyTo && (
-                  <span
-                    className={`mb-1 block max-w-full truncate rounded-lg border-l-2 px-2 py-0.5 text-[11px] font-bold ${
-                      m.mine ? 'border-white/70 bg-white/15 text-teal-50' : 'border-orange-300 bg-orange-50 text-gray-500'
-                    }`}
-                    title={m.replyTo.text}
-                  >
-                    {m.replyTo.text}
-                  </span>
-                )}
-                <span className="block whitespace-pre-wrap break-words">{m.text}</span>
-                <span className={`mt-0.5 block text-right text-[9px] font-bold ${m.mine ? 'text-teal-100' : 'text-gray-300'}`}>
-                  {new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
-                  {m.editedAt && ' · изменено'}
-                  {m.mine && (m.read ? ' ✓✓' : ' ✓')}
-                </span>
-              </div>
-              {!m.mine && actionButtons(m, 'after')}
+      {/* Лента сообщений: автоскролл — только у нижнего края (см. stickToBottom);
+          если отлистали вверх — кнопка «вниз» вернёт к свежим сообщениям.
+          min-h-220px: absolute-лента сама высоту не создаёт — без минимума
+          контейнер схлопывался (особенно в свёрнутой панели). */}
+      <div className="relative min-h-[220px] flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={onFeedScroll}
+          className="nice-scroll absolute inset-0 flex flex-col gap-1.5 overflow-y-auto rounded-2xl bg-orange-50/50 p-2.5"
+        >
+          {messages === null ? (
+            <div className="grid place-items-center py-6 text-teal-500">
+              <Loader2 className="h-5 w-5 animate-spin" />
             </div>
-          ))
+          ) : messages.length === 0 ? (
+            <p className="py-8 text-center text-xs font-semibold text-gray-400">
+              Сообщений пока нет. Напишите первым!
+            </p>
+          ) : (
+            messages.map((m) => (
+              <div key={m.id} className={`group flex items-center gap-1 ${m.mine ? 'justify-end' : 'justify-start'}`}>
+                {/* Свои: кнопки ответить/править слева; чужие — справа (reply) */}
+                {m.mine && actionButtons(m, 'before')}
+                <div
+                  className={`max-w-[85%] rounded-2xl px-3 py-1.5 text-sm font-semibold shadow-sm ${
+                    m.mine ? 'bg-teal-500 text-white' : 'border border-orange-100 bg-white text-gray-800'
+                  }`}
+                >
+                  {/* Цитата (reply) над текстом сообщения */}
+                  {m.replyTo && (
+                    <span
+                      className={`mb-1 block max-w-full truncate rounded-lg border-l-2 px-2 py-0.5 text-[11px] font-bold ${
+                        m.mine ? 'border-white/70 bg-white/15 text-teal-50' : 'border-orange-300 bg-orange-50 text-gray-500'
+                      }`}
+                      title={m.replyTo.text}
+                    >
+                      {m.replyTo.text}
+                    </span>
+                  )}
+                  <span className="block whitespace-pre-wrap break-words">{m.text}</span>
+                  <span className={`mt-0.5 block text-right text-[9px] font-bold ${m.mine ? 'text-teal-100' : 'text-gray-300'}`}>
+                    {new Date(m.createdAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}
+                    {m.editedAt && ' · изменено'}
+                    {m.mine && (m.read ? ' ✓✓' : ' ✓')}
+                  </span>
+                </div>
+                {!m.mine && actionButtons(m, 'after')}
+              </div>
+            ))
+          )}
+        </div>
+        {/* Кнопка «вниз к свежим»: видна, пока читатель где-то в истории */}
+        {showJumpDown && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            aria-label="Прокрутить к свежим сообщениям"
+            title="Вниз к свежим сообщениям"
+            className="absolute bottom-2 right-2 z-10 grid h-9 w-9 place-items-center rounded-full border border-orange-100 bg-white text-teal-600 shadow-md transition hover:bg-teal-50 active:scale-95"
+          >
+            <ChevronDown className="h-5 w-5" aria-hidden />
+          </button>
         )}
       </div>
 
@@ -667,7 +762,14 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const { toast } = useToast()
   const playerId = usePlayer((s) => s.profile.id)
   const friendsLabel = usePlayer((s) => s.settings.navButtons.friends?.label ?? DEFAULT_NAV_BUTTONS.friends.label)
+  // God-режим: только владелец (Li) может убрать игрока из пожизненного списка «Жопа»
+  const godEnabled = useGodMode((s) => s.enabled)
+  const auth = useAuthState((s) => s.auth)
+  const godActive = godEnabled && isGodAccount(auth?.username)
   const [friends, setFriends] = useState<FriendDto[] | null>(null)
+  const [jopas, setJopas] = useState<FriendDto[] | null>(null)
+  const [jopaIncoming, setJopaIncoming] = useState<FriendRequestDto[]>([])
+  const [jopaOutgoing, setJopaOutgoing] = useState<FriendRequestDto[]>([])
   const [incoming, setIncoming] = useState<FriendRequestDto[]>([])
   const [outgoing, setOutgoing] = useState<FriendRequestDto[]>([])
   const [players, setPlayers] = useState<PlayerListItem[] | null>(null)
@@ -734,6 +836,9 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
       .then(async (res) => {
         if (!alive) return
         setFriends(res.friends)
+        setJopas(res.jopas ?? [])
+        setJopaIncoming(res.jopaIncoming ?? [])
+        setJopaOutgoing(res.jopaOutgoing ?? [])
         setIncoming(res.incoming)
         setOutgoing(res.outgoing)
         const friend = res.friends.find((f) => f.id === chatWithPeerId)
@@ -769,6 +874,9 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
         .friends(playerId)
         .then((res) => {
           setFriends(res.friends)
+          setJopas(res.jopas ?? [])
+          setJopaIncoming(res.jopaIncoming ?? [])
+          setJopaOutgoing(res.jopaOutgoing ?? [])
           setIncoming(res.incoming)
           setOutgoing(res.outgoing)
         })
@@ -800,7 +908,7 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
     }
   }, [open, playerId, loadFriends])
 
-  const patchPlayer = (id: string, patch: { isFriend?: boolean; requestState?: PlayerListItem['requestState'] }) => {
+  const patchPlayer = (id: string, patch: { isFriend?: boolean; isJopa?: boolean; requestState?: PlayerListItem['requestState'] }) => {
     setPlayers((cur) => (cur ? cur.map((p) => (p.id === id ? { ...p, ...patch } : p)) : cur))
   }
 
@@ -896,15 +1004,92 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
     }
   }
 
+  // «Будешь моей жопой?»: по id из списка игроков или по логину из поля ввода.
+  // Ответ жертвы ни на что не влияет — она всё равно окажется в списке зовущего.
+  const sendJopa = async (opts?: { friendId?: string; usernameRaw?: string }) => {
+    const username = (opts?.usernameRaw ?? login).trim()
+    if (!opts?.friendId && !username) return
+    if (adding || !playerId) return
+    setAdding(true)
+    try {
+      const res = await api.jopaAdd({ playerId, friendId: opts?.friendId, username: username || undefined })
+      if (opts?.friendId) patchPlayer(opts.friendId, { isJopa: true })
+      if (!opts?.friendId) setLogin('')
+      toast({ title: '🪶 Будешь моей жопой?', description: res.message })
+      void loadFriends(true)
+      onBadgeRefresh?.()
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось отправить заявку',
+        variant: 'destructive',
+      })
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  // Ответ жертвы «Будешь моей жопой?» — ЛЮБОЙ (✓ или ✗): исход один,
+  // жертва в списке зовущего и тост «Как будто у тебя был выбор...»
+  const answerJopa = async (requestId: string, name: string) => {
+    if (!playerId) return
+    try {
+      const res = await api.jopaAnswer(playerId, requestId)
+      setJopaIncoming((cur) => cur.filter((r) => r.id !== requestId))
+      void loadFriends(true)
+      onBadgeRefresh?.()
+      toast({
+        title: '🪶 Как будто у тебя был выбор...',
+        description: `${res.message} Ты в списке «Жопа» у ${name} — список пожизненный, выйти можно только через Li в god-режиме.`,
+      })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось ответить',
+        variant: 'destructive',
+      })
+    }
+  }
+
+  // Отозвать свою исходящую jopa-заявку (жертва ещё не ответила)
+  const cancelJopaRequest = async (requestId: string) => {
+    if (!playerId) return
+    try {
+      await api.jopaCancel(playerId, requestId)
+      setJopaOutgoing((cur) => cur.filter((r) => r.id !== requestId))
+      onBadgeRefresh?.()
+    } catch {
+      // заявка уже отвечена другой стороной — перечитываем
+      void loadFriends(true)
+    }
+  }
+
+  // Убрать из «Жопы» — ТОЛЬКО god (Li): сервер отклонит всех остальных (403).
+  const godRemoveJopa = async (j: { id: string; name: string }) => {
+    if (!playerId) return
+    try {
+      await api.godJopaRemove(playerId, j.id)
+      setJopas((cur) => (cur ? cur.filter((x) => x.id !== j.id) : cur))
+      patchPlayer(j.id, { isJopa: false })
+      void loadFriends(true)
+      onBadgeRefresh?.()
+      toast({ title: 'God: убран из «Жопы»', description: `${j.name} освобождён(а) от пожизненного звания` })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось убрать из «Жопы»',
+        variant: 'destructive',
+      })
+    }
+  }
+
   if (!open) return null
 
   const onlineCount = friends?.filter((f) => f.online).length ?? 0
   const others = players?.filter((p) => !p.isFriend) ?? []
   const friendIds = new Set((friends ?? []).map((f) => f.id))
+  const jopaOnlineCount = jopas?.filter((j) => j.online).length ?? 0
 
-  // Секция «Друзья» — одна на оба режима: в свёрнутом окне (compact) виден
-  // ТОЛЬКО этот список, и окно сжимается до размера, где помещаются друзья
-  // (2 друга — окно высотой на 2 друга, без пустого места).
+  // Секция «Друзья» — одна на оба режима: в свёрнутом окне (compact) видны
+  // ТОЛЬКО «Друзья» и «Жопы», и окно сжимается до размера, где помещаются
+  // все строки (2 строки — окно на 2 строки, без пустого места).
   const friendsSection = (
     <>
       <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Друзья</h3>
@@ -951,6 +1136,79 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
     </>
   )
 
+  // Секция «Жопы»: жертвы моего списка. Кнопки удаления НЕТ — из списка
+  // нельзя выйти (ни жертве, ни владельцу): убрать может только Li в god-режиме.
+  const jopaSection = (
+    <>
+      <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-900">
+        Жопы
+        {jopaOnlineCount > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-teal-900 px-2 py-0.5 text-[10px] font-black text-white">
+            <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+            {jopaOnlineCount} онлайн
+          </span>
+        )}
+      </h3>
+      {jopas === null ? (
+        <div className="grid place-items-center py-5 text-teal-500">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : (
+        <ul className="space-y-1.5">
+          {jopas.length === 0 && (
+            <li className="rounded-2xl bg-teal-900/5 px-3 py-2.5 text-center text-xs font-semibold text-teal-900/70">
+              Список пуст. Нажмите жабу рядом с игроком — «Будешь моей жопой?» — и он ваш навсегда.
+            </li>
+          )}
+          {jopas.map((j) => (
+            <PlayerRow
+              key={j.id}
+              id={j.id}
+              name={j.name}
+              avatar={j.avatar}
+              online={j.online}
+              lastSeen={j.lastSeen}
+              activityKey={j.activityKey}
+              activityLabel={j.activityLabel}
+              activityFresh={j.activityFresh}
+              unread={j.unread}
+              onOpen={() => openProfile(j.id)}
+              onChat={() => setChatPeer(j)}
+              action={
+                <span className="flex shrink-0 items-center gap-0.5">
+                  {/* Если жертва ещё не друг — можно позвать в друзья отдельно */}
+                  {!friendIds.has(j.id) && (
+                    <button
+                      type="button"
+                      onClick={() => void sendRequest({ friendId: j.id })}
+                      aria-label={`Отправить заявку в друзья ${j.name}`}
+                      title="Добавить в друзья"
+                      className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
+                    >
+                      <UserPlus className="h-4 w-4" aria-hidden />
+                    </button>
+                  )}
+                  {/* Убрать может ТОЛЬКО Li в god-режиме — список пожизненный */}
+                  {godActive && (
+                    <button
+                      type="button"
+                      onClick={() => void godRemoveJopa(j)}
+                      aria-label={`God-режим: убрать ${j.name} из списка «Жопа»`}
+                      title="God-режим: убрать из «Жопы» (для всех остальных список пожизненный)"
+                      className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-500"
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden />
+                    </button>
+                  )}
+                </span>
+              }
+            />
+          ))}
+        </ul>
+      )}
+    </>
+  )
+
   return (
     <div
       role="dialog"
@@ -974,14 +1232,14 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
             )}
           </h2>
           <span className="flex shrink-0 items-center gap-0.5">
-            {/* Уменьшение масштаба: окно сжимается до списка ТОЛЬКО друзей.
+            {/* Уменьшение масштаба: окно сжимается до списков «Друзья» + «Жопы».
                 Развернуть — вся панель (заявки + все игроки). */}
             <button
               type="button"
               onClick={toggleCompact}
-              aria-label={compact ? 'Развернуть панель: заявки и все игроки' : 'Свернуть панель до списка друзей'}
+              aria-label={compact ? 'Развернуть панель: заявки и все игроки' : 'Свернуть панель до списков «Друзья» и «Жопы»'}
               aria-pressed={compact}
-              title={compact ? 'Развернуть панель (заявки и все игроки)' : 'Свернуть до списка друзей'}
+              title={compact ? 'Развернуть панель (заявки и все игроки)' : 'Свернуть: только «Друзья» и «Жопы»'}
               className="rounded-full p-1.5 text-gray-400 transition hover:bg-orange-50 hover:text-gray-600"
             >
               {compact ? <Maximize2 className="h-4 w-4" aria-hidden /> : <Minimize2 className="h-4 w-4" aria-hidden />}
@@ -1001,11 +1259,14 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
           /* ── Чат с игроком (другом или нет — писать можно любому) ── */
           <ChatView playerId={playerId} peer={chatPeer} onBack={() => setChatPeer(null)} />
         ) : compact ? (
-          /* ── Свёрнуто: только список друзей, окно по числу друзей ── */
-          friendsSection
+          /* ── Свёрнуто: «Друзья» и «Жопы», окно по числу строк ── */
+          <>
+            {friendsSection}
+            {jopaSection}
+          </>
         ) : (
           <>
-            {/* Добавление друга по логину: Enter тоже работает */}
+            {/* Добавление по логину: две кнопки — заявка в друзья И «Будешь моей жопой?» */}
             <form
               className="mb-3 flex gap-2"
               onSubmit={(e) => {
@@ -1016,19 +1277,80 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               <Input
                 value={login}
                 onChange={(e) => setLogin(e.target.value)}
-                placeholder="логин друга"
+                placeholder="логин игрока"
                 maxLength={24}
-                aria-label="Логин друга"
+                aria-label="Логин игрока"
                 className="h-10 min-w-0 flex-1 rounded-2xl"
               />
               <Button
                 type="submit"
                 disabled={!login.trim() || adding}
+                title="Отправить заявку в друзья — друг должен её принять"
                 className="h-10 shrink-0 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-40"
               >
                 {adding ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <UserPlus className="mr-1 h-4 w-4" />} Заявка
               </Button>
+              <Button
+                type="button"
+                onClick={() => void sendJopa()}
+                disabled={!login.trim() || adding}
+                aria-label="Отправить «Будешь моей жопой?»"
+                title="Будешь моей жопой? — какой бы ответ ни был, человек окажется в списке (список пожизненный)"
+                className="h-10 shrink-0 rounded-2xl bg-teal-900 font-black text-white hover:bg-teal-800 disabled:opacity-40"
+              >
+                <img src={JOPA_ICON} alt="" aria-hidden className="mr-1 h-5 w-5 rounded-full object-cover" /> Жопа
+              </Button>
             </form>
+
+            {/* ── «Будешь моей жопой?» — у жертвы две кнопки, исход один ── */}
+            {jopaIncoming.length > 0 && (
+              <div className="mb-3">
+                <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-900">
+                  Будешь моей жопой?
+                  <span className="rounded-full bg-teal-900 px-1.5 py-0.5 text-[10px] font-black text-white">{jopaIncoming.length}</span>
+                </h3>
+                <ul className="space-y-1.5">
+                  {jopaIncoming.map((r) => (
+                    <PlayerRow
+                      key={r.id}
+                      id={r.player.id}
+                      name={r.player.name}
+                      avatar={r.player.avatar}
+                      online={r.player.online}
+                      lastSeen={r.player.lastSeen}
+                      activityKey={r.player.activityKey}
+                      activityLabel={r.player.activityLabel}
+                      activityFresh={r.player.activityFresh}
+                      isTest={players?.find((p) => p.id === r.player.id)?.isTest}
+                      onOpen={() => openProfile(r.player.id)}
+                      action={
+                        <span className="flex shrink-0 gap-1">
+                          {/* И галочка, и крестик ведут к одному результату — так задумано */}
+                          <button
+                            type="button"
+                            onClick={() => void answerJopa(r.id, r.player.name)}
+                            aria-label={`Быть жопой у ${r.player.name}`}
+                            title="Быть жопой"
+                            className="rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
+                          >
+                            <Check className="h-4 w-4" aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void answerJopa(r.id, r.player.name)}
+                            aria-label={`Отказаться от ${r.player.name}`}
+                            title="Отказаться (исход тот же...)"
+                            className="rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                          >
+                            <X className="h-4 w-4" aria-hidden />
+                          </button>
+                        </span>
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {/* ── Заявки (входящие): принять или отклонить ── */}
             {incoming.length > 0 && (
@@ -1079,8 +1401,9 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </div>
             )}
 
-            {/* ── Друзья: чат + удаление (та же секция, что в свёрнутом окне) ── */}
+            {/* ── Друзья + Жопы (та же секция, что в свёрнутом окне) ── */}
             {friendsSection}
+            {jopaSection}
 
             {/* ── Отправленные заявки (ещё не решены) ── */}
             {outgoing.length > 0 && (
@@ -1116,8 +1439,53 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </div>
             )}
 
+            {/* ── Исходящие jopa-заявки: жертва ещё не ответила ── */}
+            {jopaOutgoing.length > 0 && (
+              <div className="mt-3">
+                <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-900">
+                  Ждут: «Будешь моей жопой?»
+                  <span className="rounded-full bg-teal-900 px-1.5 py-0.5 text-[10px] font-black text-white">{jopaOutgoing.length}</span>
+                </h3>
+                <ul className="space-y-1.5">
+                  {jopaOutgoing.map((r) => (
+                    <PlayerRow
+                      key={r.id}
+                      id={r.player.id}
+                      name={r.player.name}
+                      avatar={r.player.avatar}
+                      online={r.player.online}
+                      lastSeen={r.player.lastSeen}
+                      activityKey={r.player.activityKey}
+                      activityLabel={r.player.activityLabel}
+                      activityFresh={r.player.activityFresh}
+                      onOpen={() => openProfile(r.player.id)}
+                      action={
+                        <span className="flex shrink-0 gap-1">
+                          <span
+                            className="flex items-center gap-1 rounded-full bg-teal-900/5 px-2 py-1 text-[11px] font-bold text-teal-900/70"
+                            title="Вопрос отправлен — любой его ответ добавит в список"
+                          >
+                            <Clock className="h-3.5 w-3.5" aria-hidden /> решает судьбу…
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void cancelJopaRequest(r.id)}
+                            aria-label={`Отозвать «Будешь моей жопой?» для ${r.player.name}`}
+                            title="Отозвать предложение"
+                            className="rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                          >
+                            <X className="h-4 w-4" aria-hidden />
+                          </button>
+                        </span>
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* ── Все игроки: клик — профиль, 💬 — написать (даже не другу),
-                «+» — заявка, «✓» — принять встречную ── */}
+                «+» — заявка в друзья, жаба — «Будешь моей жопой?» ── */}
             <h3 className="mb-1.5 mt-4 text-xs font-black uppercase tracking-wide text-gray-400">Все игроки</h3>
             {players === null ? (
               <div className="grid place-items-center py-4 text-teal-500">
@@ -1143,38 +1511,60 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
                     // Писать можно ЛЮБОМУ игроку — дружба не требуется
                     onChat={() => setChatPeer(playerToPeer(p))}
                     action={
-                      p.requestState === 'received' ? (
-                        // Встречная заявка: прямо здесь можно принять
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const rid = incoming.find((r) => r.player.id === p.id)?.id
-                            if (rid) void acceptRequest(rid, { id: p.id, name: p.name })
-                          }}
-                          aria-label={`Принять заявку от ${p.name}`}
-                          title="Принять заявку"
-                          className="shrink-0 rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
-                        >
-                          <Check className="h-4 w-4" aria-hidden />
-                        </button>
-                      ) : p.requestState === 'sent' ? (
-                        <span
-                          className="flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-1 text-[11px] font-bold text-orange-400"
-                          title="Заявка отправлена — ждём ответа"
-                        >
-                          <Clock className="h-3.5 w-3.5" aria-hidden />
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void sendRequest({ friendId: p.id })}
-                          aria-label={`Отправить заявку ${p.name}`}
-                          title={`Отправить заявку ${p.name}`}
-                          className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
-                        >
-                          <UserPlus className="h-4 w-4" aria-hidden />
-                        </button>
-                      )
+                      <span className="flex shrink-0 items-center gap-0.5">
+                        {/* Заявка в друзья: принять встречную / ждать / отправить */}
+                        {p.requestState === 'received' ? (
+                          // Встречная заявка: прямо здесь можно принять
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const rid = incoming.find((r) => r.player.id === p.id)?.id
+                              if (rid) void acceptRequest(rid, { id: p.id, name: p.name })
+                            }}
+                            aria-label={`Принять заявку от ${p.name}`}
+                            title="Принять заявку"
+                            className="shrink-0 rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
+                          >
+                            <Check className="h-4 w-4" aria-hidden />
+                          </button>
+                        ) : p.requestState === 'sent' ? (
+                          <span
+                            className="flex shrink-0 items-center gap-1 rounded-full bg-orange-50 px-2 py-1 text-[11px] font-bold text-orange-400"
+                            title="Заявка отправлена — ждём ответа"
+                          >
+                            <Clock className="h-3.5 w-3.5" aria-hidden />
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void sendRequest({ friendId: p.id })}
+                            aria-label={`Отправить заявку ${p.name}`}
+                            title={`Отправить заявку в друзья ${p.name}`}
+                            className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
+                          >
+                            <UserPlus className="h-4 w-4" aria-hidden />
+                          </button>
+                        )}
+                        {/* «Будешь моей жопой?»: кто уже в списке — судьба решена; остальным — жаба */}
+                        {p.isJopa ? (
+                          <span
+                            className="shrink-0 rounded-full bg-teal-900 p-1.5"
+                            title={`«${p.name}» уже в списке «Жопа» — судьба решена`}
+                          >
+                            <img src={JOPA_ICON} alt="" aria-hidden className="h-4 w-4 rounded-full object-cover" />
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void sendJopa({ friendId: p.id })}
+                            aria-label={`Отправить «Будешь моей жопой?» ${p.name}`}
+                            title="Будешь моей жопой? — какой бы ответ ни был, окажется в списке"
+                            className="shrink-0 rounded-full bg-orange-50 p-1.5 transition hover:bg-teal-900"
+                          >
+                            <img src={JOPA_ICON} alt="" aria-hidden className="h-4 w-4 rounded-full object-cover" />
+                          </button>
+                        )}
+                      </span>
                     }
                   />
                 ))}

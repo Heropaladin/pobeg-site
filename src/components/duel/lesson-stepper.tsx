@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import { QuestionCard } from './question-card'
+import { RichTextEditor } from './rich-text-editor'
 import { speak } from '@/lib/speech'
 import { playQuestionAudio, playWordAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { api } from '@/lib/api'
@@ -24,6 +28,7 @@ import { sanitizeRichHtml } from '@/lib/rich-text'
 import { useEnterAction } from '@/hooks/use-enter-action'
 import type {
   IntroBody,
+  LessonExample,
   LessonStepItem,
   QuestionItem,
   QuizBody,
@@ -37,11 +42,17 @@ import type {
   VocabularyBody,
   WordItem,
 } from '@/lib/types'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Volume2, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Loader2, Pencil, Plus, Save, Trash2, Undo2, Volume2, Zap } from 'lucide-react'
 
 interface LessonStepperProps {
   unit: UnitDetail
   onStartPractice: (courseId: string, unitId: string) => void
+  // Инлайн-правка шагов ПРЯМО на странице урока (god-режим): тот же дизайн,
+  // но текст/примеры шага становятся полями ввода. Кнопка «Редактор» юнита
+  // включает её на месте — никуда не перекидывает. После сохранения шага
+  // вызывается onUnitChanged — родитель перечитает юнит с сервера.
+  edit?: boolean
+  onUnitChanged?: () => void
 }
 
 const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: string }> = {
@@ -1328,7 +1339,501 @@ function loadProgress(unitId: string, signature: string, total: number): { compl
 
 // ─── Степпер урока ─────────────────────────────────────���──────────────────────
 
-export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
+// ─── Инлайн-редактор шага: правка ПРЯМО на странице урока (god-режим) ─────────
+// Тот же дизайн карточек, что в режиме урока, но текст/примеры/таблицы —
+// поля ввода. «Сохранить» пишет шаг целиком (PATCH /api/steps/[id]) и
+// вызывает onSaved — родитель перечитает юнит, и правка сразу видна в уроке.
+
+const editCardCls = 'rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5'
+
+// Список примеров «текст — перевод» (в режиме урока — тапабельные с озвучкой)
+function ExamplesEditor({
+  label,
+  items,
+  onChange,
+}: {
+  label: string
+  items: LessonExample[]
+  onChange: (items: LessonExample[]) => void
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <Label className="text-xs font-black uppercase tracking-wide text-gray-400">{label}</Label>
+        <button
+          type="button"
+          onClick={() => onChange([...items, { text: '', translation: '' }])}
+          className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-[11px] font-black text-teal-600 transition hover:bg-teal-100"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden /> пример
+        </button>
+      </div>
+      {items.map((ex, i) => (
+        <div key={i} className="flex gap-1.5">
+          <Input
+            value={ex.text}
+            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, text: e.target.value } : x)))}
+            placeholder="el hijo"
+            aria-label="Текст примера"
+            className="h-9 min-w-0 flex-1 rounded-xl"
+          />
+          <Input
+            value={ex.translation ?? ''}
+            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, translation: e.target.value } : x)))}
+            placeholder="сын"
+            aria-label="Перевод примера"
+            className="h-9 min-w-0 flex-1 rounded-xl"
+          />
+          <button
+            type="button"
+            onClick={() => onChange(items.filter((_, xi) => xi !== i))}
+            aria-label="Удалить пример"
+            title="Удалить пример"
+            className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// Список строковых пунктов (цели обзора, применения, абзацы секций)
+function StringListEditor({
+  label,
+  items,
+  onChange,
+  placeholder,
+  rows = 2,
+}: {
+  label: string
+  items: string[]
+  onChange: (items: string[]) => void
+  placeholder?: string
+  rows?: number
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <Label className="text-xs font-black uppercase tracking-wide text-gray-400">{label}</Label>
+        <button
+          type="button"
+          onClick={() => onChange([...items, ''])}
+          className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-[11px] font-black text-teal-600 transition hover:bg-teal-100"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden /> пункт
+        </button>
+      </div>
+      {items.map((it, i) => (
+        <div key={i} className="flex gap-1.5">
+          <Textarea
+            value={it}
+            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? e.target.value : x)))}
+            placeholder={placeholder}
+            rows={rows}
+            className="min-h-0 flex-1 rounded-xl border-orange-100"
+            aria-label={label}
+          />
+          <button
+            type="button"
+            onClick={() => onChange(items.filter((_, xi) => xi !== i))}
+            aria-label="Удалить пункт"
+            title="Удалить пункт"
+            className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// Редактор THEORY-секции: заголовок, абзацы (**жирный** через звёздочки),
+// пункты с lead-меткой, примеры, таблица (ячейки через «|»), врезка
+function SectionEditor({
+  section,
+  onChange,
+}: {
+  section: TheorySection
+  onChange: (s: TheorySection) => void
+}) {
+  const tableText = section.table
+    ? [section.table.headers.join(' | '), ...section.table.rows.map((r) => r.join(' | '))].join('\n')
+    : ''
+  return (
+    <div className="space-y-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      <Input
+        value={section.heading ?? ''}
+        onChange={(e) => onChange({ ...section, heading: e.target.value })}
+        placeholder="Заголовок секции"
+        aria-label="Заголовок секции"
+        className="h-10 rounded-2xl font-black text-teal-700"
+      />
+
+      <StringListEditor
+        label="Абзацы (**жирный** — через звёздочки)"
+        items={section.paragraphs ?? []}
+        onChange={(paragraphs) => onChange({ ...section, paragraphs })}
+        placeholder="Текст абзаца; **важное** выделяется жирным"
+        rows={3}
+      />
+
+      {/* Пункты с lead-меткой (например, «am» / «is» / «are») */}
+      {(section.bullets ?? []).length > 0 && (
+        <div className="space-y-1.5">
+          <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Пункты с выделением</Label>
+          {(section.bullets ?? []).map((b, bi) => (
+            <div key={bi} className="space-y-2 rounded-2xl bg-orange-50/50 p-2.5">
+              <div className="flex gap-1.5">
+                <Input
+                  value={b.lead}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, lead: e.target.value } : x)),
+                    })
+                  }
+                  placeholder="am"
+                  aria-label="Выделенное начало пункта"
+                  className="h-9 w-24 shrink-0 rounded-xl text-center font-mono font-black"
+                />
+                <Input
+                  value={b.text}
+                  onChange={(e) =>
+                    onChange({
+                      ...section,
+                      bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, text: e.target.value } : x)),
+                    })
+                  }
+                  placeholder="Текст пункта"
+                  aria-label="Текст пункта"
+                  className="h-9 min-w-0 flex-1 rounded-xl"
+                />
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...section, bullets: (section.bullets ?? []).filter((_, xi) => xi !== bi) })}
+                  aria-label="Удалить пункт"
+                  title="Удалить пункт"
+                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+              <ExamplesEditor
+                label="Примеры пункта"
+                items={b.examples ?? []}
+                onChange={(examples) =>
+                  onChange({
+                    ...section,
+                    bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, examples } : x)),
+                  })
+                }
+              />
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() =>
+              onChange({ ...section, bullets: [...(section.bullets ?? []), { lead: '', text: '', examples: [] }] })
+            }
+            className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-[11px] font-black text-teal-600 transition hover:bg-teal-100"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden /> пункт списка
+          </button>
+        </div>
+      )}
+
+      <ExamplesEditor
+        label="Примеры секции"
+        items={section.examples ?? []}
+        onChange={(examples) => onChange({ ...section, examples })}
+      />
+
+      {/* Таблица: каждая строка — ячейки через «|», первая строка — заголовок */}
+      <div className="space-y-1.5">
+        <Label className="text-xs font-black uppercase tracking-wide text-gray-400">
+          Таблица (ячейки через «|», первая строка — заголовок)
+        </Label>
+        <Textarea
+          value={tableText}
+          onChange={(e) => {
+            const lines = e.target.value
+              .split('\n')
+              .map((l) => l.split('|').map((c) => c.trim()))
+              .filter((cells) => cells.some((c) => c !== ''))
+            const [headers, ...rows] = lines
+            onChange({
+              ...section,
+              table: lines.length > 0 ? { headers: headers ?? [], rows } : undefined,
+            })
+          }}
+          rows={4}
+          placeholder={'el | la\nel hijo (сын) | la hija (дочь)'}
+          className="min-h-0 rounded-xl border-orange-100 font-mono text-[13px]"
+          aria-label="Таблица (ячейки через вертикальную черту)"
+        />
+      </div>
+
+      {/* Врезка (ATENCIÓN) */}
+      {(section.callout || section.callout === undefined) && (
+        <div className="space-y-1.5">
+          {section.callout ? (
+            <div className="space-y-1.5 rounded-2xl border-l-4 border-orange-400 bg-orange-50/60 p-2.5">
+              <Input
+                value={section.callout?.title ?? ''}
+                onChange={(e) => onChange({ ...section, callout: { title: e.target.value, text: section.callout?.text ?? '' } })}
+                placeholder="Заголовок врезки (ATENCIÓN)"
+                aria-label="Заголовок врезки"
+                className="h-9 rounded-xl font-black text-orange-600"
+              />
+              <Textarea
+                value={section.callout?.text ?? ''}
+                onChange={(e) => onChange({ ...section, callout: { title: section.callout?.title ?? '', text: e.target.value } })}
+                placeholder="Текст врезки"
+                rows={2}
+                aria-label="Текст врезки"
+                className="min-h-0 rounded-xl border-orange-100"
+              />
+              <button
+                type="button"
+                onClick={() => onChange({ ...section, callout: undefined })}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-black text-gray-400 transition hover:bg-white hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden /> убрать врезку
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onChange({ ...section, callout: { title: '', text: '' } })}
+              className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2 py-1 text-[11px] font-black text-orange-500 transition hover:bg-orange-100"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden /> врезка
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Главный редактор шага: шапка (название/подзаголовок) + поля по типу шага
+function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: () => void }) {
+  const { toast } = useToast()
+  const [title, setTitle] = useState(step.title)
+  const [subtitle, setSubtitle] = useState(step.subtitle)
+  const [body, setBody] = useState<Record<string, unknown>>(
+    () => JSON.parse(JSON.stringify(step.body ?? {})) as Record<string, unknown>,
+  )
+  const [saving, setSaving] = useState(false)
+
+  const tb = body as unknown as TheoryBody
+  const ib = body as unknown as IntroBody
+  const patch = (p: Record<string, unknown>) => setBody((cur) => ({ ...cur, ...p }))
+
+  const resetDraft = () => {
+    setTitle(step.title)
+    setSubtitle(step.subtitle)
+    setBody(JSON.parse(JSON.stringify(step.body ?? {})) as Record<string, unknown>)
+  }
+
+  const save = async () => {
+    if (saving) return
+    setSaving(true)
+    try {
+      await api.updateStep(step.id, {
+        title: title.trim() || step.title,
+        subtitle: subtitle.trim(),
+        kind: step.kind,
+        body,
+      })
+      toast({ title: 'Шаг сохранён', description: `«${title.trim() || step.title}» обновлён — правка уже видна в уроке.` })
+      onSaved?.()
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось сохранить шаг',
+        variant: 'destructive',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Полоса правки: бейдж + кнопки сохранения/сброса */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-3xl border-2 border-dashed border-teal-300 bg-teal-50/50 px-4 py-2.5">
+        <span className="inline-flex items-center gap-1.5 text-xs font-black text-teal-700">
+          <Pencil className="h-4 w-4" aria-hidden />
+          Правка шага на странице — изменения применяются по кнопке «Сохранить»
+        </span>
+        <span className="flex gap-1.5">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={resetDraft}
+            title="Вернуть текст как был"
+            className="h-8 rounded-full px-3 text-xs font-black"
+          >
+            <Undo2 className="mr-1 h-3.5 w-3.5" /> Отменить
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void save()}
+            disabled={saving}
+            className="h-8 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
+          >
+            {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
+          </Button>
+        </span>
+      </div>
+
+      {/* Название и подзаголовок шага */}
+      <div className={editCardCls}>
+        <div className="space-y-2">
+          <div>
+            <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Название шага</Label>
+            <Input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 h-11 rounded-2xl font-black text-gray-900" />
+          </div>
+          <div>
+            <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Подзаголовок</Label>
+            <Input value={subtitle} onChange={(e) => setSubtitle(e.target.value)} placeholder="можно пустым" className="mt-1 h-11 rounded-2xl" />
+          </div>
+        </div>
+      </div>
+
+      {/* ── Поля по типу шага ── */}
+      {step.kind === 'THEORY' && (
+        <>
+          <div className={editCardCls}>
+            <Label className="mb-1.5 block text-xs font-black uppercase tracking-wide text-gray-400">
+              Текст шага (Word-стиль: жирный, курсив, заливка, списки)
+            </Label>
+            <RichTextEditor
+              value={String(tb.html ?? '')}
+              onChange={(html) => patch({ html })}
+              placeholder="Текст теории — как в документе Word…"
+              minHeight={220}
+            />
+          </div>
+
+          <div className={editCardCls}>
+            <ExamplesEditor
+              label="Примеры шага (тапабельные, с озвучкой)"
+              items={tb.examples ?? []}
+              onChange={(examples) => patch({ examples })}
+            />
+          </div>
+
+          {(tb.sections ?? []).map((section, si) => (
+            <div key={si} className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="rounded-full bg-teal-100 px-3 py-1 text-xs font-black text-teal-700">Секция {si + 1}</span>
+                <button
+                  type="button"
+                  onClick={() => patch({ sections: (tb.sections ?? []).filter((_, xi) => xi !== si) })}
+                  aria-label="Удалить секцию"
+                  title="Удалить секцию"
+                  className="rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+              <SectionEditor
+                section={section}
+                onChange={(s) => patch({ sections: (tb.sections ?? []).map((x, xi) => (xi === si ? s : x)) })}
+              />
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => patch({ sections: [...(tb.sections ?? []), { heading: '', paragraphs: [], examples: [] }] })}
+            className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1.5 text-xs font-black text-teal-600 transition hover:bg-teal-100"
+          >
+            <Plus className="h-4 w-4" aria-hidden /> добавить секцию
+          </button>
+        </>
+      )}
+
+      {step.kind === 'INTRO' && (
+        <div className={editCardCls}>
+          <div className="space-y-4">
+            <StringListEditor
+              label="Чему вы научитесь"
+              items={ib.objectives ?? []}
+              onChange={(objectives) => patch({ objectives })}
+              placeholder="Например: спрягать am / is / are"
+            />
+            <StringListEditor
+              label="Где применить эти знания"
+              items={ib.applications ?? []}
+              onChange={(applications) => patch({ applications })}
+              placeholder="Например: переписка с друзьями"
+            />
+          </div>
+        </div>
+      )}
+
+      {(step.kind === 'VOCABULARY' || step.kind === 'VOCAB_TEST' || step.kind === 'QUIZ') && (
+        <div className={editCardCls}>
+          <div className="space-y-2">
+            <div>
+              <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Вступление шага</Label>
+              <Input
+                value={String((body as Record<string, unknown>).intro ?? '')}
+                onChange={(e) => patch({ intro: e.target.value })}
+                placeholder="Например: нажмите 🔊, чтобы прослушать"
+                className="mt-1 h-11 rounded-2xl"
+              />
+            </div>
+            {step.kind === 'VOCAB_TEST' && (
+              <p className="rounded-2xl bg-teal-50/70 p-3 text-xs font-semibold text-teal-800">
+                Слова этого шага — из списка слов юнита: правятся во вкладке «🛠 Редактор» → «Слова» (там же их можно добавить).
+              </p>
+            )}
+            {step.kind === 'QUIZ' && (
+              <p className="rounded-2xl bg-teal-50/70 p-3 text-xs font-semibold text-teal-800">
+                Вопросы проверки правятся во вкладке «🛠 Редактор» → «Вопросы»; состав вопросов шага — там же в разделе «Шаги».
+              </p>
+            )}
+            {step.kind === 'VOCABULARY' && (
+              <p className="rounded-2xl bg-teal-50/70 p-3 text-xs font-semibold text-teal-800">
+                Список слов шага — это слова юнита: правятся во вкладке «🛠 Редактор» → «Слова».
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Нижняя панель сохранения (дубль верхней — чтобы не искать глазами) */}
+      <div className="flex items-center justify-between gap-2 rounded-3xl border border-orange-100 bg-white px-4 py-3 shadow-sm">
+        <span className="text-xs font-bold text-gray-400">
+          Шаг «{step.title}» · {STEP_KIND_META[step.kind].label}
+        </span>
+        <span className="flex gap-1.5">
+          <Button type="button" size="sm" variant="outline" onClick={resetDraft} className="h-9 rounded-full px-3 text-xs font-black">
+            <Undo2 className="mr-1 h-3.5 w-3.5" /> Отменить
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => void save()}
+            disabled={saving}
+            className="h-9 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
+          >
+            {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
+          </Button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChanged }: LessonStepperProps) {
   const settings = usePlayer((s) => s.settings)
   const speechLang = unit.course.speechLang
   const speechRate = settings.speechRate
@@ -1495,8 +2000,9 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
   const step = steps[Math.min(current, steps.length - 1)]
   const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
   const quizQuestions = quizBody ? (quizBody.questionIds ?? []).map((id) => questionsById.get(id)).filter(Boolean).map((q) => toQuizQuestion(q!)) : []
-  // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST)
-  const stepBlocked = (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
+  // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST) —
+  // но в режиме правки шага ходим свободно (проверять свою же правку незачем)
+  const stepBlocked = !edit && (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
   const isLast = current === steps.length - 1
 
   return (
@@ -1607,48 +2113,56 @@ export function LessonStepper({ unit, onStartPractice }: LessonStepperProps) {
             </div>
           </header>
 
-          {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
-          {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
-          {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
-          {step.kind === 'VOCAB_TEST' && (
-            <VocabTestView
-              key={step.id}
-              body={step.body as VocabTestBody}
-              unit={unit}
-              speechLang={speechLang}
-              speechRate={speechRate}
-              onFinish={(correct, total) => {
-                setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
-                markCompleted(current)
-              }}
-            />
+          {/* ── Контент шага: в режиме правки — редактор прямо на странице,
+              иначе обычный вид (тот же, что всегда) ── */}
+          {edit ? (
+            <StepInlineEditor key={step.id} step={step} onSaved={onUnitChanged} />
+          ) : (
+            <>
+              {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
+              {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
+              {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
+              {step.kind === 'VOCAB_TEST' && (
+                <VocabTestView
+                  key={step.id}
+                  body={step.body as VocabTestBody}
+                  unit={unit}
+                  speechLang={speechLang}
+                  speechRate={speechRate}
+                  onFinish={(correct, total) => {
+                    setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                    markCompleted(current)
+                  }}
+                />
+              )}
+              {step.kind === 'QUIZ' &&
+                (quizBody?.batchSize && quizBody.rules?.length ? (
+                  <AdaptiveQuiz
+                    key={step.id}
+                    questions={quizQuestions}
+                    rules={quizBody.rules}
+                    batchSize={quizBody.batchSize}
+                    intro={quizBody.intro}
+                    speechLang={speechLang}
+                    speechRate={speechRate}
+                    onFinish={(correct, total) => {
+                      setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                      markCompleted(current)
+                    }}
+                  />
+                ) : (
+                  <LessonQuiz
+                    key={step.id}
+                    questions={quizQuestions}
+                    intro={quizBody?.intro}
+                    onFinish={(correct, total) => {
+                      setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
+                      markCompleted(current)
+                    }}
+                  />
+                ))}
+            </>
           )}
-          {step.kind === 'QUIZ' &&
-            (quizBody?.batchSize && quizBody.rules?.length ? (
-              <AdaptiveQuiz
-                key={step.id}
-                questions={quizQuestions}
-                rules={quizBody.rules}
-                batchSize={quizBody.batchSize}
-                intro={quizBody.intro}
-                speechLang={speechLang}
-                speechRate={speechRate}
-                onFinish={(correct, total) => {
-                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
-                  markCompleted(current)
-                }}
-              />
-            ) : (
-              <LessonQuiz
-                key={step.id}
-                questions={quizQuestions}
-                intro={quizBody?.intro}
-                onFinish={(correct, total) => {
-                  setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
-                  markCompleted(current)
-                }}
-              />
-            ))}
 
           {/* ── Навигация шагов ── */}
           <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">

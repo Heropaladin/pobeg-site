@@ -55,13 +55,14 @@ interface BottomNavProps {
   friendsOpen: boolean // панель сейчас открыта (для aria-expanded)
   friendsOnline: number // сколько друзей онлайн — лампочка на пилюле «знакомы?»
   friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
+  jopaOnline: number // сколько из списка «Жопа» онлайн — значок пилюли становится ЖОПА-бейджем
 }
 
 // ─── Нижняя навигация ─────────────────────────────────────────────────────────
 // Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
 // а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
 // вне зоны скролла — видна всегда, как просил игрок.
-export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests }: BottomNavProps) {
+export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
   const items = NAV_ORDER.filter((id) => navButtons[id]?.visible !== false).map((id) => ({
@@ -119,19 +120,52 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
             остаётся только лягушка (плюс лампочка/бейдж) — иначе панель задач
             не влезала в узкий экран. На десктопе (sm+) — полноценная пилюля с текстом.
             Лампочка горит ТОЛЬКО когда кто-то из друзей онлайн (иначе индикатора нет),
-            а красный бейдж показывает входящие заявки в друзья. */}
+            а красный бейдж показывает входящие заявки в друзья.
+            КОГДА КТО-ТО ИЗ СПИСКА «ЖОПА» ОНЛАЙН — значок «знакомы?» целиком
+            становится ЖОПА-бейджем: на десктопе — вся пилюля с жабой и надписью,
+            на мобильном — только значок-жаба без надписи. */}
         {friendsBtn.visible !== false && (
           <button
             onClick={onToggleFriends}
             aria-expanded={friendsOpen}
-            aria-label={`Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}. Повторный клик скрывает панель.`}
-            title={friendsBtn.label}
-            className="relative mx-0.5 my-1 flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-full bg-teal-900 shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95 sm:mx-1.5 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-3 sm:py-2"
+            aria-label={
+              jopaOnline > 0
+                ? `Панель «${friendsBtn.label}»: кто-то из списка «Жопа» онлайн — ${jopaOnline}. Повторный клик скрывает панель.`
+                : `Панель «${friendsBtn.label}»: друзей онлайн — ${friendsOnline}, заявок — ${friendRequests}. Повторный клик скрывает панель.`
+            }
+            title={jopaOnline > 0 ? `${friendsBtn.label}: кто-то из «Жопы» онлайн` : friendsBtn.label}
+            className={
+              jopaOnline > 0
+                ? // ЖОПА-режим: фон кнопки не нужен — пилюля-бейдж сама и есть кнопка
+                  'relative mx-1.5 my-1 flex h-11 w-11 shrink-0 items-center justify-center self-center transition active:scale-95 sm:h-auto sm:w-auto'
+                : 'relative mx-0.5 my-1 flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-full bg-teal-900 shadow-[0_4px_14px_-4px_rgba(13,84,73,0.6)] transition hover:bg-teal-800 active:scale-95 sm:mx-1.5 sm:h-auto sm:w-auto sm:gap-1.5 sm:px-3 sm:py-2'
+            }
           >
-            <span className="text-xl leading-none sm:text-2xl" aria-hidden>
-              {friendsBtn.icon}
-            </span>
-            <span className="hidden max-w-[96px] truncate text-xs font-black text-white sm:inline">{friendsBtn.label}</span>
+            {jopaOnline > 0 ? (
+              <>
+                {/* Мобильный: только значок-жаба, без надписи */}
+                <img
+                  src="/jopa-icon.png"
+                  alt=""
+                  aria-hidden
+                  className="h-7 w-7 rounded-full object-cover sm:hidden"
+                />
+                {/* Десктоп: вся пилюля-бейдж с жабой и надписью ЖОПА */}
+                <img
+                  src="/jopa-badge.png"
+                  alt=""
+                  aria-hidden
+                  className="hidden h-10 w-auto drop-shadow-[0_4px_14px_-4px_rgba(13,84,73,0.7)] sm:block"
+                />
+              </>
+            ) : (
+              <>
+                <span className="text-xl leading-none sm:text-2xl" aria-hidden>
+                  {friendsBtn.icon}
+                </span>
+                <span className="hidden max-w-[96px] truncate text-xs font-black text-white sm:inline">{friendsBtn.label}</span>
+              </>
+            )}
             {/* Лампочка онлайна друзей: светится только когда кто-то есть в онлайне */}
             {lampOn && (
               <span

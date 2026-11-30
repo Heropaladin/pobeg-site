@@ -559,10 +559,14 @@ export const api = {
     json<{
       friends: FriendDto[]
       friendCount: number
-      // Список «Жопа»: личный, без подтверждений (та же карточка, что у друзей)
+      // Список «Жопа»: жертвы, добавленные после ответа на «Будешь моей жопой?»
       jopas: FriendDto[]
       // Сколько из «Жопы» онлайн — значок пилюли «знакомы?» меняется на ЖОПА-бейдж
       jopaOnline: number
+      // «Будешь моей жопой?» — заявки, где Я жертва (ответ ЛЮБОЙ — я всё равно в списке)
+      jopaIncoming: FriendRequestDto[]
+      // Мои исходящие jopa-заявки (жертва ещё не ответила)
+      jopaOutgoing: FriendRequestDto[]
       // НЕ-друзья с непрочитанными сообщениями: писать можно любому игроку,
       // так что непрочитанное может прийти и не от друга (для «динь-дона»)
       others: FriendDto[]
@@ -607,18 +611,37 @@ export const api = {
 
   // ── Список «Жопа» ─────────────────────────────────────────────────────────
 
-  // Добавить в «Жопу»: по id игрока (клик в списке) или по логину (ручной ввод).
-  // Без заявок и подтверждений — добавил сам, и всё.
+  // Послать жертве заявку «Будешь моей жопой?» (по id или по логину).
+  // Ответ жертвы ни на что не влияет — любой клик добавит её в список зовущего.
   jopaAdd: (data: { playerId: string; friendId?: string; username?: string }) =>
-    json<{ ok: boolean; jopa: FriendDto; message: string }>('/api/player/friends', {
+    json<{ ok: boolean; message: string }>('/api/player/friends', {
       method: 'POST',
       body: JSON.stringify({ ...data, action: 'jopaAdd' }),
     }),
 
-  // Убрать из «Жопы»
-  jopaRemove: (playerId: string, friendId: string) =>
+  // Отозвать свою исходящую jopa-заявку
+  jopaCancel: (playerId: string, requestId: string) =>
     json<{ ok: boolean }>('/api/player/friends', {
       method: 'POST',
+      body: JSON.stringify({ playerId, action: 'jopaCancel', requestId }),
+    }),
+
+  // Ответ жертвы «Будешь моей жопой?» — ЛЮБОЙ (✓ или ✗): результат один —
+  // жертва в списке зовущего + сообщение «Как будто у тебя был выбор...»
+  jopaAnswer: (playerId: string, requestId: string) =>
+    json<{ ok: boolean; message: string }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'jopaAnswer', requestId }),
+    }),
+
+  // Убрать из «Жопы» — ТОЛЬКО god (аккаунт Li): список пожизненный, обычные
+  // игроки (включая владельца списка) получить отказ 403. Заголовки x-god-*
+  // прикладываются явным headers: (json() не мержит init.headers с базовыми —
+  // полностью заменяет, но Content-Type для req.json() и не обязателен).
+  godJopaRemove: (playerId: string, friendId: string) =>
+    json<{ ok: boolean }>('/api/player/friends', {
+      method: 'POST',
+      headers: api.godAuthHeaders(),
       body: JSON.stringify({ playerId, action: 'jopaRemove', friendId }),
     }),
 
