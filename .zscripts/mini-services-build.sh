@@ -48,7 +48,7 @@ main() {
             
             if bun build "$entry_path" \
                 --outfile "$output_file" \
-                --target bun \
+                --target node \
                 --minify; then
                 echo "✅ $project_name 构建成功 -> $output_file"
                 success_count=$((success_count + 1))

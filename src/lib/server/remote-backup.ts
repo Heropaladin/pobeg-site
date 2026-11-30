@@ -30,7 +30,7 @@ export function remoteOrigin(): string {
 }
 
 /** Снапшот базы (VACUUM INTO) + gzip → Uint8Array. null — база не читается. */
-async function snapshotGzipped(): Promise<{ bytes: Uint8Array; plainSize: number } | null> {
+export async function snapshotGzipped(): Promise<{ bytes: Uint8Array; plainSize: number } | null> {
   const live = resolvedDatabasePath()
   if (!existsSync(live)) return null
   const tmpDir = path.dirname(live)
@@ -97,6 +97,93 @@ export async function pushRemoteBackupOnce(): Promise<boolean> {
 }
 
 const ROUTINE_KEY = '__galinaRemoteBackupPush'
+
+// ─── Реверс-пул: песочница САМА тянет снапшот с прода ───────────────────────
+// Пуш (выше) работает только если у песочницы есть публичный URL — его нет.
+// Зато песочница ходит в интернет и домен прода ей доступен. Поэтому направление
+// развёрнуто: прод отдаёт живой снапшот на GET /api/system/remote-dump (по токену),
+// а песочница раз в 10 минут скачивает его в db/remote-backups/. Оттуда его
+// забирает пакет деплоя (build-скрипт копирует каталог в standalone) — и новый
+// контейнер прода при старте восстанавливает игроков ИЗ НЕГО (db-persistence).
+const PULL_ROUTINE_KEY = '__galinaRemoteBackupPull'
+const KEEP_PULLS = 6
+
+function pruneLocalPulls(dir: string): void {
+  try {
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => f.startsWith('prod-') && f.endsWith('.db.gz'))
+      .map((f) => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.m - a.m)
+    for (const stale of files.slice(KEEP_PULLS)) {
+      try {
+        fs.unlinkSync(path.join(dir, stale.f))
+      } catch {
+        // занят — уберём в следующий раз
+      }
+    }
+  } catch {
+    // каталог ещё не создан — не критично
+  }
+}
+
+async function pullRemoteBackupOnce(): Promise<boolean> {
+  if (process.env.NODE_ENV === 'production') return false // в проде не тянем сами себя
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), PUSH_TIMEOUT_MS)
+    let res: Response
+    try {
+      res = await fetch(`${remoteOrigin()}/api/system/remote-dump`, {
+        headers: { 'x-galina-backup-token': 'galina-remote-backup-7f3k9v2' },
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+    if (!res.ok) {
+      // прод ещё не задеплоен / не поднят — тихо, это норма до первого успеха
+      return false
+    }
+    const raw = Buffer.from(await res.arrayBuffer())
+    if (raw.length === 0 || raw.length > 40 * 1024 * 1024) return false
+    const { gunzipSync } = await import('zlib')
+    const plain = gunzipSync(raw)
+    const magic = Buffer.from('SQLite format 3\0', 'utf8')
+    if (plain.length < 100 || !plain.subarray(0, 16).equals(magic)) return false
+
+    const dir = path.join(process.cwd(), 'db', 'remote-backups')
+    fs.mkdirSync(dir, { recursive: true })
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')
+    const target = path.join(dir, `prod-${stamp}.db.gz`)
+    fs.writeFileSync(target, raw)
+    pruneLocalPulls(dir)
+    console.log(
+      `[remote-backup] песочница забрала снапшот прод-базы: ${path.basename(target)} (${Math.round(raw.length / 1024)} КБ gz)`,
+    )
+    return true
+  } catch {
+    // сеть/таймаут — прода может не быть неделями, молча ждём
+    return false
+  }
+}
+
+/** Плановые вытягивания: сразу после старта и раз в 10 минут. Только песочница. */
+export function startRemoteBackupPull(): void {
+  if (process.env.NODE_ENV === 'production') return
+  const g = globalThis as Record<string, unknown>
+  if (g[PULL_ROUTINE_KEY]) return
+  g[PULL_ROUTINE_KEY] = true
+
+  setTimeout(() => {
+    void pullRemoteBackupOnce()
+  }, 6_000)
+
+  const timer = setInterval(() => {
+    void pullRemoteBackupOnce()
+  }, PUSH_INTERVAL_MS)
+  if (typeof timer.unref === 'function') timer.unref()
+}
 
 /** Плановые отправки: сразу после старта и раз в 10 минут. В песочнице — no-op. */
 export function startRemoteBackupPush(): void {

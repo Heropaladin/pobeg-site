@@ -28,6 +28,14 @@ export async function register(): Promise<void> {
       } catch (error) {
         console.error('[db-backup] стартовая рутина упала:', error)
       }
+      try {
+        // Песочница: тянем снапшот прода в db/remote-backups/ (реверс-бэкап).
+        // В проде это no-op — там работает пуш (см. remote-backup.ts).
+        const { startRemoteBackupPull } = await import('@/lib/server/remote-backup')
+        startRemoteBackupPull()
+      } catch (error) {
+        console.error('[remote-backup] пул-рутина упала:', error)
+      }
     })()
   }, 0)
 }

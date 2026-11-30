@@ -7,12 +7,30 @@
 // Он НИКОГДА не удаляет и не переименовывает — данные не трогаются в принципе.
 //
 // Использование: bun db-schema-sync.mjs <source.db> <target.db>
+//   (или node db-schema-sync.mjs … — рантайм определяется автоматически)
 //   source — база из деплой-пакета (схема всегда свежая, prisma db push при сборке)
 //   target — постоянная база проде (переживает деплои)
 // Скрипт всегда завершается с кодом 0: сбой синка не должен валить старт.
 
 import fs from 'fs'
-import { Database } from 'bun:sqlite'
+
+// ── Два рантайма: bun:sqlite в образе есть всегда, но подстрахуемся node ─────
+// API совместимы (prepare/run/get/all/exec/close), отличается только конструктор
+// и имя опции read-only (bun: readonly, node: readOnly).
+let openDatabase
+try {
+  const bunSqlite = await import('bun:sqlite')
+  // ВАЖНО: bun:sqlite падает («bad parameter») на ПУСТОМ объекте опций —
+  // передаём второй аргумент только когда он реально нужен.
+  openDatabase = (p, opts = {}) =>
+    opts.readonly ? new bunSqlite.Database(p, { readonly: true }) : new bunSqlite.Database(p)
+  console.log('[db-schema-sync] рантайм: bun:sqlite')
+} catch {
+  const { DatabaseSync } = await import('node:sqlite')
+  // node:sqlite так же не терпит пустых/undefined опций — передаём только по нужде
+  openDatabase = (p, opts = {}) => (opts.readonly ? new DatabaseSync(p, { readOnly: true }) : new DatabaseSync(p))
+  console.log('[db-schema-sync] рантайм: node:sqlite')
+}
 
 const args = process.argv.slice(2)
 const sourcePath = args[0]
@@ -32,12 +50,12 @@ const INTERNAL = new Set(['sqlite_sequence', 'sqlite_stat1', 'sqlite_stat4', '_p
 
 let src, dst
 try {
-  src = new Database(sourcePath, { readonly: true })
+  src = openDatabase(sourcePath, { readonly: true })
 } catch (e) {
   finish(`source не открылся (${String(e)}) — пропускаем`)
 }
 try {
-  dst = new Database(targetPath)
+  dst = openDatabase(targetPath)
 } catch (e) {
   finish(`target не открылся (${String(e)}) — пропускаем`)
 }

@@ -3,6 +3,15 @@
 # 配置项
 DIST_DIR="./mini-services-dist"
 
+# ── Рантайм: bun в образе есть, но подстрахуемся node-фолбэком ──
+# Бандлы собраны с --target=node, поэтому работают и под bun, и под node.
+if command -v bun >/dev/null 2>&1; then
+    RUNNER="bun"
+else
+    RUNNER="node"
+    echo "⚠️  bun не найден — mini-services запускаются через node"
+fi
+
 # 存储所有子进程的 PID
 pids=""
 
@@ -84,7 +93,7 @@ main() {
         # 监督循环：服务进程退出（崩溃/异常）→ 记录日志 → 1 秒后重启
         (
             while true; do
-                bun "$file"
+                "$RUNNER" "$file"
                 code=$?
                 echo "🔁 [supervisor] $service_name 退出 (code=$code)，1 秒后自动重启..."
                 sleep 1

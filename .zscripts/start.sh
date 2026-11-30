@@ -92,6 +92,17 @@ if [ -d "/app/python-runtime/site-packages" ]; then
     echo "🐍 已启用部署包内 Python runtime: $(python --version 2>&1)"
 fi
 
+# ── Выбор рантайма: bun есть в образе всегда, но подстрахуемся node-фолбэком ──
+# server.js — стандартный standalone-вход Next (совместим и с bun, и с node);
+# db-schema-sync.mjs сам умеет оба рантайма (bun:sqlite | node:sqlite).
+# Если bun вдруг отсутствует — контейнер всё равно поднимется на node.
+if command -v bun >/dev/null 2>&1; then
+    RUNNER="bun"
+else
+    RUNNER="node"
+    echo "⚠️  bun не найден в PATH — запускаем всё через node"
+fi
+
 # 启动 Next.js 服务器
 if [ -f "./next-service-dist/server.js" ]; then
     echo "🚀 启动 Next.js 服务器..."
@@ -130,7 +141,7 @@ if [ -f "./next-service-dist/server.js" ]; then
         # Достраиваем недостающее и тут — иначе все API отдали бы 500
         # («table does not exist») и health-check не прошёл бы.
         if [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-            bun "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$DB_URL_PATH" \
+            "$RUNNER" "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$DB_URL_PATH" \
                 || echo "⚠️  schema-sync внешней базы завершился с ошибкой (не критично, продолжаем)"
         fi
     else
@@ -169,7 +180,7 @@ if [ -f "./next-service-dist/server.js" ]; then
         # Схема пакета может быть свежее постоянной базы (новые модели Prisma).
         # Достраиваем недостающие таблицы/колонки/индексы — данные не трогаем.
         if [ -f "$PACKAGED_SEED_DB_PATH" ] && [ -f "$RUNTIME_DB_PATH" ]; then
-            bun "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" \
+            "$RUNNER" "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" \
                 || echo "⚠️  schema-sync завершился с ошибкой (не критично, продолжаем)"
         fi
 
@@ -192,8 +203,8 @@ if [ -f "./next-service-dist/server.js" ]; then
         fi
     fi
 
-    # 后台启动 Next.js
-    bun server.js &
+    # 后台启动 Next.js (bun или node — см. RUNNER выше)
+    "$RUNNER" server.js &
     NEXT_PID=$!
     pids="$NEXT_PID"
 
