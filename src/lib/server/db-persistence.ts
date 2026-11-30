@@ -616,6 +616,25 @@ export async function runPersistenceRoutine(): Promise<void> {
     console.error('[db-persistence] докачка контента из сида не удалась:', e instanceof Error ? e.message : e)
   }
 
+  // ── Аварийный пересев: база пережила затирание, а контента в ней НЕТ ────────
+  // Случай песочницы: платформа стёрла workspace, база пересоздалась пустой,
+  // игроки вернулись из бэкапа, а сида-файла из пакета деплоя рядом нет
+  // (в песочнице сид — та же живая база, syncContentFromSeed её пропускает).
+  // Раньше курсы оставались пустыми навсегда («ты удалил хорошие юниты»), теперь
+  // контент восстанавливается из TS-сида: аддитивно, с уважением надгробий.
+  try {
+    const courseCount = await db.course.count()
+    if (courseCount === 0) {
+      const { runContentSeed } = await import('@/lib/server/content-seed')
+      const stats = await runContentSeed(db)
+      console.log(
+        `[db-persistence] база без контента — пересеяно из TS-сида: курсов ${stats.coursesCreated}, юнитов ${stats.unitsCreated}, слов ${stats.wordsCreated}, вопросов ${stats.questionsCreated}, эталонов починено ${stats.answersFixed}`,
+      )
+    }
+  } catch (e) {
+    console.error('[db-persistence] аварийный пересев не удался:', e instanceof Error ? e.message : e)
+  }
+
   if (restored) return // база заменена файлом — ждём перезапуск сервера
 
   try {
