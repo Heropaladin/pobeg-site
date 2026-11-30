@@ -130,6 +130,8 @@ function listSnapshots(): SnapshotFile[] {
   const dirs = [...mirrorDirs()]
   // Каталог часовых бэкапов рядом с живой базой (db/backups/)
   dirs.push(path.join(path.dirname(path.resolve(ACTIVE_DB)), 'backups'))
+  // И бэкап-подкаталоги зеркал (зеркало может жить рядом со старой папкой backups)
+  dirs.push(...mirrorDirs().map((d) => path.join(d, 'backups')))
   for (const dir of dirs) {
     try {
       if (!fs.existsSync(dir)) continue
@@ -157,6 +159,14 @@ function sidecarWipe(file: string): void {
       // не было
     }
   }
+}
+
+// Нормализация для матчинга надгробий: регистр и двойные пробелы не важны
+function normKey(s: string): string {
+  return String(s ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
 }
 
 /** Целостно скопировать файл-снапшот в живой путь (atomically, с очисткой WAL-хвостов). */
@@ -251,12 +261,45 @@ async function bootstrapIfLost(): Promise<boolean> {
 //   - надгробия ContentTombstone сида добавляются в живую базу: они запрещают
 //     жить и контенту сида, и старым копиям (healContent вычищает сразу).
 // Данные игроков (PlayerStats, булочки, чаты, лягушки…) не трогаются НИКОГДА.
-async function syncContentFromSeed(): Promise<{ courses: number; units: number; tombstones: number }> {
-  const res = { courses: 0, units: 0, tombstones: 0 }
+async function syncContentFromSeed(): Promise<{ courses: number; units: number; tombstones: number; tombstonesRemoved: number }> {
+  const res = { courses: 0, units: 0, tombstones: 0, tombstonesRemoved: 0 }
   const seed = seedPath()
   if (!seed) return res
   const client = openClient(seed)
   try {
+    // ── Разрешения на воскрешение: сид ГОСПОДСТВУЕТ над старыми надгробиями ──
+    // Если владелец вернул контент (юниты 9-12 и т.п.), в живой базе могли остаться
+    // старые надгробия «удалено навсегда» прошлых эпох — они вычистили бы только что
+    // привезённые юниты на этапе healContent. Сид — самое свежее решение владельца:
+    // всё, что в нём ЕСТЬ, обязано жить, и надгробия на это содержимое снимаются.
+    try {
+      const seedCourses = await client.course.findMany({ select: { id: true, name: true, units: { select: { title: true } } } })
+      const protectedCourseNames = new Set<string>()
+      const protectedUnitKeys = new Set<string>()
+      for (const c of seedCourses) {
+        protectedCourseNames.add(normKey(c.name))
+        for (const u of c.units) {
+          protectedUnitKeys.add(`${c.id}|${normKey(u.title)}`)
+          protectedUnitKeys.add(`${normKey(c.name)}|${normKey(u.title)}`)
+        }
+      }
+      const liveTs = await db.contentTombstone.findMany()
+      for (const t of liveTs) {
+        const isProtected =
+          (t.kind === 'course' && protectedCourseNames.has(normKey(t.title))) ||
+          (t.kind === 'unit' &&
+            (protectedUnitKeys.has(`${t.courseId}|${normKey(t.title)}`) ||
+              (!!t.courseName && protectedUnitKeys.has(`${normKey(t.courseName)}|${normKey(t.title)}`))))
+        if (isProtected) {
+          await db.contentTombstone.delete({ where: { id: t.id } }).catch(() => {})
+          res.tombstonesRemoved++
+          console.log(`[db-persistence] снято устаревшее надгробие (контент возвращён владельцем): «${t.title}»`)
+        }
+      }
+    } catch (e) {
+      console.error('[db-persistence] сверка надгробий с сидом не удалась:', e instanceof Error ? e.message : e)
+    }
+
     // Надгробия сида → в живую базу (присоединяемый журнал, безопасно)
     try {
       const liveTs = await db.contentTombstone.findMany({ select: { kind: true, courseId: true, courseName: true, unitId: true, title: true } })
@@ -609,8 +652,8 @@ export async function runPersistenceRoutine(): Promise<void> {
   // Докачка контента из сида пакета (только недостающее, игроки не трогаются)
   try {
     const synced = await syncContentFromSeed()
-    if (synced.courses || synced.units || synced.tombstones) {
-      console.log(`[db-persistence] докачка контента из сида: курсов ${synced.courses}, юнитов ${synced.units}, надгробий ${synced.tombstones}`)
+    if (synced.courses || synced.units || synced.tombstones || synced.tombstonesRemoved) {
+      console.log(`[db-persistence] докачка контента из сида: курсов ${synced.courses}, юнитов ${synced.units}, надгробий +${synced.tombstones}/-${synced.tombstonesRemoved}`)
     }
   } catch (e) {
     console.error('[db-persistence] докачка контента из сида не удалась:', e instanceof Error ? e.message : e)

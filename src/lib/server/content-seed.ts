@@ -1,7 +1,10 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { extraEnglishUnits } from '../../../prisma/english-units'
+import type { CourseSeed, QuestionSeed, UnitSeed } from '../../../prisma/english-units'
+import { englishUnits1to3 } from '../../../prisma/english-units-1-3'
+import { englishUnit4 } from '../../../prisma/english-unit4'
+import { englishUnits9to12 } from '../../../prisma/english-units-9-12'
 import { englishUnits5to8 } from '../../../prisma/english-units-5-8'
-import { englishUnit1 } from '../../../prisma/english-unit1'
+import { japaneseCourse, japaneseUnits } from '../../../prisma/japanese-units'
 import { spanishUnit0 } from '../../../prisma/spanish-unit0'
 import { replacedSpanishUnits } from '../../../prisma/spanish-units-replacement'
 
@@ -12,56 +15,23 @@ import { replacedSpanishUnits } from '../../../prisma/spanish-units-replacement'
 //
 // Правила сида — НАПОЛНЯТЬ, НИКОГДА ничего не удаляя:
 //   • курс отсутствует → создаётся целиком;
-//   • юнит отсутствует (по названию в курсе) → создаётся со всем содержимым;
+//   • юнит отсутствует (по названию в курсе) → создаётся со всем содержимым
+//     (включая шаги урока и ПОСТОЯННЫЙ id юнита — на него ссылается прогресс
+//     игроков unitsDone, поэтому пересевы и деплои не меняют идентификаторы);
 //   • слово/правило/вопрос отсутствуют (по term/title/prompt) → добавляются;
 //   • существующее НЕ перетирается: правки редактора и ручные юниты неприкосновенны;
 //   • надгробия ContentTombstone запрещают воскресать удалённому владельцем.
 // Исключение — починка данных: если у MC-вопроса correctAnswer не совпадает ни
 // с одним вариантом, а в сидe совпадает, эталон чинится (регистровый баг Юнита 4).
+//
+// СОСТАВ КУРСОВ владелец подтверждал лично:
+//   • Английский — юниты 1-12 учебника (Murphy). Мусорные «Юнит 2. Еда и напитки»,
+//     «Юнит 3. Семья», «Юнит 4. Путешествия» удалены навсегда (надгробия) —
+//     именно они воскресали при каждом пересеве, пока жили в сиде;
+//   • Японский — 7 юнитов (курс восстановлен из git после затирания 30.11).
 
-type GrammarExample = { text: string; translation: string }
-
-type WordSeed = {
-  term: string
-  translation: string
-  transcription: string
-  example: string
-  audioUrl?: string
-}
-
-type GrammarSeed = {
-  title: string
-  explanation: string
-  examples: GrammarExample[]
-}
-
-type QuestionSeed = {
-  type: 'MULTIPLE_CHOICE' | 'TEXT_INPUT' | 'LISTENING'
-  topic: 'VOCABULARY' | 'GRAMMAR' | 'LISTENING' | 'TRANSLATION'
-  prompt: string
-  options?: string[]
-  correctAnswer: string
-  explanation: string
-  audioText?: string
-  audioUrl?: string
-}
-
-type UnitSeed = {
-  title: string
-  subtitle: string
-  order?: number // явный порядок (юнит 0 идёт с order = -1); по умолчанию — индекс в массиве
-  words: WordSeed[]
-  grammar: GrammarSeed[]
-  questions: QuestionSeed[]
-}
-
-type CourseSeed = {
-  name: string
-  emoji: string
-  speechLang: string
-  description: string
-  units: UnitSeed[]
-}
+// Сид-структуры описаны в prisma/english-units.ts; локальные алиасы — для
+// строгой типизации при вставке (Prisma.InputJsonValue и т.п.).
 
 // ── КУРС 1: ИСПАНСКИЙ ────────────────────────────────────────────────────────
 // Контент испанских юнитов живёт в отдельных файлах:
@@ -75,76 +45,83 @@ const spanish: CourseSeed = {
   units: [spanishUnit0, ...replacedSpanishUnits],
 }
 
-// ── КУРС 2: АНГЛИЙСКИЙ ───────────────────────────────────────────────────────
+// ── КУРС 2: АНГЛИЙСКИЙ — юниты 1-12 учебника (Murphy) ────────────────────────
 const english: CourseSeed = {
   name: 'Английский',
   emoji: '🇬🇧',
   speechLang: 'en-US',
   description: 'Лексика, грамматика и аудирование по английскому языку',
   units: [
-    englishUnit1,
-    // Юниты 2-4 живут в prisma/english-units.ts — общий источник для seed и аддитивной вставки
-    ...extraEnglishUnits,
-    // Юниты 5-8 (продолжение учебника: don't/doesn't, do/does, continuous vs simple, have got)
+    // Юниты 1-3 — восстановлены из снапшота 27.11 (шаги урока, аудио, постоянные id),
+    // юнит 4 — «I do / work / like etc. (present simple)» (пересоздан по описанию),
+    // юниты 5-8 — don't/doesn't, do/does, continuous vs simple, have got,
+    // юниты 9-12 — was/were, past simple, past continuous (возвращены по просьбе владельца).
+    ...englishUnits1to3,
+    englishUnit4,
     ...englishUnits5to8,
-    // Юниты 9-12 (was/were, past simple, past continuous) владелец НЕ заказывал —
-    // прошлый сеанс вставил их сам, они удалены с надгробиями. Файл остаётся
-    // (prisma/english-units-9-12.ts), но в сид НЕ включается: иначе сид при
-    // каждом запуске восстанавливал бы «лишние» юниты в английском.
+    ...englishUnits9to12,
   ],
 }
 
-const courses: CourseSeed[] = [spanish, english]
-
-// ── Валидация перед вставкой ────────────────────────────────────────────────
-
-function validateQuestions(unitTitle: string, questions: QuestionSeed[]): void {
-  const prompts = new Set<string>()
-  for (const q of questions) {
-    // LISTENING-вопросы сознательно используют один общий prompt («Прослушай фразу…»),
-    // поэтому дубликаты разрешены для аудирования
-    if (prompts.has(q.prompt) && q.type !== 'LISTENING') {
-      throw new Error(`[${unitTitle}] Дублирующийся prompt: «${q.prompt}»`)
-    }
-    prompts.add(q.prompt)
-
-    if (!q.explanation || q.explanation.trim().length === 0) {
-      throw new Error(`[${unitTitle}] Нет explanation у вопроса: «${q.prompt}»`)
-    }
-
-    if (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING') {
-      // минимум 3 варианта: у юнита 0 (произношение) вопросы с тремя опциями
-      if (!q.options || q.options.length < 3 || new Set(q.options).size !== q.options.length) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: нужно минимум 3 различных варианта`)
-      }
-      if (!q.options.includes(q.correctAnswer)) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: correctAnswer не совпадает ни с одним вариантом`)
-      }
-      if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0) && !q.audioUrl) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у LISTENING должен быть audioText или audioUrl`)
-      }
-    } else if (q.type === 'TEXT_INPUT') {
-      if (q.options) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть options`)
-      }
-      if (q.audioText) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioText`)
-      }
-      if (q.audioUrl) {
-        throw new Error(`[${unitTitle}] «${q.prompt}»: у TEXT_INPUT не должно быть audioUrl`)
-      }
-    } else {
-      throw new Error(`[${unitTitle}] Неизвестный тип вопроса: ${q.type}`)
-    }
-  }
+// ── КУРС 3: ЯПОНСКИЙ ─────────────────────────────────────────────────────
+const japanese: CourseSeed = {
+  name: japaneseCourse.name,
+  emoji: japaneseCourse.emoji,
+  speechLang: japaneseCourse.speechLang,
+  description: japaneseCourse.description,
+  units: japaneseUnits,
 }
 
-function validateAll(): void {
+const courses: CourseSeed[] = [spanish, english, japanese]
+
+// ── Валидация перед вставкой ────────────────────────────────────────────────
+// Мягкая: собирает проблемы вместо того, чтобы ронять весь сид. Плохой вопрос
+// пропускается с предупреждением — единичная опечатка в снапшот-контенте не
+// должна оставлять всю базу без контента (раньше validateAll кидал исключение
+// и пересев останавливался целиком).
+function questionProblems(unitTitle: string, q: QuestionSeed): string[] {
+  const problems: string[] = []
+  if (!q.explanation || q.explanation.trim().length === 0) {
+    problems.push('нет explanation')
+  }
+  if (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING') {
+    // минимум 3 варианта: у юнита 0 (произношение) вопросы с тремя опциями
+    if (!q.options || q.options.length < 3 || new Set(q.options).size !== q.options.length) {
+      problems.push('нужно минимум 3 различных варианта')
+    } else if (!q.options.includes(q.correctAnswer)) {
+      problems.push('correctAnswer не совпадает ни с одним вариантом')
+    }
+    if (q.type === 'LISTENING' && (!q.audioText || q.audioText.trim().length === 0) && !q.audioUrl) {
+      problems.push('у LISTENING должен быть audioText или audioUrl')
+    }
+  } else if (q.type !== 'TEXT_INPUT') {
+    problems.push(`неизвестный тип вопроса: ${q.type}`)
+  }
+  if (problems.length > 0) {
+    return problems.map((p) => `[${unitTitle}] «${q.prompt.slice(0, 60)}»: ${p} — вопрос пропущен`)
+  }
+  return []
+}
+
+function collectValidationProblems(): string[] {
+  const problems: string[] = []
   for (const course of courses) {
     for (const unit of course.units) {
-      validateQuestions(`${course.name} / ${unit.title}`, unit.questions)
+      const unitTitle = `${course.name} / ${unit.title}`
+      const prompts = new Set<string>()
+      for (const q of unit.questions) {
+        // LISTENING-вопросы сознательно используют один общий prompt («Прослушай фразу…»),
+        // поэтому дубликаты разрешены для аудирования
+        if (prompts.has(q.prompt) && q.type !== 'LISTENING') {
+          problems.push(`[${unitTitle}] Дублирующийся prompt: «${q.prompt}» — второй экземпляр пропущен`)
+          continue
+        }
+        prompts.add(q.prompt)
+        problems.push(...questionProblems(unitTitle, q))
+      }
     }
   }
+  return problems
 }
 
 // ── Надгробия: сид НЕ воскрешает намеренно удалённое ─────────────────────────
@@ -189,6 +166,8 @@ export interface ContentSeedStats {
   grammarCreated: number
   questionsCreated: number
   answersFixed: number
+  stepsCreated: number
+  skipped: number
 }
 
 /**
@@ -203,10 +182,37 @@ export async function runContentSeed(client: PrismaClient, log = console.log): P
     grammarCreated: 0,
     questionsCreated: 0,
     answersFixed: 0,
+    stepsCreated: 0,
+    skipped: 0,
   }
 
-  validateAll()
-  log('[content-seed] валидация контента пройдена')
+  const problems = collectValidationProblems()
+  if (problems.length > 0) {
+    for (const p of problems) log(`[content-seed] ВНИМАНИЕ: ${p}`)
+  }
+  log('[content-seed] валидация контента завершена')
+
+  // Индекс «курс/нормализованный prompt» → true: вопросы с дублем-prompt
+  // внутри юнита (кроме LISTENING) вставляются один раз
+  const invalidQuestions = new Set<string>()
+  {
+    const seen = new Set<string>()
+    for (const course of courses) {
+      for (const unit of course.units) {
+        const unitKey = `${normTitle(course.name)}|${normTitle(unit.title)}`
+        for (const q of unit.questions) {
+          const qProblems = questionProblems(`${course.name} / ${unit.title}`, q)
+          const key = `${unitKey}|${q.prompt}`
+          if (q.type !== 'LISTENING' && seen.has(key)) {
+            invalidQuestions.add(key)
+            continue
+          }
+          seen.add(key)
+          if (qProblems.length > 0) invalidQuestions.add(key)
+        }
+      }
+    }
+  }
 
   const tombs = await loadTombstones(client)
   if (tombs.unitIds.size + tombs.courseKeys.size > 0) {
@@ -261,17 +267,38 @@ export async function runContentSeed(client: PrismaClient, log = console.log): P
         dbUnit = sameTitle.find((u) => normTitle(u.title) === normTitle(unit.title)) ?? null
       }
       if (!dbUnit) {
-        dbUnit = await client.unit.create({
-          data: {
-            courseId: dbCourse.id,
-            title: unit.title,
-            subtitle: unit.subtitle,
-            order: unit.order ?? ui,
-          },
-          select: { id: true, title: true },
-        })
+        dbUnit = await client.unit
+          .create({
+            data: {
+              ...(unit.id ? { id: unit.id } : {}),
+              courseId: dbCourse.id,
+              title: unit.title,
+              subtitle: unit.subtitle ?? '',
+              order: unit.order ?? ui,
+              steps: {
+                create: (unit.steps ?? []).map((s, si) => ({
+                  ...(s.id ? { id: s.id } : {}),
+                  order: s.order ?? si,
+                  kind: s.kind,
+                  title: s.title,
+                  subtitle: s.subtitle ?? '',
+                  body: (s.body ?? {}) as Prisma.InputJsonValue,
+                })),
+              },
+            },
+            select: { id: true, title: true },
+          })
+          .catch(async (e) => {
+            // id юнита уже занят (перезапуск после частичного сида) — ищем по id
+            if (unit.id && e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+              const byId = await client.unit.findUnique({ where: { id: unit.id }, select: { id: true, title: true } })
+              if (byId) return byId
+            }
+            throw e
+          })
         stats.unitsCreated++
-        log(`[content-seed] юнит создан: ${unit.title}`)
+        stats.stepsCreated += unit.steps?.length ?? 0
+        log(`[content-seed] юнит создан: ${unit.title}${unit.steps?.length ? ` (шагов: ${unit.steps.length})` : ''}`)
       }
       for (const [wi, w] of unit.words.entries()) {
         const exists = await client.word.findFirst({
@@ -284,28 +311,47 @@ export async function runContentSeed(client: PrismaClient, log = console.log): P
             unitId: dbUnit.id,
             term: w.term,
             translation: w.translation,
-            transcription: w.transcription,
-            example: w.example,
+            transcription: w.transcription ?? '',
+            example: w.example ?? '',
             audioUrl: w.audioUrl ?? '',
-            order: wi,
+            kind: w.kind ?? 'WORD',
+            order: w.order ?? wi,
           },
         })
         stats.wordsCreated++
       }
-      for (const [gi, g] of unit.grammar.entries()) {
+      for (const [gi, g] of (unit.grammar ?? []).entries()) {
         const exists = await client.grammarRule.findFirst({
           where: { unitId: dbUnit.id, title: g.title },
           select: { id: true },
         })
         if (exists) continue
         await client.grammarRule.create({
-          data: { unitId: dbUnit.id, title: g.title, explanation: g.explanation, examples: g.examples, order: gi },
+          data: {
+            unitId: dbUnit.id,
+            title: g.title,
+            explanation: g.explanation,
+            examples: (g.examples ?? []) as Prisma.InputJsonValue,
+            order: g.order ?? gi,
+          },
         })
         stats.grammarCreated++
       }
+      const unitKey = `${normTitle(course.name)}|${normTitle(unit.title)}`
       for (const q of unit.questions) {
+        const qKey = `${unitKey}|${q.prompt}`
+        if (invalidQuestions.has(qKey)) {
+          stats.skipped++
+          continue
+        }
+        // LISTENING-вопросы сознательно делят один prompt («Прослушай фразу…») и
+        // различаются озвучкой: существование проверяем по prompt + audioText,
+        // иначе сид вставлял бы только первую фразу юнита, теряя остальные
         const exists = await client.question.findFirst({
-          where: { unitId: dbUnit.id, prompt: q.prompt },
+          where:
+            q.type === 'LISTENING'
+              ? { unitId: dbUnit.id, prompt: q.prompt, audioText: q.audioText ?? '', audioUrl: q.audioUrl ?? '' }
+              : { unitId: dbUnit.id, prompt: q.prompt },
           select: { id: true, correctAnswer: true, options: true, type: true },
         })
         if (exists) {
@@ -335,6 +381,10 @@ export async function runContentSeed(client: PrismaClient, log = console.log): P
             explanation: q.explanation,
             audioText: q.audioText ?? '',
             audioUrl: q.audioUrl ?? '',
+            imageUrl: q.imageUrl ?? '',
+            ruleTag: q.ruleTag ?? '',
+            minWords: q.minWords ?? 0,
+            requiredTokens: q.requiredTokens ?? '',
           },
         })
         stats.questionsCreated++

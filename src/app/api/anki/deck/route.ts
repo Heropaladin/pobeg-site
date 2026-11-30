@@ -9,11 +9,14 @@ import { db } from '@/lib/db'
 // ─── Экспорт колоды для Anki (.apkg) ─────────────────────────────────────────
 // POST /api/anki/deck { courseName, wordIds: string[] } → файл .apkg.
 //
-// Формат .apkg — zip-архив с двумя файлами:
+// Формат .apkg — zip-архив с тремя сущностями:
 //   • collection.anki2 — SQLite-база Anki (schema 11): таблицы col/notes/cards;
-//   • media — JSON-карта медиафайлов (у нас пустая: {}).
+//   • media — JSON-карта «порядковый номер в архиве → имя файла»;
+//   • сами медиафайлы под именами «0», «1», «2»…
 // Колода создаётся с подколодой на каждый выбранный юнит (юнит = «топик» в Anki),
-// карточка — базовый шаблон «Слово → Перевод (+пример)».
+// карточка — базовый шаблон «Слово → Перевод (+пример)». Если у слова есть свой
+// аудиофайл (audioUrl), файл кладётся в колоду и карточка получает [sound:…]:
+// при показе ответа Anki сам проигрывает озвучку.
 //
 // SQLite открывается в том рантайме, где живёт сервер: в проде это Bun
 // (bun:sqlite), в дев-сервере — Node 24 (node:sqlite). Оба дают одинаковый файл.
@@ -65,6 +68,36 @@ function sha1Hex(value: string): string {
   return createHash('sha1').update(value, 'utf8').digest('hex')
 }
 
+// ── Медиа: аудиофайлы слов → в архив колоды ────────────────────────────
+const AUDIO_EXT_SET = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm', '.flac'])
+
+interface MediaEntry {
+  fileName: string // имя внутри Anki (напр. «01-look-theres-chris-a1b2c3d4.mp3»)
+  bytes: Uint8Array
+}
+
+/** Прочитать аудиофайл слова из public/ (audioUrl — публичный путь «/audio/…»). */
+function readWordAudio(audioUrl: string): MediaEntry | null {
+  try {
+    if (!audioUrl || !audioUrl.startsWith('/')) return null
+    const clean = decodeURIComponent(audioUrl.split('?')[0])
+    if (clean.includes('..')) return null // обход каталогов — не пропускаем
+    const ext = path.extname(clean).toLowerCase()
+    if (!AUDIO_EXT_SET.has(ext)) return null
+    const publicDir = path.resolve(process.cwd(), 'public')
+    const full = path.resolve(publicDir, '.' + clean)
+    if (!full.startsWith(publicDir + path.sep)) return null
+    const bytes = readFileSync(full)
+    if (bytes.length === 0) return null
+    // Имя: базовое + короткий хеш содержимого (одинаковые файлы дедуплицируются)
+    const base = path.basename(clean, ext).replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 80) || 'audio'
+    const hash = createHash('sha1').update(bytes).digest('hex').slice(0, 8)
+    return { fileName: `${base}-${hash}${ext}`, bytes: new Uint8Array(bytes) }
+  } catch {
+    return null // файла нет (например, пропал при перезаливке) — карточка без звука
+  }
+}
+
 // Имя подколоды не должно содержать «::» — это разделитель уровней в Anki
 function sanitizeDeckName(name: string): string {
   return String(name ?? '')
@@ -99,15 +132,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Не выбрано ни одного слова' }, { status: 400 })
     }
 
-    // Слова выбранных id, сгруппированные по юнитам (юнит → подколода)
+    // Слова выбранных id, сгруппированные по юнитам (юнит → подколода).
+    // PHRASE-карточки (фразы вокабуляра) тоже идут в колоду: у юнита 1 английского
+    // это все слова и именно на них висят аудиофайлы — колода без них теряла бы звук.
     const words = await db.word.findMany({
-      where: { id: { in: wordIds }, kind: { not: 'PHRASE' } },
+      where: { id: { in: wordIds } },
       orderBy: [{ unit: { order: 'asc' } }, { order: 'asc' }],
       select: {
         term: true,
         translation: true,
         transcription: true,
         example: true,
+        audioUrl: true,
         unit: { select: { title: true, subtitle: true } },
       },
     })
@@ -309,13 +345,21 @@ export async function POST(req: NextRequest) {
 
     let noteId = nowMs
     const esc = (s: string) => String(s ?? '').replace(/¶/g, '')
+    // Медиа-файлы колоды: имя файла → байты (одинаковые аудио дедуплицируются по имени-хешу)
+    const mediaByName = new Map<string, Uint8Array>()
     for (const [title, group] of byUnit) {
       const did = deckIdByUnit.get(title) as number
       for (const w of group.words) {
         noteId += 1
         const term = esc(w.term.trim())
         const translation = esc(String(w.translation ?? '').split('|').map((t) => t.trim()).filter(Boolean).join(' / '))
-        const extraParts = [w.transcription?.trim(), w.example?.trim()].filter(Boolean)
+        const extraParts = [w.transcription?.trim(), w.example?.trim()].filter(Boolean) as string[]
+        // Своя озвучка: файл уезжает в колоду, карточка проигрывает его при показе ответа
+        const audio = readWordAudio(w.audioUrl ?? '')
+        if (audio) {
+          mediaByName.set(audio.fileName, audio.bytes)
+          extraParts.push(`[sound:${audio.fileName}]`)
+        }
         const extra = esc(extraParts.join('\n'))
         const guid = sha1Hex(`${term}::${translation}`).slice(0, 10)
         const csum = parseInt(sha1Hex(term).slice(0, 8), 16)
@@ -332,13 +376,23 @@ export async function POST(req: NextRequest) {
     }
     sqlite.close()
 
-    // ── Zip: collection.anki2 + media ──
+    // ── Zip: collection.anki2 + медиафайлы + карта media ──
     const collectionBytes = new Uint8Array(readFileSync(dbFile))
     rmSync(tmpDir, { recursive: true, force: true })
-    const zipped = zipSync({
+    // Формат Anki: медиафайлы лежат в архиве под именами «0», «1», «2»…,
+    // а файл media — JSON «порядковый номер → настоящее имя файла».
+    const zipParts: Record<string, Uint8Array | [Uint8Array, { level: number }]> = {
       'collection.anki2': [collectionBytes, { level: 6 }],
-      media: strToU8('{}'),
-    })
+    }
+    const mediaMap: Record<string, string> = {}
+    let mediaIndex = 0
+    for (const [fileName, bytes] of mediaByName) {
+      mediaMap[String(mediaIndex)] = fileName
+      zipParts[String(mediaIndex)] = [bytes, { level: 0 }]
+      mediaIndex += 1
+    }
+    zipParts.media = strToU8(JSON.stringify(mediaMap))
+    const zipped = zipSync(zipParts)
 
     const safeName = courseName.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'deck'
     return new NextResponse(new Uint8Array(zipped), {

@@ -21,8 +21,9 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         title: true,
         subtitle: true,
         words: {
-          // PHRASE-карточки (фразы вокабуляра) — не словарные слова: в колоду не идём
-          where: { kind: { not: 'PHRASE' } },
+          // В браузер слов идут ВСЕ слова юнита, включая фразы-карточки вокабуляра
+          // (kind: PHRASE): у юнита 1 английского это единственные слова, и именно
+          // на них висят аудиофайлы — они должны уезжать в колоду Anki со звуком.
           orderBy: [{ order: 'asc' }],
           select: {
             id: true,
@@ -30,6 +31,7 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
             translation: true,
             transcription: true,
             example: true,
+            audioUrl: true, // свой аудиофайл — уедет в колоду Anki как [sound:]
           },
         },
       },

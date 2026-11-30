@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { api } from '@/lib/api'
 import type { CourseWordsDto } from '@/lib/types'
 import { pluralRu } from '@/lib/player'
-import { BookMarked, Download, Loader2 } from 'lucide-react'
+import { BookMarked, Download, Loader2, Volume2 } from 'lucide-react'
 
 interface WordsDeckDialogProps {
   open: boolean
@@ -104,6 +104,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
           </DialogTitle>
           <DialogDescription>
             Отметьте слова или целые юниты и скачайте колоду для Anki (.apkg).
+            Слова со значком динамика уедут в колоду вместе со своей озвучкой.
           </DialogDescription>
         </DialogHeader>
 
@@ -170,7 +171,15 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                             >
                               <Checkbox checked={on} onCheckedChange={(v) => toggleWord(w.id, v === true)} aria-label={`Слово: ${w.term}`} />
                               <span className="min-w-0 flex-1">
-                                <span className="block truncate text-sm font-bold text-gray-800">{w.term}</span>
+                                <span className="flex items-center gap-1.5">
+                                  <span className="min-w-0 truncate text-sm font-bold text-gray-800">{w.term}</span>
+                                  {w.audioUrl && (
+                                    <Volume2
+                                      className="h-3.5 w-3.5 shrink-0 text-teal-500"
+                                      aria-label="С озвучкой — аудио уедет в колоду Anki"
+                                    />
+                                  )}
+                                </span>
                                 <span className="block truncate text-xs text-gray-500">
                                   {w.translation.split('|').map((t) => t.trim()).filter(Boolean).join(' / ')}
                                 </span>

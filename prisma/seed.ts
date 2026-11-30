@@ -36,7 +36,8 @@ async function main(): Promise<void> {
   console.log(`Создано юнитов:      ${stats.unitsCreated}`)
   console.log(`Добавлено слов:      ${stats.wordsCreated}`)
   console.log(`Добавлено правил:    ${stats.grammarCreated}`)
-  console.log(`Добавлено вопросов:  ${stats.questionsCreated}`)
+  console.log(`Добавлено вопросов:  ${stats.questionsCreated} (пропущено валидацией: ${stats.skipped})`)
+  console.log(`Добавлено шагов:     ${stats.stepsCreated}`)
   console.log(`Починено эталонов:   ${stats.answersFixed}`)
 
   const courseRows = await prisma.course.findMany({

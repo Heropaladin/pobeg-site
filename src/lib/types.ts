@@ -43,6 +43,7 @@ export interface CourseWordRow {
   translation: string
   transcription: string
   example: string
+  audioUrl: string // путь к своему аудиофайлу ('' — озвучки нет, TTS в колоду не пишем)
 }
 
 // Ответ GET /api/courses/[id]/words: слова курса, сгруппированные по юнитам

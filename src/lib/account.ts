@@ -197,7 +197,10 @@ export async function syncAccountOnLaunch(): Promise<AccountSyncResult | null> {
   const before = usePlayer.getState().profile.id
 
   try {
-    const res = await api.authAccount({ ...auth, mode: 'login' })
+    // playerId текущего устройства передаём, чтобы сервер слил гостевой профиль
+    // этого устройства с аккаунтом (пока база была потеряна, устройство могло
+    // наиграть «двойника» с тем же именем — теперь он вольётся в аккаунт)
+    const res = await api.authAccount({ ...auth, mode: 'login', playerId: before })
     useAuthState.getState().setAuth(auth)
     await adoptIdentity(res)
     return {
