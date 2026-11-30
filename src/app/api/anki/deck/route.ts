@@ -381,7 +381,7 @@ export async function POST(req: NextRequest) {
     rmSync(tmpDir, { recursive: true, force: true })
     // Формат Anki: медиафайлы лежат в архиве под именами «0», «1», «2»…,
     // а файл media — JSON «порядковый номер → настоящее имя файла».
-    const zipParts: Record<string, Uint8Array | [Uint8Array, { level: number }]> = {
+    const zipParts: Record<string, Uint8Array | [Uint8Array, { level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 }]> = {
       'collection.anki2': [collectionBytes, { level: 6 }],
     }
     const mediaMap: Record<string, string> = {}

@@ -85,6 +85,36 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
       if (variant === 'dialog') onOpenChange?.(false)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Не удалось выполнить вход'
+      // «Профиль уже привязан к аккаунту «…»» при РЕГИСТРАЦИИ: это не тупик, а
+      // рабочая ситуация — устройство сейчас играет под чужим серверным профилем.
+      // Раньше показывали ошибку и ждали, пока человек догадается нажать
+      // «Начать с чистого профиля», а потом заново вводить имя и пароль. Теперь
+      // делаем это сами за один клик: отвязываем устройство (старый аккаунт
+      // остаётся на сервере — вход по имени и паролю) и сразу создаём аккаунт
+      // с введёнными данными на новом чистом профиле.
+      if (msg.includes('привязан') && mode === 'create') {
+        setBoundBlocked(true)
+        const previousUsername = /«([^»]+)»/.exec(msg)?.[1] ?? ''
+        try {
+          startFreshProfile()
+          const res = await authenticate({ username, password, mode: 'link' })
+          toast({
+            title: `Аккаунт «${res.username}» создан на чистом профиле`,
+            description: previousUsername
+              ? `Предыдущий аккаунт «${previousUsername}» остался на сервере — войти в него можно по имени и паролю через «Войти».`
+              : 'Прогресс нового профиля хранится на сервере и доступен с любого устройства.',
+          })
+          setUsername('')
+          setPassword('')
+          setBoundBlocked(false)
+          if (variant === 'dialog') onOpenChange?.(false)
+        } catch (e2) {
+          const msg2 = e2 instanceof Error ? e2.message : 'Не удалось создать аккаунт'
+          setError(msg2)
+          if (msg2.includes('привязан')) setBoundBlocked(true)
+        }
+        return
+      }
       setError(msg)
       if (msg.includes('привязан')) setBoundBlocked(true)
     } finally {

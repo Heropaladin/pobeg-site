@@ -55,6 +55,80 @@ function seedPath(): string | null {
   return null
 }
 
+// ── Удалённые бэкапы прод-базы (прод → песочница → пакет деплоя) ────────────
+// Прод каждые 10 минут отправляет снапшот своей базы в песочницу
+// (src/lib/server/remote-backup.ts + src/app/api/system/remote-backup).
+// Песочница хранит его в workspace (db/remote-backups/), а workspace платформа
+// возит с каждым деплоем — значит свежий прод-бэкап ЕСТЬ В ПАКЕТЕ нового
+// контейнера. При потере живой базы прод разворачивает его ПЕРВЫМ, до сида:
+// так игроки, аккаунты и пароли прод-эпохи переживают перезаливку.
+function remoteBackupDirs(): string[] {
+  const projectRoot = process.env.NEXT_PROJECT_ROOT || process.cwd()
+  return [
+    path.join(process.cwd(), 'db', 'remote-backups'),
+    path.join(projectRoot, 'db', 'remote-backups'),
+  ]
+}
+
+interface RemoteBackupFile {
+  path: string
+  mtime: number
+}
+
+function listRemoteBackups(): RemoteBackupFile[] {
+  const files: RemoteBackupFile[] = []
+  for (const dir of remoteBackupDirs()) {
+    try {
+      if (!fs.existsSync(dir)) continue
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith('.db.gz')) continue
+        const full = path.join(dir, f)
+        try {
+          files.push({ path: full, mtime: fs.statSync(full).mtimeMs })
+        } catch {
+          // исчез между readdir и stat — не критично
+        }
+      }
+    } catch {
+      // каталог не читается — пропускаем
+    }
+  }
+  return files.sort((a, b) => b.mtime - a.mtime)
+}
+
+/** Развернуть свежий прод-бэкап (.db.gz) во временный .db и вернуть его путь. */
+async function materializeRemoteBackup(): Promise<string | null> {
+  const newest = listRemoteBackups()[0]
+  if (!newest) return null
+  try {
+    const { gunzipSync } = await import('zlib')
+    const plain = gunzipSync(fs.readFileSync(newest.path))
+    const tmp = `${ACTIVE_DB}.remote-restore-${process.pid}.tmp`
+    fs.writeFileSync(tmp, plain)
+    // Быстрая проверка, что внутри действительно SQLite
+    const probe = openClient(tmp)
+    try {
+      await probe.$queryRawUnsafe(`SELECT COUNT(*) as n FROM PlayerStats`)
+    } catch {
+      console.error('[db-persistence] прод-бэкап не читается как SQLite:', newest.path)
+      await probe.$disconnect().catch(() => {})
+      try {
+        fs.unlinkSync(tmp)
+      } catch {
+        // не критично
+      }
+      return null
+    } finally {
+      await probe.$disconnect().catch(() => {})
+    }
+    console.log(`[db-persistence] найден прод-бэкап в пакете: ${path.basename(newest.path)}`)
+    return tmp
+  } catch (e) {
+    console.error('[db-persistence] разворачивание прод-бэкапа не удалось:', e instanceof Error ? e.message : e)
+    return null
+  }
+}
+
 function openClient(file: string): PrismaClient {
   return new PrismaClient({ datasourceUrl: `file:${file}` })
 }
@@ -219,6 +293,18 @@ async function bootstrapIfLost(): Promise<boolean> {
     console.warn('[db-persistence] файла живой базы нет — восстанавливаю из снапшота/сида')
     const snapshots = listSnapshots().filter((s) => path.resolve(s.path) !== path.resolve(ACTIVE_DB))
     if (snapshots.length > 0) return copySnapshotToLive(snapshots[0].path)
+    // Прод-бэкап из пакета ценнее сида: это состояние прода на момент прошлого
+    // деплоя (игроки, аккаунты, пароли), а сид — срез песочницы.
+    const remote = await materializeRemoteBackup()
+    if (remote) {
+      const ok = await copySnapshotToLive(remote)
+      try {
+        fs.unlinkSync(remote)
+      } catch {
+        // не критично
+      }
+      if (ok) return true
+    }
     if (seed) return copySnapshotToLive(seed)
     return false
   }
@@ -247,6 +333,16 @@ async function bootstrapIfLost(): Promise<boolean> {
   }
   const snapshots = listSnapshots().filter((s) => path.resolve(s.path) !== path.resolve(ACTIVE_DB))
   if (snapshots.length > 0) return copySnapshotToLive(snapshots[0].path)
+  const remote = await materializeRemoteBackup()
+  if (remote) {
+    const ok = await copySnapshotToLive(remote)
+    try {
+      fs.unlinkSync(remote)
+    } catch {
+      // не критично
+    }
+    if (ok) return true
+  }
   if (seed) return copySnapshotToLive(seed)
   return false
 }
@@ -737,6 +833,16 @@ export async function runPersistenceRoutine(): Promise<void> {
     }
   } catch (e) {
     console.error('[db-persistence] аварийный пересев не удался:', e instanceof Error ? e.message : e)
+  }
+
+  // Плановая отправка прод-базы в песочницу (no-op вне прода). ВАЖНО: запускаем
+  // ДО раннего return после бутстрапа — иначе в восстановленном контейнере прод
+  // никогда не начал бы отправлять свои бэкапы.
+  try {
+    const { startRemoteBackupPush } = await import('@/lib/server/remote-backup')
+    startRemoteBackupPush()
+  } catch (e) {
+    console.error('[db-persistence] пушер прод-бэкапов не запустился:', e instanceof Error ? e.message : e)
   }
 
   if (restored) return // база заменена файлом — ждём перезапуск сервера
