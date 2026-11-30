@@ -12,6 +12,8 @@ import { db } from '@/lib/db'
 // GET ?playerId=X → {
 //   friends: [ { …, unread } ],          — друзья (unread: непрочитанные сообщения от него)
 //   friendCount,
+//   jopas: [ { …, unread } ],            — список «Жопа» (личный, без подтверждений)
+//   jopaOnline,                          — сколько из «Жопы» сейчас онлайн (для значка на пилюле)
 //   others: [ { …, unread } ],           — НЕ-друзья с непрочитанными сообщениями:
 //                                          писать можно любому игроку, так что
 //                                          непрочитанное приходит и не от друга
@@ -25,6 +27,8 @@ import { db } from '@/lib/db'
 //   decline  { requestId }             — отклонить входящую заявку
 //   cancel   { requestId }             — отозвать СВОЮ исходящую заявку
 //   remove   { friendId }              — удалить друга (обе ссылки)
+//   jopaAdd    { friendId? | username? } — добавить в список «Жопа» (без подтверждения)
+//   jopaRemove { friendId }            — убрать из списка «Жопа»
 
 // Нормализация логина — как normalizeUsernameClient на клиенте. Дублируем локально:
 // god-mode.ts — клиентский zustand-модуль, тянуть его в серверный роут нельзя.
@@ -90,8 +94,9 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [links, incoming, outgoing] = await Promise.all([
+    const [links, jopaLinks, incoming, outgoing] = await Promise.all([
       db.friendLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
+      db.jopaLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
       db.friendRequest.findMany({
         where: { toId: playerId },
         orderBy: { createdAt: 'asc' },
@@ -105,16 +110,21 @@ export async function GET(req: NextRequest) {
     ])
 
     const friendIds = links.map((l) => l.friendId)
-    const [rows, unreadRows, unreadAllRows] = await Promise.all([
+    const jopaIds = jopaLinks.map((l) => l.jopaId)
+    const [rows, jopaRows, unreadRows, unreadAllRows] = await Promise.all([
       friendIds.length
         ? db.playerStats.findMany({ where: { id: { in: friendIds } }, select: PLAYER_SELECT })
+        : Promise.resolve([] as PlayerRow[]),
+      jopaIds.length
+        ? db.playerStats.findMany({ where: { id: { in: jopaIds } }, select: PLAYER_SELECT })
         : Promise.resolve([] as PlayerRow[]),
       db.friendMessage.groupBy({
         by: ['fromId'],
         where: { toId: playerId, readAt: null, fromId: { in: friendIds } },
         _count: { _all: true },
       }),
-      // Непрочитанные от ВСЕХ (включая не-друзей): разность даст «others»
+      // Непрочитанные от ВСЕХ (включая не-друзей): разность даст «others»,
+      // а прямое вхождение — unread у строк «Жопы»
       db.friendMessage.groupBy({
         by: ['fromId'],
         where: { toId: playerId, readAt: null },
@@ -124,7 +134,10 @@ export async function GET(req: NextRequest) {
 
     const byId = new Map(rows.map((r) => [r.id, r]))
     const unreadByFriend = new Map(unreadRows.map((u) => [u.fromId, u._count._all]))
+    const unreadByAny = new Map(unreadAllRows.map((u) => [u.fromId, u._count._all]))
     const nowMs = Date.now()
+    const byPresence = (a: { online: boolean; lastSeen: string }, b: { online: boolean; lastSeen: string }) =>
+      Number(b.online) - Number(a.online) || Date.parse(b.lastSeen) - Date.parse(a.lastSeen)
 
     // Битые ссылки (профиль друга удалён god-режимом) молча пропускаем
     const friends = links
@@ -132,11 +145,15 @@ export async function GET(req: NextRequest) {
       .filter((r): r is PlayerRow => Boolean(r))
       .map((r) => playerDto(r, nowMs, unreadByFriend.get(r.id) ?? 0))
       // Сначала те, кто онлайн, затем по свежести последнего визита
-      .sort(
-        (a, b) =>
-          Number(b.online) - Number(a.online) ||
-          Date.parse(b.lastSeen) - Date.parse(a.lastSeen),
-      )
+      .sort(byPresence)
+
+    // ── Список «Жопа»: та же карточка, что у друзей (онлайн/активность/unread) ──
+    const jopaRowById = new Map(jopaRows.map((r) => [r.id, r]))
+    const jopas = jopaIds
+      .map((id) => jopaRowById.get(id))
+      .filter((r): r is PlayerRow => Boolean(r))
+      .map((r) => playerDto(r, nowMs, unreadByAny.get(r.id) ?? 0))
+      .sort(byPresence)
 
     // НЕ-друзья с непрочитанными сообщениями (в чате можно писать любому игроку):
     // чтобы «динь-дон» о новом сообщении работал и для не-друзей, отдаём их
@@ -161,6 +178,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       friends,
       friendCount: friends.length,
+      jopas,
+      jopaOnline: jopas.filter((j) => j.online).length,
       others,
       incoming: incoming.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.from, nowMs) })),
       outgoing: outgoing.map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString(), player: playerDto(r.to, nowMs) })),
@@ -269,6 +288,33 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    // ── Список «Жопа»: добавить/убрать (без заявок и подтверждений) ─────────
+    if (action === 'jopaAdd') {
+      const target = await resolveTarget(body, playerId)
+      if ('error' in target) return target.error
+      const t = target.player
+      if (t.id === playerId) {
+        return NextResponse.json({ error: 'Себя в список «Жопа» не добавить' }, { status: 400 })
+      }
+      await db.jopaLink.upsert({
+        where: { playerId_jopaId: { playerId, jopaId: t.id } },
+        create: { playerId, jopaId: t.id },
+        update: {}, // уже в списке — идемпотентно
+      })
+      return NextResponse.json({
+        ok: true,
+        jopa: playerDto(t, nowMs),
+        message: `«${t.name}» в списке «Жопа»`,
+      })
+    }
+
+    if (action === 'jopaRemove') {
+      const jopaId = String(body.friendId ?? '').trim()
+      if (!jopaId) return NextResponse.json({ error: 'friendId обязателен' }, { status: 400 })
+      await db.jopaLink.deleteMany({ where: { playerId, jopaId } })
+      return NextResponse.json({ ok: true })
+    }
+
     // ── Принять входящую заявку ───────────────────────────────────────────────
     if (action === 'accept') {
       const requestId = String(body.requestId ?? '').trim()
@@ -320,7 +366,7 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json(
-      { error: 'Неизвестное действие (action: request | accept | decline | cancel | remove)' },
+      { error: 'Неизвестное действие (action: request | accept | decline | cancel | remove | jopaAdd | jopaRemove)' },
       { status: 400 },
     )
   } catch (e) {
@@ -344,4 +390,55 @@ async function acceptRequest(playerId: string, requestId: string, friend: Player
     .catch(() => undefined)
   await db.friendRequest.deleteMany({ where: { id: requestId } })
   return NextResponse.json({ ok: true, friend: playerDto(friend, nowMs), message: `${friend.name} теперь в друзьях` })
+}
+
+// Найти цель по id (клик в списке — надёжнее) или по логину (ручной ввод).
+// Общая для «заявка в друзья» и «добавить в Жопу». Возвращает либо игрока,
+// либо готовый NextResponse с ошибкой.
+async function resolveTarget(
+  body: Record<string, unknown>,
+  playerId: string,
+): Promise<{ player: PlayerRow } | { error: NextResponse }> {
+  const friendId = String(body.friendId ?? '').trim()
+  if (friendId) {
+    const target = await db.playerStats.findUnique({ where: { id: friendId }, select: PLAYER_SELECT })
+    if (!target) {
+      return { error: NextResponse.json({ error: 'Игрок не найден' }, { status: 404 }) }
+    }
+    return { player: target }
+  }
+
+  const username = normalizeUsername(String(body.username ?? ''))
+  if (!username) {
+    return { error: NextResponse.json({ error: 'Укажите логин друга' }, { status: 400 }) }
+  }
+  const me = await db.playerStats.findUnique({
+    where: { id: playerId },
+    select: { id: true, username: true },
+  })
+  if (!me) {
+    return { error: NextResponse.json({ error: 'Профиль не найден' }, { status: 404 }) }
+  }
+  if (me.username && normalizeUsername(me.username) === username) {
+    return { error: NextResponse.json({ error: 'Это ваш собственный логин' }, { status: 400 }) }
+  }
+  // 1) Точное совпадение после нормализации (логины в БД хранятся нормализованными)
+  const exact = await db.playerStats.findUnique({ where: { username }, select: PLAYER_SELECT })
+  if (exact) return { player: exact }
+  // 2) Фолбэк: ищем без учёта регистра (профилей в базе немного)
+  const candidates = await db.playerStats.findMany({
+    where: { username: { not: null } },
+    select: PLAYER_SELECT,
+    take: 1000,
+  })
+  const fallback = candidates.find((c) => normalizeUsername(c.username ?? '') === username) ?? null
+  if (!fallback) {
+    return {
+      error: NextResponse.json(
+        { error: `Игрок с логином «${String(body.username ?? '').trim()}» не найден` },
+        { status: 404 },
+      ),
+    }
+  }
+  return { player: fallback }
 }

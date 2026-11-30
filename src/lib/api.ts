@@ -559,6 +559,10 @@ export const api = {
     json<{
       friends: FriendDto[]
       friendCount: number
+      // Список «Жопа»: личный, без подтверждений (та же карточка, что у друзей)
+      jopas: FriendDto[]
+      // Сколько из «Жопы» онлайн — значок пилюли «знакомы?» меняется на ЖОПА-бейдж
+      jopaOnline: number
       // НЕ-друзья с непрочитанными сообщениями: писать можно любому игроку,
       // так что непрочитанное может прийти и не от друга (для «динь-дона»)
       others: FriendDto[]
@@ -599,6 +603,23 @@ export const api = {
     json<{ ok: boolean }>('/api/player/friends', {
       method: 'POST',
       body: JSON.stringify({ playerId, action: 'remove', friendId }),
+    }),
+
+  // ── Список «Жопа» ─────────────────────────────────────────────────────────
+
+  // Добавить в «Жопу»: по id игрока (клик в списке) или по логину (ручной ввод).
+  // Без заявок и подтверждений — добавил сам, и всё.
+  jopaAdd: (data: { playerId: string; friendId?: string; username?: string }) =>
+    json<{ ok: boolean; jopa: FriendDto; message: string }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ ...data, action: 'jopaAdd' }),
+    }),
+
+  // Убрать из «Жопы»
+  jopaRemove: (playerId: string, friendId: string) =>
+    json<{ ok: boolean }>('/api/player/friends', {
+      method: 'POST',
+      body: JSON.stringify({ playerId, action: 'jopaRemove', friendId }),
     }),
 
   // Чат с другом: последние 100 сообщений (markRead — гасит бейдж непрочитанного).
@@ -714,6 +735,7 @@ export interface ChatMessageDto {
 // Строка «Все игроки» панели «знакомы?» — статус + флаги и состояние заявки
 export interface PlayerListItem extends Omit<FriendDto, 'unread'> {
   isFriend: boolean // уже в списке друзей у этого игрока
+  isJopa: boolean // игрок в моём списке «Жопа»
   isTest: boolean // тестовый профиль (god-режим) — помечаем серым чипом
   requestState: 'none' | 'sent' | 'received' // заявка: отправлена мной / пришла от него / нет
 }

@@ -42,8 +42,8 @@ const ACTIVITY_ICONS: Record<string, string> = {
 // «звенят» дважды — в самой ленте звучит короткий тихий «тик» (sfx.notifySoft).
 let activeChatPeerId: string | null = null
 
-// Свёрнутый режим панели (localStorage): видно ТОЛЬКО список друзей, а окно
-// сжимается до размера, где помещаются все друзья (2 друга — на 2 друга).
+// Свёрнутый режим панели (localStorage): видно ТОЛЬКО «Друзья» и «Жопы», а окно
+// сжимается до размера, где помещаются все строки (2 строки — на 2 строки).
 const COMPACT_KEY = 'galina:friends-compact'
 
 function readCompactPreference(): boolean {
@@ -101,11 +101,12 @@ export interface FriendsBadge {
   online: number
   requests: number
   unread: number
+  jopaOnline: number // сколько из списка «Жопа» сейчас онлайн — значок пилюли меняется на ЖОПА-бейдж
   incomingNames: string // имена авторов входящих заявок (для тоста)
 }
 
 export function useFriendsBadge(playerId: string): FriendsBadge {
-  const [badge, setBadge] = useState<FriendsBadge>({ online: 0, requests: 0, unread: 0, incomingNames: '' })
+  const [badge, setBadge] = useState<FriendsBadge>({ online: 0, requests: 0, unread: 0, jopaOnline: 0, incomingNames: '' })
   const prevRef = useRef<{
     requests: number
     unreadByFriend: Record<string, number>
@@ -117,8 +118,10 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
     if (!playerId) return
     let alive = true
     const tick = () => {
-      // В фоне не опрашиваем: вкладка всё равно не видна
-      if (document.visibilityState !== 'visible') return
+      // Опрашиваем И В ФОНЕ: сообщение должно «дзвякать» звуком, даже когда
+      // открыта другая вкладка (браузер сам притормозит таймер — звук всё равно дойдёт;
+      // тосты невидимой вкладке не мешают). Плюс раз в видимой вкладке — мгновенный
+      // дотик по visibilitychange (обработчик ниже).
       api
         .friends(playerId)
         .then((res) => {
@@ -126,7 +129,9 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
           // «others» — НЕ-друзья с непрочитанными сообщениями (писать можно любому
           // игроку, так что и непрочитанное приходит не только от друзей)
           const others = res.others ?? []
+          const jopas = res.jopas ?? []
           const online = res.friends.filter((f) => f.online).length
+          const jopaOnline = jopas.filter((j) => j.online).length
           const unread =
             res.friends.reduce((sum, f) => sum + (f.unread || 0), 0) +
             others.reduce((sum, p) => sum + (p.unread || 0), 0)
@@ -182,16 +187,18 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
           prevRef.current = {
             requests,
             unreadByFriend: Object.fromEntries(
-              [...res.friends, ...others].map((f) => [f.id, f.unread || 0]),
+              [...res.friends, ...others, ...jopas].map((f) => [f.id, f.unread || 0]),
             ),
             primed: true,
           }
-          setBadge({ online, requests, unread, incomingNames: names })
+          setBadge({ online, requests, unread, jopaOnline, incomingNames: names })
         })
         .catch(() => undefined) // сеть моргнула — следующий тик повторит
     }
     tick()
-    const timer = window.setInterval(tick, 15_000)
+    // Каждые 6 секунд — сообщения долетают до «динь-дона» не позже 6 секунд
+    // после отправки (в фоне браузер притормозит — но не потеряет)
+    const timer = window.setInterval(tick, 6_000)
     // Приняли/отклонили заявку в панели — бейдж на пилюле обновляется немедленно
     const onForce = () => tick()
     window.addEventListener('galina:friends-badge-refresh', onForce)
