@@ -106,7 +106,10 @@ const ROUTINE_KEY = '__galinaRemoteBackupPush'
 // забирает пакет деплоя (build-скрипт копирует каталог в standalone) — и новый
 // контейнер прода при старте восстанавливает игроков ИЗ НЕГО (db-persistence).
 const PULL_ROUTINE_KEY = '__galinaRemoteBackupPull'
-const KEEP_PULLS = 6
+// 24 снапшота с интервалом 10 минут = 4 часа истории прода. Раньше держали 6
+// (час): если деплои шли подряд дольше часа, к моменту сборки пакета в
+// db/remote-backups/ могло не остаться ни одного свежего снапшота.
+const KEEP_PULLS = 24
 
 function pruneLocalPulls(dir: string): void {
   try {
@@ -129,6 +132,9 @@ function pruneLocalPulls(dir: string): void {
 
 async function pullRemoteBackupOnce(): Promise<boolean> {
   if (process.env.NODE_ENV === 'production') return false // в проде не тянем сами себя
+  // ВАЖНО: любые неудачи логируем. Раньше catch молча глотал ВСЁ — песочница
+  // месяцами не получала прод-бэкапы, и никто об этом не знал, пока деплой
+  // не поднимал прод на чистом сиде и не стирал игроков.
   try {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), PUSH_TIMEOUT_MS)
@@ -142,15 +148,23 @@ async function pullRemoteBackupOnce(): Promise<boolean> {
       clearTimeout(timer)
     }
     if (!res.ok) {
-      // прод ещё не задеплоен / не поднят — тихо, это норма до первого успеха
+      // прод ещё не задеплоен / не поднят — это норма до первого успеха,
+      // но раз в 10 минут в логе это не помешает
+      console.warn(`[remote-backup] прод не отдал снапшот: HTTP ${res.status}`)
       return false
     }
     const raw = Buffer.from(await res.arrayBuffer())
-    if (raw.length === 0 || raw.length > 40 * 1024 * 1024) return false
+    if (raw.length === 0 || raw.length > 40 * 1024 * 1024) {
+      console.warn(`[remote-backup] снапшот прода подозрительного размера: ${raw.length} байт — пропущен`)
+      return false
+    }
     const { gunzipSync } = await import('zlib')
     const plain = gunzipSync(raw)
     const magic = Buffer.from('SQLite format 3\0', 'utf8')
-    if (plain.length < 100 || !plain.subarray(0, 16).equals(magic)) return false
+    if (plain.length < 100 || !plain.subarray(0, 16).equals(magic)) {
+      console.warn('[remote-backup] снапшот прода не похож на SQLite — пропущен')
+      return false
+    }
 
     const dir = path.join(process.cwd(), 'db', 'remote-backups')
     fs.mkdirSync(dir, { recursive: true })
@@ -162,8 +176,8 @@ async function pullRemoteBackupOnce(): Promise<boolean> {
       `[remote-backup] песочница забрала снапшот прод-базы: ${path.basename(target)} (${Math.round(raw.length / 1024)} КБ gz)`,
     )
     return true
-  } catch {
-    // сеть/таймаут — прода может не быть неделями, молча ждём
+  } catch (e) {
+    console.warn('[remote-backup] пулл не удался:', e instanceof Error ? e.message : e)
     return false
   }
 }

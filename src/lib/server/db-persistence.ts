@@ -285,28 +285,50 @@ async function copySnapshotToLive(snapshot: string): Promise<boolean> {
 
 // ── Бутстрап: живой файл отсутствует или не читается ───────────────────────────
 // Платформа при перезаливке проекта может стереть файл базы. Тогда живая база
-// восстанавливается ЦЕЛИКОМ из самого свежего валидного снапшота; если снапшотов
-// нет — из сида, приехавшего в пакете деплоя (db/custom.db внутри пакета).
+// восстанавливается ЦЕЛИКОМ из лучшего доступного источника:
+//   НА ПРОДЕ — прод-бэкап из пакета деплоя (db/remote-backups/) ПЕРВЫМ: это
+//   состояние прода на момент прошлого деплоя (игроки, аккаунты, пароли).
+//   Зеркала и сид — только фолбэки: в /tmp-зеркалах могут лежать копии чужих
+//   эпох, а сид — срез песочницы без прогресса прода. Раньше порядок был
+//   «зеркала → прод-бэкап → сид», и затирание игроков повторялось каждый деплой.
+//   В ПЕСОЧНИЦЕ — наоборот: локальные зеркала роднее (собственные данные),
+//   прод-бэкап песочнице чужой.
+function isProdRuntime(): boolean {
+  return process.env.NODE_ENV === 'production'
+}
+
+async function applyRemoteBackup(): Promise<boolean> {
+  const remote = await materializeRemoteBackup()
+  if (!remote) return false
+  const ok = await copySnapshotToLive(remote)
+  try {
+    fs.unlinkSync(remote)
+  } catch {
+    // не критично
+  }
+  return ok
+}
+
+async function applyBestSnapshot(): Promise<boolean> {
+  const snapshots = listSnapshots().filter((s) => path.resolve(s.path) !== path.resolve(ACTIVE_DB))
+  if (snapshots.length === 0) return false
+  return copySnapshotToLive(snapshots[0].path)
+}
+
 async function bootstrapIfLost(): Promise<boolean> {
   const seed = seedPath()
+  const restoreSeed = (): Promise<boolean> => (seed ? copySnapshotToLive(seed) : Promise.resolve(false))
   if (!fs.existsSync(ACTIVE_DB)) {
     console.warn('[db-persistence] файла живой базы нет — восстанавливаю из снапшота/сида')
-    const snapshots = listSnapshots().filter((s) => path.resolve(s.path) !== path.resolve(ACTIVE_DB))
-    if (snapshots.length > 0) return copySnapshotToLive(snapshots[0].path)
-    // Прод-бэкап из пакета ценнее сида: это состояние прода на момент прошлого
-    // деплоя (игроки, аккаунты, пароли), а сид — срез песочницы.
-    const remote = await materializeRemoteBackup()
-    if (remote) {
-      const ok = await copySnapshotToLive(remote)
-      try {
-        fs.unlinkSync(remote)
-      } catch {
-        // не критично
-      }
-      if (ok) return true
+    if (isProdRuntime()) {
+      // Прод: игроки важнее всего — прод-бэкап из пакета первым делом
+      if (await applyRemoteBackup()) return true
+      if (await applyBestSnapshot()) return true
+      return restoreSeed()
     }
-    if (seed) return copySnapshotToLive(seed)
-    return false
+    if (await applyBestSnapshot()) return true
+    if (await applyRemoteBackup()) return true
+    return restoreSeed()
   }
   // Файл есть, но не читается (битый) — карантин + замена снапшотом/сидом
   try {
@@ -331,20 +353,14 @@ async function bootstrapIfLost(): Promise<boolean> {
   } catch (e) {
     console.error('[db-persistence] не удалось убрать битый файл в карантин:', e instanceof Error ? e.message : e)
   }
-  const snapshots = listSnapshots().filter((s) => path.resolve(s.path) !== path.resolve(ACTIVE_DB))
-  if (snapshots.length > 0) return copySnapshotToLive(snapshots[0].path)
-  const remote = await materializeRemoteBackup()
-  if (remote) {
-    const ok = await copySnapshotToLive(remote)
-    try {
-      fs.unlinkSync(remote)
-    } catch {
-      // не критично
-    }
-    if (ok) return true
+  if (isProdRuntime()) {
+    if (await applyRemoteBackup()) return true
+    if (await applyBestSnapshot()) return true
+    return restoreSeed()
   }
-  if (seed) return copySnapshotToLive(seed)
-  return false
+  if (await applyBestSnapshot()) return true
+  if (await applyRemoteBackup()) return true
+  return restoreSeed()
 }
 
 // ── Докачка контента из сида пакета ───────────────────────────────────────────

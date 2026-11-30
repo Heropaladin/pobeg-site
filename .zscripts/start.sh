@@ -158,7 +158,31 @@ if [ -f "./next-service-dist/server.js" ]; then
         fi
 
         if [ "$RUNTIME_READY" = "1" ] && [ ! -f "$RUNTIME_DB_PATH" ]; then
-            if [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
+            # ── ПРОД-БЭКАПЫ ВАЖНЕЕ СИДА: сначала пробуем снапшот прода ──────────
+            # КРИТИЧЕСКИЙ УРОК 30.11: раньше постоянная база ВСЕГДА создавалась
+            # из сида, и bootstrapIfLost (внутри приложения) видел «здоровый»
+            # файл и НИКОГДА не разворачивал прод-бэкапы из пакета — игроки
+            # терялись при каждом деплое, даже с бэкапами в пакете. Теперь:
+            # если в пакете есть прод-снапшоты — постоянная база поднимается
+            # ИЗ НИХ, и только если снапшотов нет — из сида.
+            NEWEST_REMOTE=""
+            for cand in "$SCRIPT_DIR/next-service-dist/db/remote-backups"/prod-*.db.gz "$SCRIPT_DIR/db/remote-backups"/prod-*.db.gz; do
+                if [ -f "$cand" ]; then
+                    if [ -z "$NEWEST_REMOTE" ] || [ "$cand" -nt "$NEWEST_REMOTE" ]; then
+                        NEWEST_REMOTE="$cand"
+                    fi
+                fi
+            done
+            if [ -n "$NEWEST_REMOTE" ]; then
+                echo "🗄️  Найден прод-снапшот в пакете: $NEWEST_REMOTE — восстанавливаю постоянную базу из него (до сида)"
+                if gunzip -c "$NEWEST_REMOTE" > "$RUNTIME_DB_PATH" 2>/dev/null && head -c 16 "$RUNTIME_DB_PATH" | grep -q "SQLite format 3"; then
+                    echo "✅ База прода восстановлена из прод-снапшота (игроки, аккаунты, пароли — на месте)"
+                else
+                    echo "⚠️  Не удалось развернуть прод-снапшот — удаляю битовую копию, fallback на сид"
+                    rm -f "$RUNTIME_DB_PATH"
+                fi
+            fi
+            if [ ! -f "$RUNTIME_DB_PATH" ] && [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
                 # База прошлых деплоев лежит внутри пакета. Она содержит прогресс
                 # игроков прода — переносим в постоянное хранилище как есть
                 # (WAL/SHM переносим вместе: в -wal могут быть незаписанные данные).

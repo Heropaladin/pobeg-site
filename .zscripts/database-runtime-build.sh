@@ -220,5 +220,47 @@ mkdir -p "$BUILD_DIR/next-service-dist/db"
 rm -f "$BUILD_DIR/next-service-dist/db/custom.db" "$BUILD_DIR/next-service-dist/db/custom.db-wal" "$BUILD_DIR/next-service-dist/db/custom.db-shm"
 cp -f "$TARGET_DB_PATH" "$BUILD_DIR/next-service-dist/db/seed.db" || echo "⚠️  не удалось скопировать сид (не критично)"
 
+# ─── Прод-бэкапы едут В ПАКЕТ деплоя (главная защита игроков от затирания) ────
+# КАК ПРОГРЕСС ПЕРЕЖИВАЕТ ДЕПЛОЙ: песочница каждые 5-10 минут тянет снапшот
+# прода (scripts/pull-prod-backup.sh + src/lib/server/remote-backup.ts) в
+# workspace db/remote-backups/. Здесь мы кладём свежие снапшоты в пакет — и
+# новый контейнер прода при потере базы разворачивает ИГРОКОВ ИЗ НЕГО
+# (db-persistence.ts → materializeRemoteBackup), а не чистый сид.
+#
+# ИСТОРИЯ ПРОБЛЕМЫ: этот блок РАНЬШЕ ВООБЩЕ ОТСУТСТВОВАЛ (хотя комментарии в
+# remote-backup.ts утверждали обратное). Пакет уезжал с одним сидом → каждый
+# деплой поднимал прод с нуля → «каждый раз весь прогресс стирается». Теперь:
+#   1) снапшоты копируются в ДВЕ точки пакета: db/remote-backups/ и
+#      next-service-dist/db/remote-backups/ (второе — cwd запущенного сервера,
+#      именно там их ищет bootstrapIfLost);
+#   2) если снапшоты в workspace есть, но в пакет не легли — СБОРКА ПАДАЕТ:
+#      задеплоить пакет без прод-игроков хуже, чем отложить деплой.
+REMOTE_BACKUPS_SRC="$PROJECT_DIR/db/remote-backups"
+if ls "$REMOTE_BACKUPS_SRC"/prod-*.db.gz >/dev/null 2>&1; then
+    echo "🗄️  Кладём прод-бэкапы в пакет деплоя..."
+    for dest in "$BUILD_DIR/db/remote-backups" "$BUILD_DIR/next-service-dist/db/remote-backups"; do
+        mkdir -p "$dest"
+        # только 6 свежайших (~150 КБ каждый): пакет не раздуваем, история не нужна
+        ls -t "$REMOTE_BACKUPS_SRC"/prod-*.db.gz | head -6 | while IFS= read -r snap; do
+            cp -f "$snap" "$dest/" || true
+        done
+        count=$(ls "$dest"/prod-*.db.gz 2>/dev/null | wc -l || true)
+        echo "  - $dest: $count снапшот(ов)"
+    done
+    # Хард-верификация: прод-бэкапы обязаны доехать до обеих точек пакета
+    for dest in "$BUILD_DIR/db/remote-backups" "$BUILD_DIR/next-service-dist/db/remote-backups"; do
+        if ! ls "$dest"/prod-*.db.gz >/dev/null 2>&1; then
+            echo "❌ прод-бэкапы не попали в пакет ($dest) — деплой стёр бы игроков. Останавливаю сборку."
+            exit 1
+        fi
+    done
+    newest_in_pkg="$(ls -t "$BUILD_DIR/next-service-dist/db/remote-backups"/prod-*.db.gz | head -1)"
+    echo "✅ прод-бэкапы в пакете: свежий — $(basename "$newest_in_pkg")"
+else
+    echo "⚠️  В workspace НЕТ прод-бэкапов (db/remote-backups пуст). Пакет уедет с сидом:"
+    echo "    если у прода сейчас живая база — при следующей перезаливке контейнера"
+    echo "    прогресс игроков будет потерян. Проверь scripts/pull-prod-backup.sh!"
+fi
+
 echo "✅ Сид базы готов"
 ls -lah "$TARGET_DB_DIR" "$BUILD_DIR/next-service-dist/db/"
