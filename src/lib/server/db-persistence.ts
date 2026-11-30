@@ -261,8 +261,15 @@ async function bootstrapIfLost(): Promise<boolean> {
 //   - надгробия ContentTombstone сида добавляются в живую базу: они запрещают
 //     жить и контенту сида, и старым копиям (healContent вычищает сразу).
 // Данные игроков (PlayerStats, булочки, чаты, лягушки…) не трогаются НИКОГДА.
-async function syncContentFromSeed(): Promise<{ courses: number; units: number; tombstones: number; tombstonesRemoved: number }> {
-  const res = { courses: 0, units: 0, tombstones: 0, tombstonesRemoved: 0 }
+async function syncContentFromSeed(): Promise<{
+  courses: number
+  units: number
+  tombstones: number
+  tombstonesRemoved: number
+  stepsHealed: number
+  audioHealed: number
+}> {
+  const res = { courses: 0, units: 0, tombstones: 0, tombstonesRemoved: 0, stepsHealed: 0, audioHealed: 0 }
   const seed = seedPath()
   if (!seed) return res
   const client = openClient(seed)
@@ -402,6 +409,58 @@ async function syncContentFromSeed(): Promise<{ courses: number; units: number; 
       }
       // Курс живёт: докачиваем только недостающие юниты целиком
       for (const u of course.units) {
+        // ── Долечивание деградировавших копий существующих юнитов ────────────
+        // Юнит есть, но это «тонкая» копия эпохи пересева: без шагов урока и с
+        // словами без аудио (деградация при пересоздании базы из старого сида).
+        // Сид — эталон: досыпаем ШАГИ, если их ноль, и АУДИО словам, если его нет.
+        // Ручные правки (тексты, варианты, порядок) по-прежнему не трогаются.
+        if (liveUnitIds.has(u.id) && (u.steps?.length || u.words.some((w) => w.audioUrl))) {
+          try {
+            const live = await db.unit.findUnique({
+              where: { id: u.id },
+              select: { id: true, steps: { select: { id: true } }, words: { select: { id: true, term: true, audioUrl: true } } },
+            })
+            if (live) {
+              // Шаги: в живом юните ноль, в сиде есть — восстанавливаем поток урока
+              if (live.steps.length === 0 && u.steps?.length) {
+                await db.lessonStep
+                  .createMany({
+                    data: u.steps.map((s) => ({
+                      ...(s.id ? { id: s.id } : {}),
+                      unitId: u.id,
+                      order: s.order ?? 0,
+                      kind: s.kind,
+                      title: s.title,
+                      subtitle: s.subtitle ?? '',
+                      body: (s.body ?? {}) as Prisma.InputJsonValue,
+                    })),
+                  })
+                  .catch(() => {})
+                const stepsNow = await db.lessonStep.count({ where: { unitId: u.id } })
+                if (stepsNow > 0) {
+                  res.stepsHealed += stepsNow
+                  console.log(`[db-persistence] юнит «${u.title}»: восстановлено шагов урока — ${stepsNow}`)
+                }
+              }
+              // Аудио: слово существует, но без озвучки, а в сиде она есть
+              let audioHealed = 0
+              for (const w of u.words) {
+                if (!w.audioUrl) continue
+                const liveWord = live.words.find((lw) => lw.term === w.term)
+                if (liveWord && !liveWord.audioUrl) {
+                  await db.word.update({ where: { id: liveWord.id }, data: { audioUrl: w.audioUrl } }).catch(() => {})
+                  audioHealed++
+                }
+              }
+              if (audioHealed > 0) {
+                res.audioHealed += audioHealed
+                console.log(`[db-persistence] юнит «${u.title}»: проставлено аудио словам — ${audioHealed}`)
+              }
+            }
+          } catch (e) {
+            console.error(`[db-persistence] долечивание юнита «${u.title}» не удалось:`, e instanceof Error ? e.message : e)
+          }
+        }
         if (liveUnitIds.has(u.id)) continue
         await db.unit
           .create({
@@ -652,8 +711,10 @@ export async function runPersistenceRoutine(): Promise<void> {
   // Докачка контента из сида пакета (только недостающее, игроки не трогаются)
   try {
     const synced = await syncContentFromSeed()
-    if (synced.courses || synced.units || synced.tombstones || synced.tombstonesRemoved) {
-      console.log(`[db-persistence] докачка контента из сида: курсов ${synced.courses}, юнитов ${synced.units}, надгробий +${synced.tombstones}/-${synced.tombstonesRemoved}`)
+    if (synced.courses || synced.units || synced.tombstones || synced.tombstonesRemoved || synced.stepsHealed || synced.audioHealed) {
+      console.log(
+        `[db-persistence] докачка контента из сида: курсов ${synced.courses}, юнитов ${synced.units}, надгробий +${synced.tombstones}/-${synced.tombstonesRemoved}, шагов долечено ${synced.stepsHealed}, аудио долечено ${synced.audioHealed}`,
+      )
     }
   } catch (e) {
     console.error('[db-persistence] докачка контента из сида не удалась:', e instanceof Error ? e.message : e)
