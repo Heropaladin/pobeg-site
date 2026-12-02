@@ -1,65 +1,42 @@
-import fs from 'fs'
-import path from 'path'
 import { PrismaClient } from '@prisma/client'
 
 /**
- * Единая база данных сервера: ОДИН файл SQLite на окружение.
+ * Единая база данных сервера: внешний PostgreSQL (Supabase).
  *
- * Прод (деплой-пакет): база живёт в /app/data/custom.db — каталог данных
- * контейнера, который создаётся один раз и переживает перезапуски. Если файла
- * ещё нет, при старте сервера он целиком восстанавливается из снапшота или из
- * сида, приехавшего в пакете деплоя (db/custom.db внутри .next/standalone),
- * — см. src/lib/server/db-persistence.ts (bootstrapIfLost).
+ * Подключение — ТОЛЬКО по process.env.DATABASE_URL. Никаких файловых фолбэков,
+ * проверок диска, зеркал и восстановления из локальных бэкапов: данные живут
+ * в Supabase и переживают деплои, пересоздания контейнера и перезапуски.
+ * Именно файловые фолбэки («возьми сид», «подними из снапшота») были причиной
+ * хронических потерь прогресса — этой логики больше нет нигде.
  *
- * Песочница: база живёт в db/custom.db проекта (тот же путь указывает .env).
- *
- * Никаких «зеркал-конкурентов»: остальные копии — только односторонние
- * резервные снапшоты, которые никогда не подливаются в живую базу построчно.
+ * Схема накатывается через `prisma db push` (DIRECT_URL), учебный контент
+ * досеивается аддитивно при пустой базе (см. src/lib/server/db-persistence.ts).
  */
-function isWritableDir(dir: string): boolean {
-  try {
-    fs.mkdirSync(dir, { recursive: true })
-    const probe = path.join(dir, `.write-probe-${process.pid}`)
-    fs.writeFileSync(probe, 'ok')
-    fs.unlinkSync(probe)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function resolveDatabaseUrl(): string {
+export function resolveDatabaseUrl(): string {
   const fromEnv = process.env.DATABASE_URL
-  if (fromEnv) {
-    const rawPath = fromEnv.replace(/^file:/, '')
-    // Явный .env — главный источник (песочница и прод с настроенным окружением).
-    // Файл может отсутствовать (платформа стёрла базу) — путь всё равно берём:
-    // рутина старта восстановит базу по нему из снапшота/сида.
-    if (fs.existsSync(rawPath) || (path.isAbsolute(rawPath) && isWritableDir(path.dirname(rawPath)))) {
-      return fromEnv
-    }
+  if (!fromEnv) {
+    throw new Error(
+      '[db] DATABASE_URL не задан. Внешняя база (Supabase PostgreSQL) обязательна: ' +
+        'пропиши DATABASE_URL (postgresql://…) в .env или в окружении среды запуска.'
+    )
   }
-
-  // Прод: постоянный каталог данных контейнера.
-  if (isWritableDir('/app/data')) return 'file:/app/data/custom.db'
-
-  // Песочница без .env: база внутри проекта.
-  const projectRoot = process.env.NEXT_PROJECT_ROOT || process.cwd()
-  const candidates = [
-    path.join(projectRoot, 'db', 'custom.db'),
-    path.join(process.cwd(), 'db', 'custom.db'),
-    path.join(process.cwd(), 'db', 'seed.db'),
-  ]
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return `file:${candidate}`
+  if (fromEnv.startsWith('file:')) {
+    throw new Error(
+      '[db] DATABASE_URL указывает на файл (file:), а проект работает только с внешней ' +
+        'PostgreSQL-базой. Замени на строку подключения Supabase (postgresql://…).'
+    )
   }
-  return `file:${candidates[0]}`
+  return fromEnv
 }
 
-// Путь к файлу активной базы (без префикса file:). Нужен серверным утилитам
-// (бутстрап, снапшоты), чтобы работать с той же базой, что и клиент.
+/**
+ * Legacy-экспорт для серверных утилит эпохи SQLite. Для внешней БД файла нет —
+ * вернётся ''. Все потребители обязаны воспринимать '' как «файловой базы нет»
+ * и отключать файловые рутины (так теперь и делают remote-backup / db-backup).
+ */
 export function resolvedDatabasePath(): string {
-  return resolveDatabaseUrl().replace(/^file:/, '')
+  const url = process.env.DATABASE_URL ?? ''
+  return url.startsWith('file:') ? url.replace(/^file:/, '') : ''
 }
 
 const globalForPrisma = globalThis as unknown as {
@@ -69,7 +46,7 @@ const globalForPrisma = globalThis as unknown as {
 export const db =
   globalForPrisma.prisma ??
   new PrismaClient({
-    log: process.env.NODE_ENV === 'production' ? ['error'] : ['error'],
+    log: ['error'],
     datasourceUrl: resolveDatabaseUrl(),
   })
 

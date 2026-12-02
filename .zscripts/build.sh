@@ -147,12 +147,25 @@ PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
 
 # 有 Preview 数据库时复制现有数据；没有时直接在部署产物中初始化空库。
 # 模板源码不携带 db/custom.db，不能依赖 dev.sh 必须在 Deploy 前成功运行过。
-PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
-    bash "$SCRIPT_DIR/database-runtime-build.sh"
+# С ВНЕШНЕЙ БАЗОЙ (Supabase PostgreSQL) сид-файл не нужен: данные живут в
+# Supabase, схема накатывается `prisma db push` на этапе сборки — пропускаем.
+if grep -qE '^DATABASE_URL="?postgresql?://' "$NEXTJS_PROJECT_DIR/.env" 2>/dev/null; then
+    echo "🗄️  DATABASE_URL — внешняя PostgreSQL (Supabase): пропускаем database-runtime-build.sh (SQLite-сид не нужен)"
+else
+    PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
+        bash "$SCRIPT_DIR/database-runtime-build.sh"
+fi
 
 # Скрипт аддитивной синхронизации схемы: постоянная база прода достраивается
 # до свежей схемы пакета при каждом запуске (start.sh), без потери данных.
 cp "$SCRIPT_DIR/db-schema-sync.mjs" "$BUILD_DIR/db-schema-sync.mjs"
+
+# Гарантируем .env в standalone-пакете: рантайм прода должен получить
+# DATABASE_URL (Supabase), даже если платформа не задаёт переменные окружения.
+if [ -f "$NEXTJS_PROJECT_DIR/.env" ] && [ -d "$BUILD_DIR/next-service-dist" ]; then
+    cp -f "$NEXTJS_PROJECT_DIR/.env" "$BUILD_DIR/next-service-dist/.env"
+    echo "  - .env скопирован в next-service-dist (внешняя база в пакете деплоя)"
+fi
 
 # 复制 Caddyfile（如果存在）
 if [ -f "Caddyfile" ]; then

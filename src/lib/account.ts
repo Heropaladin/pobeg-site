@@ -27,24 +27,51 @@ const AUTH_KEY = 'galina:auth-v1'
 const GATE_SKIP_KEY = 'galina:auth-gate-skip-v1'
 
 export function getStoredAuth(): StoredAuth | null {
-  try {
-    const raw = window.localStorage.getItem(AUTH_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as StoredAuth
-    if (!parsed || typeof parsed.username !== 'string' || typeof parsed.password !== 'string') return null
-    if (!parsed.username || !parsed.password) return null
-    return { username: parsed.username, password: parsed.password }
-  } catch {
-    return null
+  // Основное хранилище — localStorage; если пара была спасена в sessionStorage
+  // (fallback saveAuth при недоступном localStorage) — читаем оттуда.
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    try {
+      const raw = store.getItem(AUTH_KEY)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as StoredAuth
+      if (!parsed || typeof parsed.username !== 'string' || typeof parsed.password !== 'string') continue
+      if (!parsed.username || !parsed.password) continue
+      return { username: parsed.username, password: parsed.password }
+    } catch {
+      // битая JSON-запись или недоступный store — пробуем следующий
+    }
   }
+  return null
 }
 
-export function saveAuth(auth: StoredAuth): void {
+/**
+ * Сохранить пару входа. НЕ глотаем ошибки молча (раньше при недоступном
+ * localStorage сессия терялась незаметно: страница перезагрузилась —
+ * и игрок внезапно гость). Стратегия:
+ *   1) localStorage — основной (переживает закрытие браузера);
+ *   2) sessionStorage — фолбэк (переживает перезагрузку вкладки);
+ *   3) память стора — последний рубеж (аккаунт жив, пока жива вкладка).
+ * Возвращает true, если пара сохранена на диск, false — только в памяти.
+ */
+export function saveAuth(auth: StoredAuth): boolean {
+  const payload = JSON.stringify({ username: auth.username, password: auth.password })
   try {
-    window.localStorage.setItem(AUTH_KEY, JSON.stringify({ username: auth.username, password: auth.password }))
-  } catch {
-    // localStorage недоступен — аккаунт всё равно работает до перезагрузки страницы
+    window.localStorage.setItem(AUTH_KEY, payload)
+    return true
+  } catch (e) {
+    console.warn('[auth] localStorage недоступен (приватный режим/переполнен) — пробую sessionStorage:', e)
   }
+  try {
+    window.sessionStorage.setItem(AUTH_KEY, payload)
+    console.warn('[auth] вход сохранён в sessionStorage (fallback): после закрытия вкладки потребуется повторный вход')
+    return true
+  } catch (e) {
+    console.error('[auth] не удалось сохранить вход даже в sessionStorage:', e)
+  }
+  // Последний рубеж: держим пару в реактивном сторе — сессия не потеряется,
+  // пока открыта вкладка, а в Настройках видно, что вход не сохранён на диск.
+  useAuthState.getState().setAuth({ username: auth.username, password: auth.password })
+  return false
 }
 
 export function clearAuth(): void {
@@ -90,10 +117,18 @@ export const useAuthState = create<AuthStore>((set) => ({
 
 // Принять серверную личность: если аккаунт принадлежит другому playerId
 // (вход с нового устройства) — переключаем локальный профиль на него.
+// ЗАЩИТА ЛОКАЛЬНЫХ ДАННЫХ: перезаписываем локальный профиль/прогресс ТОЛЬКО
+// по валидному ответу сервера. Ошибка сети, сбой сервера или пустые/чужие
+// данные локальное состояние НЕ трогают — никакой «пересинхронизации в ноль».
 async function adoptIdentity(res: { playerId: string; name: string; avatar: string }): Promise<void> {
   const state = usePlayer.getState()
+  if (!res || typeof res.playerId !== 'string' || res.playerId.length === 0) {
+    // Сервер не смог подтвердить личность — локальный профиль остаётся как был.
+    console.warn('[auth] сервер вернул пустой playerId — локальный профиль не тронут')
+    return
+  }
   const patch: { id?: string; name?: string; avatar?: string } = {}
-  if (res.playerId && res.playerId !== state.profile.id) {
+  if (res.playerId !== state.profile.id) {
     patch.id = res.playerId
     if (res.name) patch.name = res.name
     if (res.avatar) patch.avatar = res.avatar
@@ -103,14 +138,27 @@ async function adoptIdentity(res: { playerId: string; name: string; avatar: stri
   if (Object.keys(patch).length > 0) state.updateProfile(patch)
 
   // Сразу подтягиваем серверный прогресс (XP, бипки, булочки, ранг),
-  // чтобы вкладки показывали данные аккаунта, а не пустой гостевой профиль
+  // чтобы вкладки показывали данные аккаунта, а не пустой гостевой профиль.
   const fresh = usePlayer.getState().profile
   try {
     const server = await api.playerState({ id: fresh.id, name: fresh.name, avatar: fresh.avatar })
-    applyServerStats(server.stats)
-    usePlayer.getState().updateProfile({ name: server.stats.name || fresh.name, avatar: server.stats.avatar || fresh.avatar })
-  } catch {
-    // сервер мог моргнуть — вкладки подтянуты сами при следующем playerState
+    const stats = server?.stats
+    // Пустые или ЧУЖИЕ данные не перезаписывают локальный прогресс:
+    // stats обязаны существовать, быть численными и принадлежать тому же playerId.
+    const statsValid =
+      !!stats &&
+      typeof stats.totalXp === 'number' && Number.isFinite(stats.totalXp) &&
+      typeof stats.id === 'string' && stats.id === fresh.id
+    if (!statsValid) {
+      console.warn('[auth] сервер вернул пустую/чужую статистику — локальный прогресс не перезаписан')
+      return
+    }
+    applyServerStats(stats)
+    usePlayer.getState().updateProfile({ name: stats.name || fresh.name, avatar: stats.avatar || fresh.avatar })
+  } catch (e) {
+    // Сеть/сервер моргнули — оставляем локальные данные как есть; вкладки
+    // подтянутся сами при следующем успешном playerState.
+    console.warn('[auth] серверный прогресс не подтянут (сеть/сервер) — локальные данные сохранены:', e)
   }
 }
 

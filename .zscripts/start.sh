@@ -119,6 +119,27 @@ if [ -f "./next-service-dist/server.js" ]; then
     export PORT=3000
     export HOSTNAME=0.0.0.0
 
+    # ── Внешняя база (Supabase PostgreSQL): высший приоритет ──────────────────
+    # Если в пакете есть .env с postgres-DATABASE_URL — используем ЕГО и не
+    # выполняем НИКАКИЕ файловые рутины ниже: деплой и перезапуск больше не
+    # имеют отношения к данным (они живут в Supabase). Раньше этот скрипт делал
+    # unset DATABASE_URL и поднимал файл/сид — именно это стирало прогресс.
+    PKG_ENV_FILE="$SCRIPT_DIR/next-service-dist/.env"
+    if [ -f "$PKG_ENV_FILE" ]; then
+        PG_URL="$(grep -E '^DATABASE_URL=' "$PKG_ENV_FILE" | head -1 | sed -e 's/^DATABASE_URL=//' -e 's/^"//' -e 's/"$//')"
+        case "$PG_URL" in
+            postgresql://*|postgres://*)
+                export DATABASE_URL="$PG_URL"
+                echo "🗄️  Внешняя база данных (Supabase PostgreSQL) из .env пакета — деплой и перезапуски данные не трогают."
+                ;;
+        esac
+    fi
+
+    case "${DATABASE_URL:-}" in
+        postgresql://*|postgres://*)
+            echo "🗄️  База данных: внешняя PostgreSQL (Supabase) — файловые рутины пропущены."
+            ;;
+        *)
     # ── Выбор базы данных ──
     DB_URL_PATH="${DATABASE_URL#file:}"
     DB_URL_OK=0
@@ -226,6 +247,8 @@ if [ -f "./next-service-dist/server.js" ]; then
             fi
         fi
     fi
+            ;;
+    esac
 
     # 后台启动 Next.js (bun или node — см. RUNNER выше)
     "$RUNNER" server.js &
