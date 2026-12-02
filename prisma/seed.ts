@@ -9,7 +9,12 @@
  * (подробности и правила — в шапке content-seed.ts).
  */
 
-process.env.DATABASE_URL ||= 'file:/home/z/my-project/db/custom.db'
+// Работаем ТОЛЬКО с внешней базой: file:-фолбэк удалён вместе с SQLite-эрой
+// (старый фолбэк на db/custom.db при postgres-провайдере ломал Prisma).
+if (!process.env.DATABASE_URL || !process.env.DATABASE_URL.startsWith('postgresql')) {
+  console.error('[seed] Нужен postgres-DATABASE_URL (Supabase) в .env — сид работает только с внешней базой.')
+  process.exit(1)
+}
 
 import { PrismaClient } from '@prisma/client'
 import { runContentSeed, contentTotals } from '../src/lib/server/content-seed'

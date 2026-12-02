@@ -311,18 +311,30 @@ async function reportDuelToStats(room: Room, winnerSlot: WinnerSlot): Promise<vo
   const p1 = room.players.find((p) => p.slot === 1)
   const p2 = room.players.find((p) => p.slot === 2)
   if (!p1 || !p2) return
-  try {
-    const res = await apiPost('/player/duel', {
-      p1: { id: p1.playerId, name: p1.name, avatar: p1.avatar },
-      p2: { id: p2.playerId, name: p2.name, avatar: p2.avatar },
-      winnerSlot,
-      wager: room.settings.wager,
-    })
-    if (!res.ok) console.error('[duel] stats report failed:', JSON.stringify(res.data))
-    else console.log(`[duel] stats reported code=${room.code} wager=${room.settings.wager}`)
-  } catch (err) {
-    console.error('[duel] stats report error:', err)
+  const body = {
+    p1: { id: p1.playerId, name: p1.name, avatar: p1.avatar },
+    p2: { id: p2.playerId, name: p2.name, avatar: p2.avatar },
+    winnerSlot,
+    wager: room.settings.wager,
   }
+  // Ретраи обязательны: это ЕДИНСТВЕННЫЙ шанс записать итог дуэли (XP, ранг,
+  // ставка, соперничество) в базу. Раньше была одна попытка fire-and-forget —
+  // если Next в момент финиша перезапускался или база моргала, результат
+  // дуэли терялся навсегда, хотя оба игрока его видели на экране.
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const res = await apiPost('/player/duel', body)
+      if (res.ok) {
+        console.log(`[duel] stats reported code=${room.code} wager=${body.wager} (attempt ${attempt})`)
+        return
+      }
+      console.error(`[duel] stats report failed (attempt ${attempt}):`, JSON.stringify(res.data))
+    } catch (err) {
+      console.error(`[duel] stats report error (attempt ${attempt}):`, err)
+    }
+    if (attempt < 5) await new Promise((r) => setTimeout(r, attempt * 2000))
+  }
+  console.error(`[duel] НЕ УДАЛОСЬ записать итог дуэли ${room.code} после 5 попыток — результат потерян`)
 }
 
 async function checkWager(playerId: string, amount: number): Promise<{ ok: boolean; xp?: number }> {

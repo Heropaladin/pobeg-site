@@ -18,10 +18,20 @@
 // отправки… / Прогресс доставлен» (см. components/duel/xp-sync-banner.tsx),
 // состояние живёт в useSyncStatus (sync-status.ts).
 
-import { api } from './api'
+import { ApiError, api } from './api'
 import { applyServerStats, usePlayer, type ServerStats } from './player'
 import { useSyncStatus } from './sync-status'
 import { flushStudyDayQueue, studyQueueSize } from './study-day-queue'
+
+// ─── Классификация ошибок отправки ───────────────────────────────────
+// Сервер ответил 4xx (кроме 429) — отказ по существу: ретрай бессмыслен,
+// событие снимается с очереди (зомби-события больше не ретраятся вечно).
+// Сеть недоступна / 5xx / 429 — временный сбой: событие остаётся в очереди
+// и доставляется при восстановлении (движок тикает раз в секунду).
+function isDefinitiveRejection(e: unknown): boolean {
+  const status = e instanceof ApiError ? e.status : undefined
+  return status !== undefined && status >= 400 && status < 500 && status !== 429
+}
 
 export interface PendingXp {
   id: string // eventId — ключ идемпотентности на сервере (журнал XpEvent)
@@ -97,7 +107,10 @@ export async function refreshServerStatsRetried(maxAttempts = 20): Promise<Serve
       useSyncStatus.getState().setPhase('idle')
       useSyncStatus.getState().pulseDelivered()
       return res.stats
-    } catch {
+    } catch (e) {
+      // Отказ по существу (например, пустой playerId): ретраи не помогут —
+      // раньше цикл крутился все 20 попыток вхолостую
+      if (isDefinitiveRejection(e)) throw e
       useSyncStatus.getState().setPhase('waiting')
       await new Promise((r) => setTimeout(r, 1000))
     }
@@ -121,7 +134,14 @@ export async function sendXpGuaranteed(payload: PendingXp['payload']): Promise<v
     useSyncStatus.getState().setPhase('idle')
     useSyncStatus.getState().pulseDelivered()
     return
-  } catch {
+  } catch (e) {
+    if (isDefinitiveRejection(e)) {
+      // Сервер отказал по существу (невалидный payload): в очередь не кладём —
+      // вечный ретрай отвергнутого события только вешал бы плашку «нет связи»
+      console.warn('[xp-sync] XP отклонён сервером, повторов не будет:', e instanceof Error ? e.message : e)
+      useSyncStatus.getState().setPhase('idle')
+      return
+    }
     // Сеть/сервер недоступны: сохраняем событие (тот же eventId!) и повторяем
     const items = readQueue().filter((x) => x.id !== eventId)
     items.push({ id: eventId, at: new Date().toISOString(), payload })
@@ -187,7 +207,17 @@ async function engineTick(): Promise<void> {
         const rest = readQueue().filter((x) => x.id !== item.id)
         writeQueue(rest)
         reportCounts()
-      } catch {
+      } catch (e) {
+        // Сервер отказал по существу (нет игрока, невалидный payload) — событие
+        // снимается с очереди: раньше такие «зомби» ретраились каждую секунду
+        // вечно, держа плашку «Нет связи» бесконечно.
+        if (isDefinitiveRejection(e)) {
+          writeQueue(readQueue().filter((x) => x.id !== item.id))
+          reportCounts()
+          console.warn('[xp-sync] событие отклонено сервером, снято с очереди:', item.id, e instanceof Error ? e.message : e)
+          continue
+        }
+        // Сеть/5xx/429: сервер не подтвердил — прекращаем тик, повтор через секунду
         failed = true
         break
       }

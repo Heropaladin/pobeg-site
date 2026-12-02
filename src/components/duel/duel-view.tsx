@@ -266,10 +266,9 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     const onOppProgress = (data: unknown) => {
       setOppProgress(data as OpponentProgress)
     }
-    const onOppFinished = (data: unknown) => {
-      const d = data as OpponentProgress
-      setOppProgress((p) => ({ ...p, ...d, finished: true }))
-    }
+    // Примечание: подписка duel:opponentFinished удалена — сервер никогда не
+    // эмитит это событие; факт финиша соперника приходит флагом finished в
+    // duel:opponentProgress. Раньше это был мёртвый контракт.
     const onResults = (data: unknown) => {
       const d = data as DuelResults
       setResults(d)
@@ -313,7 +312,6 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     client.on('duel:countdown', onCountdown)
     client.on('duel:start', onStart)
     client.on('duel:opponentProgress', onOppProgress)
-    client.on('duel:opponentFinished', onOppFinished)
     client.on('duel:results', onResults)
     client.on('duel:opponentLeft', onOppLeft)
     client.on('duel:opponentEmote', onOppEmote)
@@ -373,7 +371,6 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       client.off('duel:countdown', onCountdown)
       client.off('duel:start', onStart)
       client.off('duel:opponentProgress', onOppProgress)
-      client.off('duel:opponentFinished', onOppFinished)
       client.off('duel:results', onResults)
       client.off('duel:opponentLeft', onOppLeft)
       client.off('duel:opponentEmote', onOppEmote)

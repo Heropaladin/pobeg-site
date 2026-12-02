@@ -40,6 +40,33 @@ mkdir -p "$BUILD_DIR"
 echo "📦 安装依赖..."
 bun install
 
+# ─── Внешняя база Supabase PostgreSQL: схема обязана уехать В БАЗУ ДО сборки ──
+# Прода больше не имеет локальной базы — весь рантайм работает с Supabase.
+# Если схему пакета не накатить (prisma db push по DIRECT_URL), прод получит
+# код с новыми моделями при старой схеме: все API отдадут 500 («table does
+# not exist»), health-check провалится, деплой упадёт. Раньше этого шага НЕ
+# БЫЛО — комментарий db-persistence.ts обещал его, но никто не выполнял:
+# схема обновлялась только ручным db push в песочнице. Теперь — всегда, на
+# каждом деплое, до сборки (песочница гарантированно достаётся до Supabase).
+if grep -qE '^DATABASE_URL="?postgresql?://' "$NEXTJS_PROJECT_DIR/.env" 2>/dev/null; then
+    echo "🗄️  Внешняя база Supabase PostgreSQL: накатываем схему пакета (prisma db push)..."
+    push_ok=0
+    for attempt in 1 2 3; do
+        if bun run db:push; then push_ok=1; break; fi
+        echo "⚠️  db push не прошёл (попытка $attempt/3), повтор через 5с..."
+        sleep 5
+    done
+    if [ "$push_ok" != "1" ]; then
+        echo "❌ Не удалось накатить схему в Supabase за 3 попытки — сеть до внешней базы недоступна."
+        echo "   Деплой бессмыслен: прод не сможет работать с базой. Останавливаю сборку."
+        exit 1
+    fi
+else
+    echo "❌ DATABASE_URL в .env не является PostgreSQL (Supabase). Проект работает ТОЛЬКО"
+    echo "   с внешней базой: файловых фолбэков больше нет (db.ts отвергает file:-URL)."
+    exit 1
+fi
+
 # 构建 Next.js 应用
 echo "🔨 构建 Next.js 应用..."
 bun run build
@@ -147,18 +174,8 @@ PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
 
 # 有 Preview 数据库时复制现有数据；没有时直接在部署产物中初始化空库。
 # 模板源码不携带 db/custom.db，不能依赖 dev.sh 必须在 Deploy 前成功运行过。
-# С ВНЕШНЕЙ БАЗОЙ (Supabase PostgreSQL) сид-файл не нужен: данные живут в
-# Supabase, схема накатывается `prisma db push` на этапе сборки — пропускаем.
-if grep -qE '^DATABASE_URL="?postgresql?://' "$NEXTJS_PROJECT_DIR/.env" 2>/dev/null; then
-    echo "🗄️  DATABASE_URL — внешняя PostgreSQL (Supabase): пропускаем database-runtime-build.sh (SQLite-сид не нужен)"
-else
-    PROJECT_DIR="$NEXTJS_PROJECT_DIR" BUILD_DIR="$BUILD_DIR" \
-        bash "$SCRIPT_DIR/database-runtime-build.sh"
-fi
-
-# Скрипт аддитивной синхронизации схемы: постоянная база прода достраивается
-# до свежей схемы пакета при каждом запуске (start.sh), без потери данных.
-cp "$SCRIPT_DIR/db-schema-sync.mjs" "$BUILD_DIR/db-schema-sync.mjs"
+# С внешней базой (Supabase PostgreSQL) сид не нужен: схема накатывается
+# prisma db push в начале сборки, данные живут в Supabase.
 
 # Гарантируем .env в standalone-пакете: рантайм прода должен получить
 # DATABASE_URL (Supabase), даже если платформа не задаёт переменные окружения.

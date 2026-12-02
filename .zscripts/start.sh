@@ -57,30 +57,12 @@ cd "$BUILD_DIR" || exit 1
 
 ls -lah
 
-# ── Постоянная база данных (переживает деплои) ────────────────────────────────
-# История: раньше база уезжала В ПАКЕТЕ и каждый деплой заменял её целиком —
-# игроки и их прогресс терялись при каждом обновлении. Теперь прод работает с
-# ПОСТОЯННОЙ базой: она создаётся один раз (при первом запуске) и больше
-# НИКОГДА не перезаписывается. Деплой обновляет только код; на базу не влияет.
-#
-# Правила выбора базы (в порядке приоритета):
-#   1. DATABASE_URL платформы — ТОЛЬКО если она работоспособна: файл базы
-#      существует, ЛИБО его каталог существует и доступен на запись (платформа
-#      смонтировала том). «Битая» ссылка (например, путь песочницы, которого в
-#      FC нет) игнорируется — раньше из-за неё приложение молча поднималось на
-#      затёртом сид-файле из пакета или не поднималось вовсе.
-#   2. Постоянная база $RUNTIME_DB_PATH (/app/data/custom.db) — создаётся один
-#      раз, деплой её не трогает.
-#   3. Миграция legacy-базы прошлых деплоев ($SCRIPT_DIR/db/custom.db) в
-#      постоянное хранилище — прогресс игроков старых развёртываний сохраняется.
-#   4. Сид из пакета ($SCRIPT_DIR/db/seed.db — собирает database-runtime-build.sh,
-#      содержит схему + аккаунты) — первый запуск / утилизация контейнера.
-#   5. Последний рубеж — копия сида в /tmp/zruntime (записывается всегда).
-
-RUNTIME_DB_DIR="${APP_DATA_DIR:-/app/data}"
-RUNTIME_DB_PATH="$RUNTIME_DB_DIR/custom.db"
-PACKAGED_SEED_DB_PATH="$SCRIPT_DIR/db/seed.db"
-LEGACY_PACKAGED_DB_PATH="$SCRIPT_DIR/db/custom.db"
+# ── База данных: ТОЛЬКО внешняя (Supabase PostgreSQL) ────────────────────────
+# Данные игроков живут в Supabase и не зависят от деплоев/перезапусков.
+# Строка подключения берётся из next-service-dist/.env пакета (кладёт build.sh)
+# и экспортируется ниже. Локальных файловых баз больше НЕТ: ни сидов, ни
+# снапшотов, ни зеркал — история хронических «прогресс стёрся при деплое»
+# закончилась вместе с файловой базой (см. db.ts: file:-URL отвергается).
 
 # Python 依赖在构建阶段安装进部署产物，不复用 Sandbox 的 /home/z/.venv。
 # Next.js 及其启动的子进程都会继承这组路径。
@@ -94,7 +76,7 @@ fi
 
 # ── Выбор рантайма: bun есть в образе всегда, но подстрахуемся node-фолбэком ──
 # server.js — стандартный standalone-вход Next (совместим и с bun, и с node);
-# db-schema-sync.mjs сам умеет оба рантайма (bun:sqlite | node:sqlite).
+# server.js совместим с bun и node: рантайм выбирается ниже.
 # Если bun вдруг отсутствует — контейнер всё равно поднимется на node.
 if command -v bun >/dev/null 2>&1; then
     RUNNER="bun"
@@ -135,118 +117,19 @@ if [ -f "./next-service-dist/server.js" ]; then
         esac
     fi
 
+    # ── Гарантия внешней базы: без postgres-строки приложение не поднимаем ──
+    # db.ts при пустом/файловом DATABASE_URL бросает исключение на первом
+    # импорте — вместо медленной смерти (health-check 120s таймаут на 500-х
+    # API) падаем сразу с внятной причиной в логе сборки/запуска.
     case "${DATABASE_URL:-}" in
         postgresql://*|postgres://*)
-            echo "🗄️  База данных: внешняя PostgreSQL (Supabase) — файловые рутины пропущены."
+            echo "🗄️  База данных: внешняя PostgreSQL (Supabase) — подтверждено."
             ;;
         *)
-    # ── Выбор базы данных ──
-    DB_URL_PATH="${DATABASE_URL#file:}"
-    DB_URL_OK=0
-    if [ -n "$DB_URL_PATH" ]; then
-        if [ -f "$DB_URL_PATH" ]; then
-            DB_URL_OK=1
-        else
-            DB_URL_DIRNAME="$(dirname "$DB_URL_PATH")"
-            if [ -d "$DB_URL_DIRNAME" ] && [ -w "$DB_URL_DIRNAME" ]; then
-                # Каталог существует и записываем — платформа подготовила том,
-                # файл базы создаст Prisma при первом подключении.
-                DB_URL_OK=1
-            fi
-        fi
-    fi
-
-    if [ "$DB_URL_OK" = "1" ]; then
-        echo "🗄️  当前使用外部指定数据库: $DATABASE_URL"
-        # Схема пакета может быть свежее внешней базы (новые модели Prisma).
-        # Достраиваем недостающее и тут — иначе все API отдали бы 500
-        # («table does not exist») и health-check не прошёл бы.
-        if [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-            "$RUNNER" "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$DB_URL_PATH" \
-                || echo "⚠️  schema-sync внешней базы завершился с ошибкой (не критично, продолжаем)"
-        fi
-    else
-        if [ -n "$DB_URL_PATH" ]; then
-            echo "⚠️  DATABASE_URL указывает на нерабочий путь ($DATABASE_URL) — игнорируем, включаем постоянное хранилище."
-        fi
-        unset DATABASE_URL
-
-        RUNTIME_READY=0
-        if mkdir -p "$RUNTIME_DB_DIR" 2>/dev/null; then
-            RUNTIME_READY=1
-        else
-            echo "⚠️  Не удалось создать каталог постоянной базы $RUNTIME_DB_DIR — пробуем запасные варианты."
-        fi
-
-        if [ "$RUNTIME_READY" = "1" ] && [ ! -f "$RUNTIME_DB_PATH" ]; then
-            # ── ПРОД-БЭКАПЫ ВАЖНЕЕ СИДА: сначала пробуем снапшот прода ──────────
-            # КРИТИЧЕСКИЙ УРОК 30.11: раньше постоянная база ВСЕГДА создавалась
-            # из сида, и bootstrapIfLost (внутри приложения) видел «здоровый»
-            # файл и НИКОГДА не разворачивал прод-бэкапы из пакета — игроки
-            # терялись при каждом деплое, даже с бэкапами в пакете. Теперь:
-            # если в пакете есть прод-снапшоты — постоянная база поднимается
-            # ИЗ НИХ, и только если снапшотов нет — из сида.
-            NEWEST_REMOTE=""
-            for cand in "$SCRIPT_DIR/next-service-dist/db/remote-backups"/prod-*.db.gz "$SCRIPT_DIR/db/remote-backups"/prod-*.db.gz; do
-                if [ -f "$cand" ]; then
-                    if [ -z "$NEWEST_REMOTE" ] || [ "$cand" -nt "$NEWEST_REMOTE" ]; then
-                        NEWEST_REMOTE="$cand"
-                    fi
-                fi
-            done
-            if [ -n "$NEWEST_REMOTE" ]; then
-                echo "🗄️  Найден прод-снапшот в пакете: $NEWEST_REMOTE — восстанавливаю постоянную базу из него (до сида)"
-                if gunzip -c "$NEWEST_REMOTE" > "$RUNTIME_DB_PATH" 2>/dev/null && head -c 16 "$RUNTIME_DB_PATH" | grep -q "SQLite format 3"; then
-                    echo "✅ База прода восстановлена из прод-снапшота (игроки, аккаунты, пароли — на месте)"
-                else
-                    echo "⚠️  Не удалось развернуть прод-снапшот — удаляю битовую копию, fallback на сид"
-                    rm -f "$RUNTIME_DB_PATH"
-                fi
-            fi
-            if [ ! -f "$RUNTIME_DB_PATH" ] && [ -f "$LEGACY_PACKAGED_DB_PATH" ]; then
-                # База прошлых деплоев лежит внутри пакета. Она содержит прогресс
-                # игроков прода — переносим в постоянное хранилище как есть
-                # (WAL/SHM переносим вместе: в -wal могут быть незаписанные данные).
-                echo "🗄️  Миграция: переношу прошлую базу $LEGACY_PACKAGED_DB_PATH → $RUNTIME_DB_PATH"
-                for suffix in "" "-wal" "-shm"; do
-                    if [ -f "$LEGACY_PACKAGED_DB_PATH$suffix" ]; then
-                        mv "$LEGACY_PACKAGED_DB_PATH$suffix" "$RUNTIME_DB_PATH$suffix" 2>/dev/null \
-                            || cp -f "$LEGACY_PACKAGED_DB_PATH$suffix" "$RUNTIME_DB_PATH$suffix" 2>/dev/null \
-                            || echo "⚠️  не удалось перенести $LEGACY_PACKAGED_DB_PATH$suffix"
-                    fi
-                done
-            elif [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-                echo "🗄️  Первый запуск: создаю постоянную базу из сида $PACKAGED_SEED_DB_PATH → $RUNTIME_DB_PATH"
-                cp -a "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" 2>/dev/null \
-                    || echo "⚠️  не удалось скопировать сид в $RUNTIME_DB_PATH"
-            fi
-        fi
-
-        # Схема пакета может быть свежее постоянной базы (новые модели Prisma).
-        # Достраиваем недостающие таблицы/колонки/индексы — данные не трогаем.
-        if [ -f "$PACKAGED_SEED_DB_PATH" ] && [ -f "$RUNTIME_DB_PATH" ]; then
-            "$RUNNER" "$SCRIPT_DIR/db-schema-sync.mjs" "$PACKAGED_SEED_DB_PATH" "$RUNTIME_DB_PATH" \
-                || echo "⚠️  schema-sync завершился с ошибкой (не критично, продолжаем)"
-        fi
-
-        if [ "$RUNTIME_READY" = "1" ] && [ -f "$RUNTIME_DB_PATH" ]; then
-            export DATABASE_URL="file:$RUNTIME_DB_PATH"
-            echo "🗄️  База данных: $RUNTIME_DB_PATH (постоянная — деплой её не затирает)"
-        elif [ -f "$PACKAGED_SEED_DB_PATH" ]; then
-            export DATABASE_URL="file:$PACKAGED_SEED_DB_PATH"
-            echo "⚠️  Постоянное хранилище недоступно — работаем с сидом из пакета: $PACKAGED_SEED_DB_PATH"
-        else
-            TMP_DB_DIR="/tmp/zruntime"
-            mkdir -p "$TMP_DB_DIR" 2>/dev/null
-            cp -f "$PACKAGED_SEED_DB_PATH" "$TMP_DB_DIR/custom.db" 2>/dev/null
-            if [ -f "$TMP_DB_DIR/custom.db" ]; then
-                export DATABASE_URL="file:$TMP_DB_DIR/custom.db"
-                echo "⚠️  База данных (временная, последний рубеж): $TMP_DB_DIR/custom.db"
-            else
-                echo "❌ Ни один вариант базы не доступен — запускаю Next без DATABASE_URL (db.ts сам выберет фолбэк из пакета)."
-            fi
-        fi
-    fi
+            echo "❌ ФАТАЛЬНО: в пакете нет postgres-DATABASE_URL (next-service-dist/.env утерян или битый)."
+            echo "    Проект работает ТОЛЬКО с внешней базой Supabase: файловых фолбэков больше нет."
+            echo "    Пересобери пакет (build.sh кладёт .env в next-service-dist/) и повтори деплой."
+            exit 1
             ;;
     esac
 

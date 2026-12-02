@@ -65,6 +65,19 @@ function encodeGodHeaderValue(value: string): string {
   }
 }
 
+// Типизированная ошибка API: несёт HTTP-статус ответа.
+// status === undefined — сеть недоступна/таймаут (fetch упал, ответа нет):
+// такие ошибки имеют смысл ретраить. 4xx — сервер отказал по существу
+// (нет игрока, неверные данные) — ретрай бессмыслен, событие можно смело
+// снимать с очереди. 5xx — инфраструктура (база недоступна) — ретраить.
+export class ApiError extends Error {
+  status?: number
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const method = init?.method ?? 'GET'
   // ── God-заголовки для правок контента ──
@@ -97,7 +110,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
-    throw new Error(msg)
+    throw new ApiError(msg, res.status)
   }
   return data as T
 }

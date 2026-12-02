@@ -29,16 +29,6 @@ export function resolveDatabaseUrl(): string {
   return fromEnv
 }
 
-/**
- * Legacy-экспорт для серверных утилит эпохи SQLite. Для внешней БД файла нет —
- * вернётся ''. Все потребители обязаны воспринимать '' как «файловой базы нет»
- * и отключать файловые рутины (так теперь и делают remote-backup / db-backup).
- */
-export function resolvedDatabasePath(): string {
-  const url = process.env.DATABASE_URL ?? ''
-  return url.startsWith('file:') ? url.replace(/^file:/, '') : ''
-}
-
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
