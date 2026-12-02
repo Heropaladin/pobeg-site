@@ -285,13 +285,9 @@ export async function ensureBuns(playerId: string) {
     if (!have.has(i)) missing.push({ playerId, index: i })
   }
   if (missing.length > 0) {
-    try {
-      // skipDuplicates в SQLite не поддерживается — гонку между параллельными запросами
-      // ловим через уникальный индекс @@unique([playerId, index]) и try/catch
-      await db.galinasBun.createMany({ data: missing })
-    } catch {
-      // параллельный запрос уже создал слоты — просто перечитываем
-    }
+    // skipDuplicates (INSERT … ON CONFLICT DO NOTHING): на PostgreSQL поддерживается,
+    // параллельный запрос уже создал слоты — просто тихо пропускаем, без 23505/P2002
+    await db.galinasBun.createMany({ data: missing, skipDuplicates: true })
     return db.galinasBun.findMany({ where: { playerId }, orderBy: { index: 'asc' } })
   }
   return existing
@@ -394,26 +390,31 @@ export async function ensurePlayer(input: EnsureInput) {
     const updated = await db.playerStats.update({ where: { id }, data: patch })
     return { stats: updated, promoted: false }
   }
-  const created = await db.playerStats
-    .create({
-      data: {
-        id,
-        name: (input.name || 'Игрок').slice(0, 24),
-        avatar: (input.avatar || '🦙').slice(0, 64),
-        // Аватар задан при создании — считаем это первой сменой: другое устройство
-        // этого аккаунта не перетрёт его своим дефолтом (пуш с геном 0 отвергается)
-        avatarGen: input.avatar ? 1 : 0,
-      },
-    })
-    .catch((e) => {
-      // Гонка двух параллельных первых запросов одного профиля (две вкладки,
-      // телефон+ПК одновременно): create упал на уникальном id — строку уже
-      // создал параллельный запрос, перечитываем и работаем дальше (раньше был 500).
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-        return db.playerStats.findUniqueOrThrow({ where: { id } })
-      }
-      throw e
-    })
+  // ── Создание профиля: ТОЛЬКО нативный upsert, никаких create ──
+  // История: раньше здесь был findUnique→create с ловлей P2002. Под гонкой двух
+  // параллельных первых запросов одного профиля (две вкладки, телефон+ПК,
+  // ретраи xp-sync) оба проходили findUnique «строки нет» и оба делали INSERT
+  // с одним и тем же id (uuid из localStorage клиента). Второй INSERT падал с
+  // 23505 duplicate key на PlayerStats_pkey: Prisma ошибку ловил и перечитывал
+  // строку, но PostgreSQL всё равно писал каждую неудачную вставку в лог
+  // Supabase как ошибку базы (потому в логах и появлялись 23505 при живом
+  // приложении). upsert на PostgreSQL компилируется в INSERT … ON CONFLICT
+  // (id) DO UPDATE — дублирующий INSERT не выполняется В ПРИНЦИПЕ, ни 23505,
+  // ни P2002 не возникает ни при какой конкуренции.
+  const created = await db.playerStats.upsert({
+    where: { id },
+    create: {
+      id,
+      name: (input.name || 'Игрок').slice(0, 24),
+      avatar: (input.avatar || '🦙').slice(0, 64),
+      // Аватар задан при создании — считаем это первой сменой: другое устройство
+      // этого аккаунта не перетрёт его своим дефолтом (пуш с геном 0 отвергается)
+      avatarGen: input.avatar ? 1 : 0,
+    },
+    // Проигравший гонку (строку уже создал параллельный запрос того же клиента
+    // с теми же name/avatar) — только подтверждает lastSeen, чужие поля не трогает.
+    update: { lastSeen: new Date() },
+  })
   return { stats: created, promoted: false }
 }
 
@@ -449,15 +450,25 @@ export async function earnXp(params: {
   try {
     const updated = await db.$transaction(async (tx) => {
       if (eventId) {
-        // P2002 (уникальный id) — параллельный ретрай того же события уже начислил XP
-        await tx.xpEvent.create({
+        // ── Идемпотентность ретраев БЕЗ конфликтов ──
+        // Раньше здесь был tx.xpEvent.create с ловлей P2002: гонка двух ретраев
+        // одного события дважды выполняла INSERT с одним id, второй падал с
+        // 23505 duplicate key (XpEvent_pkey) и попадал в лог Supabase. Теперь
+        // createMany + skipDuplicates компилируется в INSERT … ON CONFLICT DO
+        // NOTHING: дублирующая вставка не порождает ни 23505, ни P2002, а
+        // count честно сообщает, было ли событие новым.
+        const inserted = await tx.xpEvent.createMany({
           data: {
             id: eventId,
             playerId: stats.id,
             xp: amount,
             source: String(params.source || '').slice(0, 32),
           },
+          skipDuplicates: true,
         })
+        // count === 0 → событие уже в журнале: параллельный/прошлый ретрай
+        // начислил XP — второй раз НЕ начисляем (вернём актуальный профиль).
+        if (inserted.count === 0) return null
       }
       return tx.playerStats.update({
         where: { id: stats.id },
@@ -470,10 +481,16 @@ export async function earnXp(params: {
         },
       })
     })
+    if (!updated) {
+      // Дубликат события (гонка двух ретраев): XP уже начислен — не задваиваем
+      const fresh = await db.playerStats.findUniqueOrThrow({ where: { id: stats.id } })
+      return { stats: toDto(fresh), promoted }
+    }
     return { stats: toDto(updated), promoted }
   } catch (e) {
     if (eventId && e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
-      // Дубликат события (гонка двух ретраев): XP уже начислен — не задваиваем
+      // Страховка на случай экзотической гонки (практически недостижимо после
+      // перехода на skipDuplicates): XP уже начислен — возвращаем актуальный профиль
       const fresh = await db.playerStats.findUniqueOrThrow({ where: { id: stats.id } })
       return { stats: toDto(fresh), promoted }
     }
@@ -791,16 +808,16 @@ export async function listBuns(playerId: string): Promise<BunDto[]> {
     if (!have.has(i)) missing.push({ playerId, index: i })
   }
   if (missing.length > 0) {
-    try {
-      await db.galinasBun.createMany({ data: missing.map((m) => ({ ...m, source: 'streak' })) })
-      const filled = await db.galinasBun.findMany({
-        where: { playerId, source: 'streak' },
-        orderBy: { index: 'asc' },
-      })
-      return filled.map((b) => bunToDto(b, bunsEarned))
-    } catch {
-      // параллельный запрос уже создал слоты — просто перечитываем ниже
-    }
+    // skipDuplicates: параллельный запрос уже создал слоты — ON CONFLICT DO
+    // NOTHING тихо пропустит дубли, затем перечитываем ниже без ошибок
+    await db.galinasBun
+      .createMany({ data: missing.map((m) => ({ ...m, source: 'streak' })), skipDuplicates: true })
+      .catch(() => {})
+    const filled = await db.galinasBun.findMany({
+      where: { playerId, source: 'streak' },
+      orderBy: { index: 'asc' },
+    })
+    return filled.map((b) => bunToDto(b, bunsEarned))
   }
   return rows.map((b) => bunToDto(b, bunsEarned))
 }

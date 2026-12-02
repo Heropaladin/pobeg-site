@@ -276,24 +276,39 @@ export async function createFrogRun(params: {
   }
 
   if (!existing) {
-    const created = await db.frogEscape.create({
-      data: {
-        playerId: params.playerId,
-        frogName: cleanName,
-        alive: true,
-        dayNumber: 1,
-        dailyNorm: frogNormForDay(1),
-        fedToday: 0,
-        totalWords: 0,
-        escapes: 0,
-        lastDayKey: today,
-        tzOffsetMinutes: tz,
-        fedWords: [],
-        // Явно задаём JSON-колонку обряда: SQLite-дефолт [] материализуется пустой
-        // строкой, на которой типизированные чтения падают (см. normalizeJsonColumns)
-        ritualQueue: [],
-      },
+    // ── Атомарное создание без INSERT-гонки ──
+    // Раньше: findUnique→create — гонка двух параллельных первых запросов (две
+    // вкладки) делала INSERT с одним playerId дважды, второй падал с 23505/P2002
+    // (duplicate key) и писал ошибку в лог Supabase. upsert({ where: { playerId } })
+    // тоже не спасает: Prisma нативный ON CONFLICT компилирует только для where
+    // по первичному ключу @id, а по вторичному уникальному полю — фолбэк
+    // SELECT→INSERT, под гонкой всё ещё дублирующий INSERT.
+    // Решение: createMany + skipDuplicates — это ОДИН атомарный INSERT …
+    // ON CONFLICT DO NOTHING (без указания цели — ловит конфликт по любому
+    // уникальному индексу): дубликат невозможен ни при какой конкуренции,
+    // проигравший гонку просто вернёт уже заведённую живую лягушку.
+    await db.frogEscape.createMany({
+      data: [
+        {
+          playerId: params.playerId,
+          frogName: cleanName,
+          alive: true,
+          dayNumber: 1,
+          dailyNorm: frogNormForDay(1),
+          fedToday: 0,
+          totalWords: 0,
+          escapes: 0,
+          lastDayKey: today,
+          tzOffsetMinutes: tz,
+          fedWords: [],
+          // Явно задаём JSON-колонку обряда: SQLite-дефолт [] материализуется пустой
+          // строкой, на которой типизированные чтения падают (см. normalizeJsonColumns)
+          ritualQueue: [],
+        },
+      ],
+      skipDuplicates: true,
     })
+    const created = await db.frogEscape.findUniqueOrThrow({ where: { playerId: params.playerId } })
     return { state: frogStateDto(created), stats: toPublicPlayerDto(stats) }
   }
 
