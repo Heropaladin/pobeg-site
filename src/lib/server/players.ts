@@ -425,6 +425,8 @@ export async function earnXp(params: {
   tzOffset?: number
   xp: number
   speedrunScore?: number
+  eventId?: string
+  source?: string
 }): Promise<{ stats: PlayerStatsDto; promoted: boolean }> {
   const amount = Math.max(0, Math.min(2000, Math.floor(Number(params.xp) || 0)))
   const { stats, promoted } = await ensurePlayer({
@@ -435,16 +437,48 @@ export async function earnXp(params: {
     tzOffset: params.tzOffset,
   })
   const speedrun = Math.max(0, Math.floor(Number(params.speedrunScore) || 0))
-  const updated = await db.playerStats.update({
-    where: { id: stats.id },
-    data: {
-      xp: stats.xp + amount,
-      totalXp: stats.totalXp + amount,
-      bestSpeedrun: speedrun > stats.bestSpeedrun ? speedrun : stats.bestSpeedrun,
-      lastSeen: new Date(),
-    },
-  })
-  return { stats: toDto(updated), promoted }
+  // ── Идемпотентность ретраев ──
+  // Клиент доставляет XP с постоянным eventId (очередь xp-sync повторяет запрос,
+  // пока сервер не подтвердит). Если событие уже в журнале — начисление уже было:
+  // возвращаем актуальный профиль, XP второй раз НЕ начисляем.
+  const eventId = String(params.eventId || '').trim().slice(0, 64)
+  if (eventId) {
+    const seen = await db.xpEvent.findUnique({ where: { id: eventId } })
+    if (seen) return { stats: toDto(await db.playerStats.findUniqueOrThrow({ where: { id: stats.id } })), promoted }
+  }
+  try {
+    const updated = await db.$transaction(async (tx) => {
+      if (eventId) {
+        // P2002 (уникальный id) — параллельный ретрай того же события уже начислил XP
+        await tx.xpEvent.create({
+          data: {
+            id: eventId,
+            playerId: stats.id,
+            xp: amount,
+            source: String(params.source || '').slice(0, 32),
+          },
+        })
+      }
+      return tx.playerStats.update({
+        where: { id: stats.id },
+        data: {
+          // increment — атомарно: параллельные начисления не затирают друг друга
+          xp: { increment: amount },
+          totalXp: { increment: amount },
+          bestSpeedrun: speedrun > stats.bestSpeedrun ? speedrun : stats.bestSpeedrun,
+          lastSeen: new Date(),
+        },
+      })
+    })
+    return { stats: toDto(updated), promoted }
+  } catch (e) {
+    if (eventId && e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+      // Дубликат события (гонка двух ретраев): XP уже начислен — не задваиваем
+      const fresh = await db.playerStats.findUniqueOrThrow({ where: { id: stats.id } })
+      return { stats: toDto(fresh), promoted }
+    }
+    throw e
+  }
 }
 
 export async function spendXp(params: {

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { QuestionCard } from './question-card'
 import { GameLogo } from './game-logo'
-import { api } from '@/lib/api'
-import { applyServerStats, usePlayer } from '@/lib/player'
+import { usePlayer } from '@/lib/player'
+import { sendXpGuaranteed } from '@/lib/xp-sync'
 import { evaluateTextAnswerWithRequirements, normalizeAnswer, textRequirementsOf } from '@/lib/answer-match'
 import { sfx } from '@/lib/sound'
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
@@ -44,20 +44,20 @@ export function SpeedrunRunner({ questions, soundOn, speechRate, onExit, onResta
     stopQuestionAudio()
     setFinished(true)
     if (soundOn) sfx.finish()
-    // Начисляем XP на серверный кошелёк (один раз)
+    // Начисляем XP на серверный кошелёк (один раз). Гарантированная доставка:
+    // при сбое сети событие остаётся в очереди (тот же eventId — без задвоений)
+    // и повторяется движком раз в секунду до подтверждения сервером; рекорд
+    // спринта и кошелёк обновляются строго из ответа сервера.
     if (!registeredRef.current) {
       registeredRef.current = true
-      api
-        .earnXp({
-          playerId: profile.id,
-          name: profile.name,
-          avatar: profile.avatar,
-          xp: correctRef.current * SPRINT_XP_PER_CORRECT,
-          source: 'speedrun',
-          speedrunScore: correctRef.current,
-        })
-        .then((res) => applyServerStats(res.stats))
-        .catch(() => undefined)
+      void sendXpGuaranteed({
+        playerId: profile.id,
+        name: profile.name,
+        avatar: profile.avatar,
+        xp: correctRef.current * SPRINT_XP_PER_CORRECT,
+        source: 'speedrun',
+        speedrunScore: correctRef.current,
+      })
     }
   }, [soundOn, profile])
 

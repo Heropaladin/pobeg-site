@@ -18,6 +18,8 @@ import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
+import { initXpSync } from '@/lib/xp-sync'
+import { XpSyncBanner } from './xp-sync-banner'
 import { api } from '@/lib/api'
 import { syncGodAutoEnable } from '@/lib/god-mode'
 import {
@@ -75,6 +77,11 @@ export default function App() {
 
   useEffect(() => {
     warmUpVoices()
+  }, [])
+
+  // Движок доставки XP/бипок: ретраи раз в секунду, плашка статуса синхронизации
+  useEffect(() => {
+    initXpSync()
   }, [])
 
   // God-режим включается сам во вкладке владельца (аккаунт Li): при входе в
@@ -330,6 +337,9 @@ export default function App() {
         initialMode={authDialog.mode}
         onOpenChange={(open) => setAuthDialog((s) => ({ ...s, open }))}
       />
+      {/* Плашка «Отправляем прогресс… / Нет связи — повтор отправки… / Доставлено»: */}
+      {/* честный статус доставки XP и бипок вместо молчаливых потерь */}
+      {mounted && !showAuthGate && <XpSyncBanner lifted={hideNav} />}
     </div>
   )
 }

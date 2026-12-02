@@ -10,6 +10,7 @@
 
 import { api } from './api'
 import { applyServerStats, usePlayer } from './player'
+import { useSyncStatus } from './sync-status'
 
 export interface PendingStudyDay {
   key: string // дедупликация: игрок + юнит/бипка + день
@@ -75,6 +76,21 @@ export interface FlushResult {
   counted: number // сколько из отправленных реально дали бипку
 }
 
+// Размер очереди для плашки статуса синхронизации (чистое чтение, без запросов)
+export function studyQueueSize(): number {
+  if (typeof window === 'undefined') return 0
+  return readQueue().length
+}
+
+// Отразить размер очереди в общем статусе (плашка «нет сети / повтор отправки»)
+export function reportStudyQueueSize(): void {
+  useSyncStatus.getState().setCounts({ pendingStudy: studyQueueSize() })
+}
+
+// Защита от параллельных сливов (движок xp-sync + синк в app.tsx): второй
+// вызов не отправляет те же бипки повторно, а просто ждёт следующего тика.
+let flushing = false
+
 // ДОтправить все накопленные бипки. Сбои остаются в очереди до следующего
 // запуска flush — бипка не теряется, пока сервер недоступен. Имя/аватар
 // подставляем текущие (сервер сам пропатчит профиль, если они менялись).
@@ -82,32 +98,46 @@ export async function flushStudyDayQueue(
   onCounted?: (streak: number) => void,
 ): Promise<FlushResult> {
   const items = readQueue()
+  useSyncStatus.getState().setCounts({ pendingStudy: items.length })
   if (items.length === 0) return { sent: 0, left: 0, counted: 0 }
+  if (flushing) return { sent: 0, left: items.length, counted: 0 }
 
+  flushing = true
   const profile = usePlayer.getState().profile
   let sent = 0
   let counted = 0
   const remaining: PendingStudyDay[] = []
 
-  for (const item of items) {
-    try {
-      const res = await api.recordStudyDay({
-        ...item.payload,
-        playerId: item.payload.playerId || profile.id,
-        name: profile.name,
-        avatar: profile.avatar,
-      })
-      sent += 1
-      if (res.countedToday) {
-        counted += 1
-        onCounted?.(res.streak)
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!
+      try {
+        const res = await api.recordStudyDay({
+          ...item.payload,
+          playerId: item.payload.playerId || profile.id,
+          name: profile.name,
+          avatar: profile.avatar,
+        })
+        sent += 1
+        if (res.countedToday) {
+          counted += 1
+          onCounted?.(res.streak)
+        }
+        // Сервер подтвердил — только теперь применяем его статы (никаких фейковых)
+        applyServerStats(res.stats)
+      } catch {
+        // Сервер недоступен: этот элемент и все последующие остаются в очереди
+        // (порядок сохранён) — повторим на следующем тике (раз в 1с)
+        remaining.push(...items.slice(i))
+        break
       }
-      applyServerStats(res.stats)
-    } catch {
-      remaining.push(item) // сервер снова недоступен — повторим позже
     }
+  } finally {
+    flushing = false
+    writeQueue(remaining)
+    useSyncStatus.getState().setCounts({ pendingStudy: remaining.length })
+    if (remaining.length === 0 && sent > 0) useSyncStatus.getState().pulseDelivered()
   }
 
-  writeQueue(remaining)
   return { sent, left: remaining.length, counted }
 }

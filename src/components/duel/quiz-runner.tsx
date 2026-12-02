@@ -8,8 +8,8 @@ import { GameLogo } from './game-logo'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic, type QuizQuestion } from '@/lib/types'
 import { playQuestionAudio, stopQuestionAudio } from '@/lib/question-audio'
 import { sfx } from '@/lib/sound'
-import { api } from '@/lib/api'
-import { applyServerStats, usePlayer } from '@/lib/player'
+import { usePlayer } from '@/lib/player'
+import { sendXpGuaranteed } from '@/lib/xp-sync'
 import { X } from 'lucide-react'
 
 import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, normalizeAnswer, textRequirementsOf } from '@/lib/answer-match'
@@ -262,17 +262,17 @@ export function QuizRunner({
     if (!registeredRef.current) {
       registeredRef.current = true
       registerSolo(correctRef.current, total)
-      // XP на серверный кошелёк: +10 за каждый верный ответ
-      api
-        .earnXp({
-          playerId: usePlayer.getState().profile.id,
-          name: usePlayer.getState().profile.name,
-          avatar: usePlayer.getState().profile.avatar,
-          xp: correctRef.current * 10,
-          source: 'solo',
-        })
-        .then((res) => applyServerStats(res.stats))
-        .catch(() => undefined)
+      // XP на серверный кошелёк: +10 за каждый верный ответ. Гарантированная
+      // доставка: при сбое сети событие уходит в очередь и повторяется движком
+      // раз в секунду, пока сервер не подтвердит; статы применяются только
+      // из ответа сервера (никаких фейковых значений и молчаливых потерь).
+      void sendXpGuaranteed({
+        playerId: usePlayer.getState().profile.id,
+        name: usePlayer.getState().profile.name,
+        avatar: usePlayer.getState().profile.avatar,
+        xp: correctRef.current * 10,
+        source: 'solo',
+      })
     }
   }, [playSound, registerSolo, total])
 

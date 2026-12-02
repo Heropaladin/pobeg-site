@@ -428,6 +428,19 @@ model FrogEscape {
   @@index([updatedAt])
 }
 
+// Журнал начислений XP: первичный ключ — eventId клиента. Ретраи после сбоя
+// сети повторно доставляют то же событие: сервер видит, что id уже начислен,
+// и НЕ задваивает XP, а просто возвращает актуальный профиль.
+model XpEvent {
+  id        String   @id // eventId клиента (uuid из sendXpGuaranteed)
+  playerId  String
+  xp        Int // сколько XP было начислено этим событием
+  source    String   @default("") // solo | speedrun | …
+  createdAt DateTime @default(now())
+
+  @@index([playerId])
+}
+
 // Кэш проверенных LLM-словарных пар: повторная подача того же слова не тратит
 // запрос к модели. Валидные пары принимаются сразу, невалидные отклоняются с note.
 model FrogWordPair {

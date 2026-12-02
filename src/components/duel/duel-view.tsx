@@ -11,7 +11,8 @@ import { GameLogo } from './game-logo'
 import { PlayerAvatar, AvatarView } from './player-avatar'
 import { api, distributionToPayload } from '@/lib/api'
 import { DuelClient, type DuelResults, type LobbyState, type OpponentProgress } from '@/lib/duel-client'
-import { applyServerStats, headToHead, pluralRu, usePlayer } from '@/lib/player'
+import { headToHead, pluralRu, usePlayer } from '@/lib/player'
+import { refreshServerStatsRetried } from '@/lib/xp-sync'
 import { sfx } from '@/lib/sound'
 import { emotesForPlayer, FX_STYLES, isImageAvatar, WAGER_OPTIONS } from '@/lib/shop'
 import { TOPIC_ICONS, TOPIC_LABELS, type CourseWithUnits, type QuestionTopic } from '@/lib/types'
@@ -172,13 +173,14 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
     onBusyChange(stage === 'lobby' || stage === 'match')
   }, [stage, onBusyChange])
 
-  // Синхронизация кошелька с сервером при открытии вкладки дуэлей
+  // Синхронизация кошелька с сервером при открытии вкладки дуэлей.
+  // Ретраи раз в секунду + честная плашка «нет связи»: молча проглатывать
+  // сбой нельзя — игрок должен видеть, что кошелёк ещё не подтверждён.
   useEffect(() => {
     if (!profile.id) return // профиль ещё гидратируется из localStorage
-    api
-      .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
-      .then((res) => applyServerStats(res.stats))
-      .catch(() => undefined)
+    void refreshServerStatsRetried(8).catch(() => {
+      toast({ title: 'Нет связи с сервером', description: 'Кошелёк обновится автоматически, как только связь появится.' })
+    })
      
   }, [])
 
@@ -433,42 +435,43 @@ export function DuelView({ onBusyChange }: DuelViewProps) {
       demotionShieldGames: profile.demotionShield,
       promo: profile.promo ? { ...profile.promo } : null,
     })
-    const sync = () =>
-      api
-        .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
-        .then((res) => {
-          // Сравниваем ранг до/после и показываем тост о повышении/понижении/промо
-          const prev = usePlayer.getState().profile
-          const beforeState: RankedState = {
-            league: prev.rankLeague,
-            division: prev.rankDiv,
-            lp: prev.lp,
-            mmr: prev.mmr,
-            winStreak: prev.streak,
-            demotionShieldGames: prev.demotionShield,
-            promo: prev.promo ? { ...prev.promo } : null,
-          }
-          applyServerStats(res.stats)
+    // Ретраи внутри: раз в секунду, пока сервер не подтвердит состояние —
+    // статус виден на плашке синхронизации, а не глотается молча.
+    const sync = () => {
+      const prev = usePlayer.getState().profile
+      const beforeState: RankedState = {
+        league: prev.rankLeague,
+        division: prev.rankDiv,
+        lp: prev.lp,
+        mmr: prev.mmr,
+        winStreak: prev.streak,
+        demotionShieldGames: prev.demotionShield,
+        promo: prev.promo ? { ...prev.promo } : null,
+      }
+      void refreshServerStatsRetried(20)
+        .then((stats) => {
           const afterState: RankedState = {
-            league: res.stats.rankLeague,
-            division: res.stats.rankDiv,
-            lp: res.stats.lp,
-            mmr: res.stats.mmr,
-            winStreak: res.stats.streak,
-            demotionShieldGames: res.stats.demotionShield,
-            promo: res.stats.promo ? { ...res.stats.promo } : null,
+            league: stats.rankLeague,
+            division: stats.rankDiv,
+            lp: stats.lp,
+            mmr: stats.mmr,
+            winStreak: stats.streak,
+            demotionShieldGames: stats.demotionShield,
+            promo: stats.promo ? { ...stats.promo } : null,
           }
           const change = rankChangeMessage(beforeState, afterState)
           if (change) toast({ title: change.title, description: change.description })
         })
-        .catch(() => undefined)
-    // Отложенные перерчитывания: чистим при размонтировании/смене results,
-    // чтобы запрос не выстрелил на мёртвом компоненте
+        .catch(() => {
+          // Итог дуэли уже посчитан на сервере и не потеряется: кошелёк догонит
+          // фоновый синк. Сообщаем честно — подтверждения пока нет.
+          toast({ title: 'Нет связи с сервером', description: 'Итог дуэли сохранён на сервере — кошелёк обновится автоматически.' })
+        })
+    }
+    // Отложенный первый запрос: дуэль-сервис успевает записать результат в базу
     const t1 = window.setTimeout(sync, 800)
-    const t2 = window.setTimeout(sync, 2500)
     return () => {
       window.clearTimeout(t1)
-      window.clearTimeout(t2)
     }
   }, [results])
 

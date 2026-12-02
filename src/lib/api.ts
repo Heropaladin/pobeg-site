@@ -435,6 +435,7 @@ export const api = {
     xp: number
     source?: 'solo' | 'speedrun'
     speedrunScore?: number
+    eventId?: string // id события для идемпотентности: ретрай не задваивает начисление
   }) =>
     json<{ stats: ServerStats; promoted?: boolean }>('/api/player/earn', {
       method: 'POST',

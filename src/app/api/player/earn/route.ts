@@ -13,6 +13,9 @@ export async function POST(req: NextRequest) {
       tzOffset: tzFromReq(req),
       xp: Number(body.xp ?? 0),
       speedrunScore: body.speedrunScore !== undefined ? Number(body.speedrunScore) : undefined,
+      // eventId клиента: ретраи очереди xp-sync не задваивают начисление
+      eventId: body.eventId ? String(body.eventId) : undefined,
+      source: body.source ? String(body.source) : undefined,
     })
     return NextResponse.json({ stats, promoted })
   } catch (e) {
