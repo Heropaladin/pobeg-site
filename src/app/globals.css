@@ -505,6 +505,13 @@
   pointer-events: none;
   display: block;
 }
+/* Инлайн-блок оверлей-редактора (RichInline): тот же плейсхолдер */
+.rich-inline:empty::before {
+  content: attr(data-placeholder);
+  color: #a8a29e;
+  pointer-events: none;
+  display: block;
+}
 /* Отображение rich-html у ученика (TheoryView) */
 .rich-view p {
   margin: 0 0 0.5rem;
