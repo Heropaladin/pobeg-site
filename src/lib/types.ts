@@ -113,6 +113,8 @@ export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY' | 'VOCAB
 export interface LessonExample {
   text: string
   translation?: string
+  /** Аудио примера (mp3): тап играет файл автора, без файла — синтез речи */
+  audioUrl?: string
 }
 
 // Структура THEORY-шага: набор секций (абзацы, списки, примеры, таблица, врезка)

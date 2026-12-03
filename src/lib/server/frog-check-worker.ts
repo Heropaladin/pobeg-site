@@ -40,6 +40,15 @@ export function ensureFrogCheckWorker(): void {
   void tick() // первый тик сразу — не ждать 2 секунды
 }
 
+// Немедленный тик уже живого воркера: свежесданные пары берутся в проверку
+// сразу, а не на ближайшем интервале (TICK_MS). Если тик уже занят батчем —
+// ничего не делаем: пары подберёт следующий интервал.
+export function kickFrogCheckWorker(): void {
+  const st = g.__frogCheckWorker
+  if (!st || st.timer === null) return
+  void tick()
+}
+
 async function tick(): Promise<void> {
   const st = g.__frogCheckWorker
   if (!st || st.running) return

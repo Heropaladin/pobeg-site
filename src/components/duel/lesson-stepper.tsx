@@ -42,7 +42,7 @@ import type {
   VocabularyBody,
   WordItem,
 } from '@/lib/types'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Eraser, Globe, GraduationCap, Italic, Link2, Loader2, Pencil, Plus, Save, Strikethrough, Trash2, Underline, Undo2, Volume2, X, Zap, Bold, Palette } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Eraser, Globe, GraduationCap, Italic, Link2, Loader2, Music, Pencil, Plus, Save, Strikethrough, Trash2, Underline, Undo2, Volume2, X, Zap, Bold, Palette } from 'lucide-react'
 import { makeVocabQuestion, pluralRu, shuffleArr, splitTranslations, type VocabQ, type VocabQKind } from '@/lib/vocab-quiz'
 
 // Русские окончания для подсказок теста слов — берутся из общих хелперов vocab-quiz
@@ -88,16 +88,18 @@ function RichText({ text }: { text: string }) {
   )
 }
 
-// Тапабельный пример: английский текст озвучивается, серым — перевод
+// Тапабельный пример: играет файл автора (audioUrl), без файла — синтез речи
 function ExampleLine({
   text,
   translation,
+  audioUrl,
   speechLang,
   speechRate,
   size = 'md',
 }: {
   text: string
   translation?: string
+  audioUrl?: string
   speechLang: string
   speechRate: number
   size?: 'md' | 'sm'
@@ -106,12 +108,13 @@ function ExampleLine({
     <li className="flex items-start gap-1.5">
       <button
         type="button"
-        onClick={() => speak(text, speechLang, speechRate)}
+        onClick={() => playQuestionAudio({ audioUrl, audioText: text }, speechLang, speechRate)}
         className={`text-left font-bold text-gray-800 transition hover:text-teal-600 ${size === 'sm' ? 'text-sm' : 'text-base'}`}
         aria-label={`Прослушать: ${text}`}
       >
         {text}
       </button>
+      {audioUrl && <Music className="mt-1 h-3 w-3 shrink-0 text-teal-500" aria-hidden />}
       {translation && <span className={`text-gray-400 ${size === 'sm' ? 'text-xs' : 'text-sm'}`}>— {translation}</span>}
     </li>
   )
@@ -136,7 +139,7 @@ function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speech
       {examples.length > 0 && (
         <ul className="space-y-1 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
           {examples.map((ex, i) => (
-            <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} />
+            <ExampleLine key={i} text={ex.text} translation={ex.translation} audioUrl={ex.audioUrl} speechLang={speechLang} speechRate={speechRate} />
           ))}
         </ul>
       )}
@@ -173,7 +176,7 @@ function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speech
                   {b.examples && b.examples.length > 0 && (
                     <ul className="mt-2 space-y-1 border-l-2 border-teal-200 pl-3">
                       {b.examples.map((ex, i) => (
-                        <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} size="sm" />
+                        <ExampleLine key={i} text={ex.text} translation={ex.translation} audioUrl={ex.audioUrl} speechLang={speechLang} speechRate={speechRate} size="sm" />
                       ))}
                     </ul>
                   )}
@@ -185,7 +188,7 @@ function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speech
           {section.examples && section.examples.length > 0 && (
             <ul className="mt-2 space-y-1 border-l-2 border-orange-200 pl-3">
               {section.examples.map((ex, i) => (
-                <ExampleLine key={i} text={ex.text} translation={ex.translation} speechLang={speechLang} speechRate={speechRate} />
+                <ExampleLine key={i} text={ex.text} translation={ex.translation} audioUrl={ex.audioUrl} speechLang={speechLang} speechRate={speechRate} />
               ))}
             </ul>
           )}
@@ -1381,7 +1384,9 @@ function loadProgress(unitId: string, signature: string, total: number): { compl
 // вызывает onSaved — родитель перечитает юнит, и правка сразу видна в уроке.
 // (смотрите новый оверлей-редактор ниже: StepOverlayEditor + EditorQuickPanel)
 
-// Список примеров «текст — перевод» (в режиме урока — тапабельные с озвучкой)
+// Список примеров «текст — перевод» (в режиме урока — тапабельные с озвучкой).
+// К каждому примеру можно прикрепить свой звук (mp3): тап играет его вместо
+// синтеза речи — произношение автора курса лучше робота.
 function ExamplesEditor({
   label,
   items,
@@ -1391,6 +1396,21 @@ function ExamplesEditor({
   items: LessonExample[]
   onChange: (items: LessonExample[]) => void
 }) {
+  const { toast } = useToast()
+  const [uploadingIdx, setUploadingIdx] = useState(-1)
+
+  const attachAudio = async (file: File, i: number) => {
+    setUploadingIdx(i)
+    try {
+      const { url } = await api.uploadAudio(file)
+      onChange(items.map((x, xi) => (xi === i ? { ...x, audioUrl: url } : x)))
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить аудио', variant: 'destructive' })
+    } finally {
+      setUploadingIdx(-1)
+    }
+  }
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
@@ -1404,30 +1424,67 @@ function ExamplesEditor({
         </button>
       </div>
       {items.map((ex, i) => (
-        <div key={i} className="flex gap-1.5">
-          <Input
-            value={ex.text}
-            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, text: e.target.value } : x)))}
-            placeholder="el hijo"
-            aria-label="Текст примера"
-            className="h-9 min-w-0 flex-1 rounded-xl"
-          />
-          <Input
-            value={ex.translation ?? ''}
-            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, translation: e.target.value } : x)))}
-            placeholder="сын"
-            aria-label="Перевод примера"
-            className="h-9 min-w-0 flex-1 rounded-xl"
-          />
-          <button
-            type="button"
-            onClick={() => onChange(items.filter((_, xi) => xi !== i))}
-            aria-label="Удалить пример"
-            title="Удалить пример"
-            className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
-          >
-            <Trash2 className="h-4 w-4" aria-hidden />
-          </button>
+        <div key={i} className="space-y-1">
+          <div className="flex gap-1.5">
+            <Input
+              value={ex.text}
+              onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, text: e.target.value } : x)))}
+              placeholder="el hijo"
+              aria-label="Текст примера"
+              className="h-9 min-w-0 flex-1 rounded-xl"
+            />
+            <Input
+              value={ex.translation ?? ''}
+              onChange={(e) => onChange(items.map((x, xi) => (xi === i ? { ...x, translation: e.target.value } : x)))}
+              placeholder="сын"
+              aria-label="Перевод примера"
+              className="h-9 min-w-0 flex-1 rounded-xl"
+            />
+            <label
+              className={`grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-xl transition ${
+                ex.audioUrl
+                  ? 'bg-teal-100 text-teal-600 hover:bg-teal-200'
+                  : 'bg-white text-gray-300 ring-1 ring-gray-200 hover:bg-teal-50 hover:text-teal-500'
+              }`}
+              title={ex.audioUrl ? 'Заменить аудио' : 'Прикрепить аудио (mp3) — тап по слову озвучит файл'}
+              aria-label={ex.audioUrl ? `Заменить аудио примера ${ex.text}` : `Прикрепить аудио к примеру ${ex.text}`}
+            >
+              {uploadingIdx === i ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Music className="h-4 w-4" aria-hidden />}
+              <input
+                type="file"
+                accept="audio/*,.mp3,.wav,.ogg,.m4a"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (file) void attachAudio(file, i)
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => onChange(items.filter((_, xi) => xi !== i))}
+              aria-label="Удалить пример"
+              title="Удалить пример"
+              className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+          {ex.audioUrl && (
+            <div className="flex items-center gap-2 pl-1">
+              <audio controls src={ex.audioUrl} preload="metadata" className="h-8 w-full max-w-xs" />
+              <button
+                type="button"
+                onClick={() => onChange(items.map((x, xi) => (xi === i ? { ...x, audioUrl: '' } : x)))}
+                aria-label="Убрать аудио"
+                title="Убрать аудио — вернётся синтез речи"
+                className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </div>
+          )}
         </div>
       ))}
     </div>
@@ -1910,13 +1967,15 @@ function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: 
   const { toast } = useToast()
   const settings = usePlayer((s) => s.settings)
   const [editId, setEditId] = useState<string | null>(null)
-  const [form, setForm] = useState({ term: '', translation: '', transcription: '', example: '' })
+  const [form, setForm] = useState({ term: '', translation: '', transcription: '', example: '', audioUrl: '' })
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [audioBusyId, setAudioBusyId] = useState<string | null>(null)
+  const [addAudioBusy, setAddAudioBusy] = useState(false)
 
   const startEdit = (w: WordItem) => {
     setEditId(w.id)
-    setForm({ term: w.term, translation: w.translation, transcription: w.transcription, example: w.example })
+    setForm({ term: w.term, translation: w.translation, transcription: w.transcription, example: w.example, audioUrl: '' })
   }
 
   const saveWord = async () => {
@@ -1953,6 +2012,34 @@ function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: 
     }
   }
 
+  // Прикрепить/убрать аудио слова: файл автора звучит вместо синтеза речи
+  const attachAudio = async (file: File, id: string) => {
+    setAudioBusyId(id)
+    try {
+      const { url } = await api.uploadAudio(file)
+      await api.updateWord(id, { audioUrl: url })
+      toast({ title: 'Аудио прикреплено' })
+      onSaved?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить аудио', variant: 'destructive' })
+    } finally {
+      setAudioBusyId(null)
+    }
+  }
+
+  const removeAudio = async (id: string) => {
+    setAudioBusyId(id)
+    try {
+      await api.updateWord(id, { audioUrl: '' })
+      toast({ title: 'Аудио убрано — вернётся синтез речи' })
+      onSaved?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось убрать аудио', variant: 'destructive' })
+    } finally {
+      setAudioBusyId(null)
+    }
+  }
+
   const addWord = async () => {
     if (!form.term.trim() || !form.translation.trim()) {
       toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
@@ -1961,10 +2048,16 @@ function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: 
     setBusy(true)
     try {
       await api.addWords(unit.id, [
-        { term: form.term, translation: form.translation, transcription: form.transcription, example: form.example },
+        {
+          term: form.term,
+          translation: form.translation,
+          transcription: form.transcription,
+          example: form.example,
+          ...(form.audioUrl.trim() ? { audioUrl: form.audioUrl.trim() } : {}),
+        },
       ])
       toast({ title: 'Слово добавлено' })
-      setForm({ term: '', translation: '', transcription: '', example: '' })
+      setForm({ term: '', translation: '', transcription: '', example: '', audioUrl: '' })
       setAdding(false)
       onSaved?.()
     } catch (e) {
@@ -2044,6 +2137,38 @@ function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: 
                 <div className="text-sm font-bold text-teal-700">{splitTranslations(w.translation).join(', ')}</div>
                 {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
               </div>
+              <label
+                className={`grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-full transition ${
+                  w.audioUrl
+                    ? 'bg-teal-100 text-teal-600 hover:bg-teal-200'
+                    : 'bg-orange-100 text-orange-500 hover:bg-orange-200'
+                } ${audioBusyId === w.id ? 'opacity-50' : ''}`}
+                title={w.audioUrl ? 'Заменить аудио' : 'Прикрепить аудио (mp3) — звучит вместо робота'}
+                aria-label={w.audioUrl ? `Заменить аудио слова ${w.term}` : `Прикрепить аудио к слову ${w.term}`}
+              >
+                {audioBusyId === w.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Music className="h-4 w-4" aria-hidden />}
+                <input
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.ogg,.m4a"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ''
+                    if (file) void attachAudio(file, w.id)
+                  }}
+                />
+              </label>
+              {w.audioUrl && (
+                <button
+                  type="button"
+                  onClick={() => void removeAudio(w.id)}
+                  aria-label={`Убрать аудио слова ${w.term}`}
+                  title="Убрать аудио — вернётся синтез речи"
+                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              )}
               <EditBtn onClick={() => startEdit(w)} label={`Править «${w.term}»`} />
               <button
                 type="button"
@@ -2092,6 +2217,55 @@ function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: 
               aria-label="Пример нового слова"
               className="h-9 rounded-xl"
             />
+          </div>
+          {/* Аудио нового слова: файл автора звучит вместо синтеза речи */}
+          <div className="flex items-center gap-2">
+            <label
+              className={`grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-xl transition ${
+                form.audioUrl
+                  ? 'bg-teal-100 text-teal-600 hover:bg-teal-200'
+                  : 'bg-white text-gray-300 ring-1 ring-gray-200 hover:bg-teal-50 hover:text-teal-500'
+              } ${addAudioBusy ? 'opacity-50' : ''}`}
+              title={form.audioUrl ? 'Заменить аудио' : 'Прикрепить аудио (mp3) — необязательно'}
+              aria-label="Аудио нового слова"
+            >
+              {addAudioBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Music className="h-4 w-4" aria-hidden />}
+              <input
+                type="file"
+                accept="audio/*,.mp3,.wav,.ogg,.m4a"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!file) return
+                  setAddAudioBusy(true)
+                  try {
+                    const { url } = await api.uploadAudio(file)
+                    setForm((cur) => ({ ...cur, audioUrl: url }))
+                  } catch (err) {
+                    toast({ title: err instanceof Error ? err.message : 'Не удалось загрузить аудио', variant: 'destructive' })
+                  } finally {
+                    setAddAudioBusy(false)
+                  }
+                }}
+              />
+            </label>
+            {form.audioUrl ? (
+              <>
+                <audio controls src={form.audioUrl} preload="metadata" className="h-8 w-full max-w-xs" />
+                <button
+                  type="button"
+                  onClick={() => setForm({ ...form, audioUrl: '' })}
+                  aria-label="Убрать аудио"
+                  title="Убрать аудио"
+                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </>
+            ) : (
+              <span className="text-xs font-bold text-gray-400">Аудио необязательно — без него слово озвучит робот</span>
+            )}
           </div>
           <EditActions onSave={() => void addWord()} onCancel={() => setAdding(false)} saving={busy} />
         </div>

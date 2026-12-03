@@ -599,22 +599,42 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   }, [loadState, loadFrogs, phase])
 
   // ── Очередь проверки слов: слияние статусов полла ──────────────────────────
-  const mergeChecks = useCallback((incoming: FrogCheckDto[]) => {
-    for (const c of incoming) {
-      if (c.status === 'VALID' && !celebratedRef.current.has(c.id)) {
-        // Слово принято: лягушка сыта, XP начислен сервером — празднуем
-        celebratedRef.current.add(c.id)
-        sfx.correct()
-        setXpFloat((v) => v + 1)
-        // Через пару секунд строка «✓ съедено» исчезает из списка очереди
-        window.setTimeout(() => {
-          hiddenCheckIdsRef.current.add(c.id)
-          setChecks((cur) => cur.filter((x) => x.id !== c.id))
-        }, 2500)
+  // Ключ пары для сверки «оптимистичная строка ↔ серверная»: порядок сторон
+  // не важен (сервер сам ставит русский первым), регистр/пробелы не важны
+  const pairKeyOf = useCallback(
+    (c: { ru: string; word: string }) =>
+      [c.ru, c.word]
+        .map((s) => s.toLowerCase().replace(/[^a-zа-яё0-9-]/gi, ''))
+        .sort()
+        .join('|'),
+    [],
+  )
+  const mergeChecks = useCallback(
+    (incoming: FrogCheckDto[]) => {
+      for (const c of incoming) {
+        if (c.status === 'VALID' && !celebratedRef.current.has(c.id)) {
+          // Слово принято: лягушка сыта, XP начислен сервером — празднуем
+          celebratedRef.current.add(c.id)
+          sfx.correct()
+          setXpFloat((v) => v + 1)
+          // Через пару секунд строка «✓ съедено» исчезает из списка очереди
+          window.setTimeout(() => {
+            hiddenCheckIdsRef.current.add(c.id)
+            setChecks((cur) => cur.filter((x) => x.id !== c.id))
+          }, 2500)
+        }
       }
-    }
-    setChecks(incoming.filter((c) => !hiddenCheckIdsRef.current.has(c.id)))
-  }, [])
+      setChecks((cur) => {
+        // Оптимистичные строки (tmp-…) живут до ответа сервера: если сервер
+        // уже знает эту пару — временная строка больше не нужна, иначе
+        // дублируем показ до ближайшего полла
+        const serverKeys = new Set(incoming.map(pairKeyOf))
+        const temps = cur.filter((c) => c.id.startsWith('tmp-') && !serverKeys.has(pairKeyOf(c)))
+        return [...temps, ...incoming.filter((c) => !hiddenCheckIdsRef.current.has(c.id))]
+      })
+    },
+    [pairKeyOf],
+  )
 
   const dismissCheck = useCallback((id: string) => {
     hiddenCheckIdsRef.current.add(id)
@@ -656,49 +676,72 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     if (checks.some((c) => c.status === 'DOWN')) void verifyDownChecks(checks)
   }, [checks, verifyDownChecks])
 
-  // ── Сдача пар в очередь ────────────────────────────────────────────────────
-  const submitPairs = useCallback(async (pairs: { a: string; b: string }[], opts?: { keepFields?: boolean }) => {
-    if (!state?.frogId || busy) return
-    setBusy(true)
-    setBubble({ text: 'Слова в очереди — лягушка попробует их сейчас…', tone: 'info' })
-    try {
-      const res = await api.submitFrogFeed({
-        playerId: profile.id,
-        frogId: state.frogId,
-        pairs,
-        tzOffset,
-        name: profile.name,
-        avatar: profile.avatar,
-      })
-      if (!mountedRef.current) return
-      if (res.stats) applyServerStats(res.stats)
-      if (res.state) {
-        setState(res.state)
-        useFrogStatus.getState().setState(res.state)
-      }
-      mergeChecks(res.queued)
-      if (res.rejected.length > 0) {
-        sfx.wrong()
-        setBubble({ text: res.rejected[0].message, tone: 'warn' })
-        if (res.queued.length > 0 && opts?.keepFields !== true) {
-          setRu('')
-          setEn('')
-        }
-      } else if (res.queued.length > 0) {
-        if (opts?.keepFields !== true) {
-          setRu('')
-          setEn('')
-        }
-        setBubble({ text: res.message, tone: 'info' })
+  // ── Сдача пар в очередь: МГНОВЕННО, без блокировки ввода ────────────────────
+  // Пары рисуются в списке очереди СРАЗУ (оптимистичные строки PENDING), поля
+  // ввода и кнопка освобождаются немедленно — новые пары вводятся, пока сервер
+  // принимает предыдущие. Ответ сервера в фоне подменяет временные строки
+  // настоящими (с серверными id и вердиктами); повторы и мусор всплывают репликой.
+  const submitPairs = useCallback(
+    (pairs: { a: string; b: string }[], opts?: { keepFields?: boolean }) => {
+      if (!state?.frogId) return
+      const submitted = pairs
+        .map((p) => ({ a: String(p.a ?? ''), b: String(p.b ?? '') }))
+        .filter((p) => p.a.trim() || p.b.trim())
+      if (submitted.length === 0) return
+      const tempPrefix = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-`
+      const tempRows: FrogCheckDto[] = submitted.map((p, i) => ({
+        id: `${tempPrefix}${i}`,
+        ru: p.a,
+        word: p.b,
+        status: 'PENDING',
+        note: '',
+        createdAt: new Date().toISOString(),
+      }))
+      setChecks((cur) => [...cur, ...tempRows])
+      setBubble({ text: 'Слова в очереди — лягушка попробует их сейчас…', tone: 'info' })
+      if (opts?.keepFields !== true) {
+        setRu('')
+        setEn('')
         window.setTimeout(() => ruRef.current?.focus(), 30)
       }
-    } catch (e) {
-      if (!mountedRef.current) return
-      setBubble({ text: e instanceof Error ? e.message : 'Не получилось скормить слова. Попробуй ещё раз.', tone: 'warn' })
-    } finally {
-      if (mountedRef.current) setBusy(false)
-    }
-  }, [busy, mergeChecks, profile.avatar, profile.id, profile.name, state?.frogId, tzOffset])
+      // Сервер принимает сдачу в фоне: ввод не ждёт его ни секунды
+      void (async () => {
+        try {
+          const res = await api.submitFrogFeed({
+            playerId: profile.id,
+            frogId: state.frogId,
+            pairs: submitted,
+            tzOffset,
+            name: profile.name,
+            avatar: profile.avatar,
+          })
+          if (!mountedRef.current) return
+          setChecks((cur) => cur.filter((c) => !c.id.startsWith(tempPrefix)))
+          if (res.stats) applyServerStats(res.stats)
+          if (res.state) {
+            setState(res.state)
+            useFrogStatus.getState().setState(res.state)
+          }
+          mergeChecks(res.queued)
+          if (res.rejected.length > 0) {
+            sfx.wrong()
+            setBubble({ text: res.rejected[0].message, tone: 'warn' })
+          } else if (res.queued.length > 0) {
+            setBubble({ text: res.message, tone: 'info' })
+          }
+        } catch (e) {
+          if (!mountedRef.current) return
+          // Сдача не долетела до сервера — временные строки убираем
+          setChecks((cur) => cur.filter((c) => !c.id.startsWith(tempPrefix)))
+          setBubble({
+            text: e instanceof Error ? e.message : 'Не получилось скормить слова. Попробуй ещё раз.',
+            tone: 'warn',
+          })
+        }
+      })()
+    },
+    [mergeChecks, profile.avatar, profile.id, profile.name, state?.frogId, tzOffset],
+  )
 
   // Полл очереди: пока есть непроверенные пары — каждые 2 секунды статусы +
   // свежее состояние (воркер докармливает лягушку, счётчики растут сами).
@@ -737,7 +780,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const retryCheck = useCallback((c: FrogCheckDto) => {
     hiddenCheckIdsRef.current.add(c.id)
     setChecks((cur) => cur.filter((x) => x.id !== c.id))
-    void submitPairs([{ a: c.ru, b: c.word }])
+    submitPairs([{ a: c.ru, b: c.word }])
   }, [submitPairs])
 
   // ── Обряд воскрешения: результат (звуки, переходы фаз, реплика духов) ──────
@@ -929,7 +972,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       setBubble({ text: 'Напиши оба слова: русское и на языке лягушки.', tone: 'warn' })
       return
     }
-    void submitPairs([{ a, b }])
+    submitPairs([{ a, b }])
   }, [ru, en, submitPairs])
 
   // ── Эволюция и производные значения ────────────────────────────────────────
@@ -1648,7 +1691,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-ru"
                 ref={ruRef}
                 value={ru}
-                disabled={busy || rationDone}
+                disabled={rationDone}
                 onChange={(e) => setRu(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -1668,7 +1711,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-en"
                 ref={enRef}
                 value={en}
-                disabled={busy || rationDone}
+                disabled={rationDone}
                 onChange={(e) => setEn(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') feed()
@@ -1685,10 +1728,10 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           <div className="mt-2.5 flex justify-center">
             <Button
               onClick={feed}
-              disabled={busy || rationDone || !ru.trim() || !en.trim()}
+              disabled={rationDone || !ru.trim() || !en.trim()}
               className="h-11 w-full bg-amber-400 text-base font-black tracking-wide text-slate-950 shadow-[0_6px_20px_rgba(251,191,36,0.3)] hover:bg-amber-300 disabled:opacity-50 sm:w-64"
             >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Покормить'}
+              Покормить
             </Button>
           </div>
           {rationDone && (

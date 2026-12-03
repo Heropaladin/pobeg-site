@@ -574,10 +574,10 @@ interface LlmPairAnswer {
 // перепроверенным через сутки.
 const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
-const LLM_TIMEOUT_MS = 15_000
+const LLM_TIMEOUT_MS = 12_000
 const LLM_RETRY_TIMEOUT_MS = 10_000
 // Батч: несколько пар одним запросом — главный ускоритель проверки
-const LLM_BATCH_TIMEOUT_MS = 40_000
+const LLM_BATCH_TIMEOUT_MS = 12_000
 const LLM_BATCH_SIZE = 10
 
 // «ЛЛМ мёртв»: после полного провала LLM (нет конфига/сети/зависшие таймауты —
@@ -845,18 +845,18 @@ export async function validatePairsBatch(items: { ru: string; word: string; lang
   if (uncachedIdx.length === 0) return out
   const toCheck = uncachedIdx.map((i) => items[i])
 
-  // Офлайн-гонка стартует заранее, если LLM недавно умер — не ждать его таймаут
-  let offlinePromise: Promise<(PairVerdict | null)[]> | null = null
-  if (llmDeadRecently()) {
-    offlinePromise = Promise.all(
-      toCheck.map((it) => offlineValidatePair(it.ru, it.word, it.lang).catch(() => null)),
-    )
-  }
+  // Офлайн-гонка стартует ВСЕГДА одновременно с LLM-запросом: раньше она
+  // ждала таймаута LLM (до 40 секунд на Render — слова «проверялись» по
+  // полминуты). Теперь офлайн-вердикты созревают параллельно, и батч
+  // завершается, как только готов источник хоть для всех пар.
+  const offlinePromise = Promise.all(
+    toCheck.map((it) => offlineValidatePair(it.ru, it.word, it.lang).catch(() => null)),
+  )
 
   let answers: (LlmPairAnswer | null)[]
   if (llmDeadRecently()) {
     // LLM считаем мёртвым после недавнего полного провала (Render): не платим
-    // таймаут заново — вердикты дадит запущенная выше офлайн-проверка
+    // таймаут заново — вердикты дадит офлайн-гонка, запущенная выше
     answers = toCheck.map(() => null)
   } else if (toCheck.length === 1) {
     const one = await askLlm(toCheck[0].ru, toCheck[0].word, toCheck[0].lang).catch(() => null)
@@ -876,16 +876,9 @@ export async function validatePairsBatch(items: { ru: string; word: string; lang
     }
   }
 
-  // LLM не дал ответа, а офлайн-гонка ещё не была запущена — запускаем сейчас
-  if (answers.every((a) => a === null) && !offlinePromise) {
-    offlinePromise = Promise.all(
-      toCheck.map((it) => offlineValidatePair(it.ru, it.word, it.lang).catch(() => null)),
-    )
-  }
-
-  // Финализируем параллельно: LLM-вердикт приоритетнее; где LLM не ответил —
-  // офлайн-вердикт (Wikidata + Викисловарь); null — сеть не ответила вовсе
-  const offlineResults = await (offlinePromise ?? Promise.resolve(toCheck.map(() => null)))
+  // Офлайн ждём ТОЛЬКО если у каких-то пар нет LLM-ответа (иначе при живом
+  // и быстром LLM батч простаивал бы в ожидании Викисловаря зря)
+  const offlineResults = answers.some((a) => a === null) ? await offlinePromise : null
   await Promise.all(
     toCheck.map(async (item, k) => {
       const answer = answers[k]
@@ -895,7 +888,7 @@ export async function validatePairsBatch(items: { ru: string; word: string; lang
         out[uncachedIdx[k]] = verdict
         return
       }
-      const off = offlineResults[k]
+      const off = offlineResults?.[k]
       if (off) out[uncachedIdx[k]] = off
     }),
   )
@@ -1316,9 +1309,13 @@ export async function enqueueFrogFeed(params: {
     slots--
   }
 
-  // Пары встали в очередь — будим фоновый воркер (ленивый старт)
-  const { ensureFrogCheckWorker } = await import('./frog-check-worker')
-  ensureFrogCheckWorker()
+  // Пары встали в очередь — будим фоновый воркер (ленивый старт + немедленный
+  // тик: не ждём ближайшего интервала, пара берётся в проверку за миллисекунды)
+  if (queued.length > 0) {
+    const { ensureFrogCheckWorker, kickFrogCheckWorker } = await import('./frog-check-worker')
+    ensureFrogCheckWorker()
+    kickFrogCheckWorker()
+  }
 
   const message = queued.length === 0
     ? rationRejected > 0
