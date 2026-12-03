@@ -580,6 +580,26 @@ const LLM_RETRY_TIMEOUT_MS = 10_000
 const LLM_BATCH_TIMEOUT_MS = 40_000
 const LLM_BATCH_SIZE = 10
 
+// «ЛЛМ мёртв»: после полного провала LLM (нет конфига/сети/зависшие таймауты —
+// ровно ситуация Render, где SDK импортируется, но каждый запрос висит до
+// таймаута) не дёргаем его 10 минут — проверка сразу идёт офлайн (Wikidata +
+// Викисловарь). Иначе каждая партия платила 15-40с за зависший запрос до
+// фолбэка. globalThis — переживает HMR в dev-режиме.
+const LLM_DEAD_COOLDOWN_MS = 10 * 60 * 1000
+const llmDeadGlobal = globalThis as typeof globalThis & { __frogLlmDeadUntil?: number }
+
+function llmDeadRecently(): boolean {
+  return (llmDeadGlobal.__frogLlmDeadUntil ?? 0) > Date.now()
+}
+
+function markLlmDead(): void {
+  llmDeadGlobal.__frogLlmDeadUntil = Date.now() + LLM_DEAD_COOLDOWN_MS
+}
+
+function markLlmAlive(): void {
+  llmDeadGlobal.__frogLlmDeadUntil = 0
+}
+
 // SDK инициализируем один раз на процесс: ZAI.create() при каждом кормлении
 // добавлял лишние секунды и точки отказа («проверка недоступна» на простых
 // словах вроде «иметь — have»).
@@ -763,9 +783,12 @@ function noteOfVerdict(v: PairVerdict): string {
 // Негативные вердикты перепроверяем одиночным запросом — если перепроверка
 // говорит «валид», верим ей. Мусор («какашка — cocina») перепроверку не проходит
 // и остаётся отклонённым. Кэшируем ТОЛЬКО финальный вердикт.
+// Когда LLM мёртв (Render), перепроверка не запускается — иначе каждая пара
+// платила зависшие 15-10с таймауты до офлайн-фолбэка.
 async function finalizeVerdict(answer: LlmPairAnswer, item: { ru: string; word: string; lang: string }): Promise<PairVerdict> {
   const first = verdictFromAnswer(answer, item)
   if (first.verdict === 'valid') return first
+  if (llmDeadRecently()) return first
   try {
     const second = await askLlm(item.ru, item.word, item.lang)
     if (second) {
@@ -809,6 +832,8 @@ async function cachedVerdictOf(ru: string, word: string, lang: string): Promise<
 //    капризами модели.
 // 2. Некэшированные пары идут ОДНИМ батч-запросом (когда их >1).
 // 3. Негативные вердикты перепроверяются одиночным запросом (finalizeVerdict).
+// 4. Когда LLM мёртв (Render), офлайн-проверка запускается СРАЗУ — вердикты
+//    Wikidata/Викисловаря готовы за ~6с вместо 30-40с зависшего LLM-запроса.
 // Возвращает массив той же длины: вердикт или null (пара не распознана —
 // вызывающий код добирает её одиночной проверкой / помечает как недоступную).
 export async function validatePairsBatch(items: { ru: string; word: string; lang: string }[]): Promise<(PairVerdict | null)[]> {
@@ -820,28 +845,58 @@ export async function validatePairsBatch(items: { ru: string; word: string; lang
   if (uncachedIdx.length === 0) return out
   const toCheck = uncachedIdx.map((i) => items[i])
 
+  // Офлайн-гонка стартует заранее, если LLM недавно умер — не ждать его таймаут
+  let offlinePromise: Promise<(PairVerdict | null)[]> | null = null
+  if (llmDeadRecently()) {
+    offlinePromise = Promise.all(
+      toCheck.map((it) => offlineValidatePair(it.ru, it.word, it.lang).catch(() => null)),
+    )
+  }
+
   let answers: (LlmPairAnswer | null)[]
-  if (toCheck.length === 1) {
+  if (llmDeadRecently()) {
+    // LLM считаем мёртвым после недавнего полного провала (Render): не платим
+    // таймаут заново — вердикты дадит запущенная выше офлайн-проверка
+    answers = toCheck.map(() => null)
+  } else if (toCheck.length === 1) {
     const one = await askLlm(toCheck[0].ru, toCheck[0].word, toCheck[0].lang).catch(() => null)
     answers = [one]
+    if (!one) markLlmDead()
+    else markLlmAlive()
   } else {
     const text = await askLlmOnce(buildLlmBatchPrompt(toCheck), LLM_BATCH_TIMEOUT_MS).catch(() => null)
     if (!text) {
       resetZai()
+      markLlmDead()
       answers = toCheck.map(() => null)
     } else {
       answers = parseBatchAnswer(text, toCheck.length)
+      if (answers.some((a) => a !== null)) markLlmAlive()
+      else markLlmDead()
     }
   }
 
-  // Финализируем параллельно: у негативных вердиктов внутри — второе мнение
+  // LLM не дал ответа, а офлайн-гонка ещё не была запущена — запускаем сейчас
+  if (answers.every((a) => a === null) && !offlinePromise) {
+    offlinePromise = Promise.all(
+      toCheck.map((it) => offlineValidatePair(it.ru, it.word, it.lang).catch(() => null)),
+    )
+  }
+
+  // Финализируем параллельно: LLM-вердикт приоритетнее; где LLM не ответил —
+  // офлайн-вердикт (Wikidata + Викисловарь); null — сеть не ответила вовсе
+  const offlineResults = await (offlinePromise ?? Promise.resolve(toCheck.map(() => null)))
   await Promise.all(
     toCheck.map(async (item, k) => {
       const answer = answers[k]
-      if (!answer) return
-      const verdict = await finalizeVerdict(answer, item)
-      void cachePair(item, verdict.verdict === 'valid', noteOfVerdict(verdict))
-      out[uncachedIdx[k]] = verdict
+      if (answer) {
+        const verdict = await finalizeVerdict(answer, item)
+        void cachePair(item, verdict.verdict === 'valid', noteOfVerdict(verdict))
+        out[uncachedIdx[k]] = verdict
+        return
+      }
+      const off = offlineResults[k]
+      if (off) out[uncachedIdx[k]] = off
     }),
   )
   return out
@@ -1095,16 +1150,21 @@ async function cachePair(item: { ru: string; word: string; lang: string }, valid
     .catch(() => undefined)
 }
 
-// Проверка пары: кэш → LLM (с вторым мнением на отказ) → офлайн-фолбэк (Wiktionary) → кэширование результата
+// Проверка пары: кэш → LLM (с вторым мнением на отказ; пока «мёртв» — сразу
+// офлайн) → офлайн-фолбэк (Wikidata + Викисловарь) → кэширование результата
 export async function validatePair(ru: string, word: string, lang: string): Promise<PairVerdict> {
   const cached = await cachedVerdictOf(ru, word, lang)
   if (cached) return cached
 
   let answer: LlmPairAnswer | null = null
-  try {
-    answer = await askLlm(ru, word, lang)
-  } catch {
-    answer = null
+  if (!llmDeadRecently()) {
+    try {
+      answer = await askLlm(ru, word, lang)
+    } catch {
+      answer = null
+    }
+    if (!answer) markLlmDead()
+    else markLlmAlive()
   }
 
   if (answer) {
