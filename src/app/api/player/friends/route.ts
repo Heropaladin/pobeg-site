@@ -10,18 +10,23 @@ import { isAuthorizedGod } from '@/lib/server/god'
 //      (A→B и B→A), заявка удаляется. Отклонил (action 'decline') — заявка
 //      просто удаляется, уведомлений о отказе нет.
 //
+// ЖОПА И ДРУЗЬЯ ОБЪЕДИНЕНЫ: попавший в список «Жопа» АВТОМАТИЧЕСКИ становится
+// другом (инвариант «жопа = друг» добирает недостающие FriendLink при каждом
+// чтении списка). В общем списке друзей такой человек помечен бейджем «жопа»
+// У ОБОИХ: и владелец видит свою жертву, и жертва видит владельца. Удаление
+// из друзей жопу не отпускает — при следующем чтении дружба восстанавливается;
+// убрать из «Жопы» может только god (аккаунт Li).
+//
 // GET ?playerId=X → {
-//   friends: [ { …, unread } ],          — друзья (unread: непрочитанные сообщения от него)
+//   friends: [ { …, unread, jopa } ],     — друзья (jopa: 'mine'|'theirs'|null — бейдж «жопа»)
 //   friendCount,
-//   jopas: [ { …, unread } ],            — мой список «Жопа» (жертвы)
-//   jopaOnline,                          — сколько из «Жопы» сейчас онлайн (для значка на пилюле)
+//   jopas: [ { …, unread } ],             — все жопы (в обе стороны) — для значка пилюли
+//   jopaOnline,                           — сколько жоп сейчас онлайн
 //   jopaIncoming: [ { id, from: {...} } ],— «Будешь моей жопой?» — заявки, где я жертва
 //   jopaOutgoing: [ { id, to: {...} } ],  — мои исходящие jopa-заявки (жертва ещё не ответила)
-//   others: [ { …, unread } ],           — НЕ-друзья с непрочитанными сообщениями:
-//                                          писать можно любому игроку, так что
-//                                          непрочитанное приходит и не от друга
-//   incoming: [ { id, from: {...} } ],   — заявки в друзья, которые Я должен рассмотреть
-//   outgoing: [ { id, to: {...} } ],     — заявки в друзья, которые я отправил (ещё не решены)
+//   others: [ { …, unread } ],            — НЕ-друзья с непрочитанными сообщениями
+//   incoming: [ { id, from: {...} } ],    — заявки в друзья, которые Я должен рассмотреть
+//   outgoing: [ { id, to: {...} } ],      — заявки в друзья, которые я отправил (ещё не решены)
 // }
 //
 // POST { playerId, action, ... }:
@@ -102,73 +107,123 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [links, jopaLinks, incoming, outgoing, jopaIn, jopaOut] = await Promise.all([
-      db.friendLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
-      db.jopaLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
-      db.friendRequest.findMany({
-        where: { toId: playerId },
-        orderBy: { createdAt: 'asc' },
-        include: { from: { select: PLAYER_SELECT } },
-      }),
-      db.friendRequest.findMany({
-        where: { fromId: playerId },
-        orderBy: { createdAt: 'asc' },
-        include: { to: { select: PLAYER_SELECT } },
-      }),
-      db.jopaRequest.findMany({
-        where: { toId: playerId },
-        orderBy: { createdAt: 'asc' },
-        include: { from: { select: PLAYER_SELECT } },
-      }),
-      db.jopaRequest.findMany({
-        where: { fromId: playerId },
-        orderBy: { createdAt: 'asc' },
-        include: { to: { select: PLAYER_SELECT } },
-      }),
-    ])
+    // ── Раунд 1: ВСЕ независимые запросы ПАРАЛЛЕЛЬНО ──
+    // База (Supabase) отвечает по 0.5-2с на запрос: последовательные раунды
+    // складывались в ~5с на каждый полл панели. Всё, что не зависит друг от
+    // друга, идёт одним Promise.all.
+    const [jopaPairs, links, jopaLinks, ownerJopaRows, incoming, outgoing, jopaIn, jopaOut, unreadRows] =
+      await Promise.all([
+        // Жопы в ОБЕ стороны: мой список (я владелец) + списки, где я жертва
+        db.jopaLink.findMany({
+          where: { OR: [{ playerId }, { jopaId: playerId }] },
+          select: { playerId: true, jopaId: true },
+        }),
+        db.friendLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
+        // Мой список «Жопа» — для бейджа «моя жопа»
+        db.jopaLink.findMany({ where: { playerId }, orderBy: { createdAt: 'asc' } }),
+        // Списки, где я ЖЕРТВА: их владельцы тоже помечаются «жопой» — бейдж видят ОБА
+        db.jopaLink.findMany({ where: { jopaId: playerId }, select: { playerId: true, createdAt: true } }),
+        db.friendRequest.findMany({
+          where: { toId: playerId },
+          orderBy: { createdAt: 'asc' },
+          include: { from: { select: PLAYER_SELECT } },
+        }),
+        db.friendRequest.findMany({
+          where: { fromId: playerId },
+          orderBy: { createdAt: 'asc' },
+          include: { to: { select: PLAYER_SELECT } },
+        }),
+        db.jopaRequest.findMany({
+          where: { toId: playerId },
+          orderBy: { createdAt: 'asc' },
+          include: { from: { select: PLAYER_SELECT } },
+        }),
+        db.jopaRequest.findMany({
+          where: { fromId: playerId },
+          orderBy: { createdAt: 'asc' },
+          include: { to: { select: PLAYER_SELECT } },
+        }),
+        db.friendMessage.groupBy({
+          by: ['fromId'],
+          where: { toId: playerId, readAt: null },
+          _count: { _all: true },
+        }),
+      ])
+
+    // ── ЖОПА = ДРУГ: инвариант чиним В ФОНЕ (не блокируя ответ) ──
+    // Недостающие дружебные ссылки для жоп-пар добираем без await: полл панели
+    // сработает через 6-10с и увидит уже восстановленную дружбу. Так чтение
+    // списка не платит двумя лишними запросами за редкую починку.
+    if (jopaPairs.length > 0) {
+      void (async () => {
+        try {
+          const desired: { playerId: string; friendId: string }[] = []
+          for (const l of jopaPairs) {
+            desired.push({ playerId: l.playerId, friendId: l.jopaId })
+            desired.push({ playerId: l.jopaId, friendId: l.playerId })
+          }
+          const unique = new Map(desired.map((d) => [`${d.playerId}|${d.friendId}`, d]))
+          const pairIds = [...new Set(desired.flatMap((d) => [d.playerId, d.friendId]))]
+          const existing = await db.friendLink.findMany({
+            where: { OR: [{ playerId: { in: pairIds } }] },
+            select: { playerId: true, friendId: true },
+          })
+          const existingKeys = new Set(existing.map((l) => `${l.playerId}|${l.friendId}`))
+          const missing = [...unique.values()].filter((d) => !existingKeys.has(`${d.playerId}|${d.friendId}`))
+          if (missing.length > 0) {
+            await db.friendLink.createMany({ data: missing, skipDuplicates: true })
+          }
+        } catch {
+          // починка не удалась — следующий полл повторит
+        }
+      })()
+    }
 
     const friendIds = links.map((l) => l.friendId)
-    const jopaIds = jopaLinks.map((l) => l.jopaId)
-    const [rows, jopaRows, unreadRows, unreadAllRows] = await Promise.all([
+    const myJopaIds = new Set(jopaLinks.map((l) => l.jopaId))
+    const ownerJopaIds = new Set(ownerJopaRows.map((l) => l.playerId))
+    const unreadByAny = new Map(unreadRows.map((u) => [u.fromId, u._count._all]))
+
+    // ── Раунд 2: игроки-друзья + свой список «Жопа» (нужны id из раунда 1) ──
+    const [rows, jopaPlayerRows] = await Promise.all([
       friendIds.length
         ? db.playerStats.findMany({ where: { id: { in: friendIds } }, select: PLAYER_SELECT })
         : Promise.resolve([] as PlayerRow[]),
-      jopaIds.length
-        ? db.playerStats.findMany({ where: { id: { in: jopaIds } }, select: PLAYER_SELECT })
+      jopaLinks.length || ownerJopaIds.size
+        ? db.playerStats.findMany({
+            where: { id: { in: [...new Set([...jopaLinks.map((l) => l.jopaId), ...ownerJopaIds])] } },
+            select: PLAYER_SELECT,
+          })
         : Promise.resolve([] as PlayerRow[]),
-      db.friendMessage.groupBy({
-        by: ['fromId'],
-        where: { toId: playerId, readAt: null, fromId: { in: friendIds } },
-        _count: { _all: true },
-      }),
-      // Непрочитанные от ВСЕХ (включая не-друзей): разность даст «others»,
-      // а прямое вхождение — unread у строк «Жопы»
-      db.friendMessage.groupBy({
-        by: ['fromId'],
-        where: { toId: playerId, readAt: null },
-        _count: { _all: true },
-      }),
     ])
 
     const byId = new Map(rows.map((r) => [r.id, r]))
-    const unreadByFriend = new Map(unreadRows.map((u) => [u.fromId, u._count._all]))
-    const unreadByAny = new Map(unreadAllRows.map((u) => [u.fromId, u._count._all]))
+    const unreadByFriend = new Map(
+      unreadRows.filter((u) => friendIds.includes(u.fromId)).map((u) => [u.fromId, u._count._all]),
+    )
     const nowMs = Date.now()
     const byPresence = (a: { online: boolean; lastSeen: string }, b: { online: boolean; lastSeen: string }) =>
       Number(b.online) - Number(a.online) || Date.parse(b.lastSeen) - Date.parse(a.lastSeen)
 
-    // Битые ссылки (профиль друга удалён god-режимом) молча пропускаем
+    // Битые ссылки (профиль друга удалён god-режимом) молча пропускаем.
+    // jopa: 'mine' — он в МОЁМ списке «Жопа»; 'theirs' — я в его (оба видят бейдж)
     const friends = links
       .map((l) => byId.get(l.friendId))
       .filter((r): r is PlayerRow => Boolean(r))
-      .map((r) => playerDto(r, nowMs, unreadByFriend.get(r.id) ?? 0))
+      .map((r) => ({
+        ...playerDto(r, nowMs, unreadByFriend.get(r.id) ?? 0),
+        jopa: (myJopaIds.has(r.id) ? 'mine' : ownerJopaIds.has(r.id) ? 'theirs' : null) as 'mine' | 'theirs' | null,
+      }))
       // Сначала те, кто онлайн, затем по свежести последнего визита
       .sort(byPresence)
 
-    // ── Список «Жопа»: та же карточка, что у друзей (онлайн/активность/unread) ──
-    const jopaRowById = new Map(jopaRows.map((r) => [r.id, r]))
-    const jopas = jopaIds
-      .map((id) => jopaRowById.get(id))
+    // ── «Жопы» (объединённо): все жопы в обе стороны — для значка пилюли и бейджей ──
+    // Живые игроки жоп-списков запрошены отдельным раундом: инвариант «жопа = друг»
+    // чинится фоном, поэтому жопа может мгновенно не оказаться среди друзей.
+    const jopaAllIds = [...new Set([...myJopaIds, ...ownerJopaIds])]
+    const jopaPlayerById = new Map(jopaPlayerRows.map((r) => [r.id, r]))
+    const jopas = jopaAllIds
+      .map((id) => jopaPlayerById.get(id))
       .filter((r): r is PlayerRow => Boolean(r))
       .map((r) => playerDto(r, nowMs, unreadByAny.get(r.id) ?? 0))
       .sort(byPresence)
@@ -177,7 +232,7 @@ export async function GET(req: NextRequest) {
     // чтобы «динь-дон» о новом сообщении работал и для не-друзей, отдаём их
     // отдельным списком (имя/аватар/онлайн + число непрочитанных)
     const friendIdSet = new Set(friendIds)
-    const otherUnread = unreadAllRows.filter((u) => !friendIdSet.has(u.fromId))
+    const otherUnread = unreadRows.filter((u) => !friendIdSet.has(u.fromId))
     const otherRows =
       otherUnread.length > 0
         ? await db.playerStats.findMany({
@@ -362,6 +417,17 @@ export async function POST(req: NextRequest) {
       await db.jopaLink
         .create({ data: { playerId: request.fromId, jopaId: request.toId } })
         .catch(() => undefined) // P2002 — уже в списке (дубль не страшен)
+      // ЖОПА = ДРУГ: попав в список «Жопа», жертва автоматически становится
+      // другом — дружбу добавляем в ОБЕ стороны сразу.
+      await db.friendLink
+        .createMany({
+          data: [
+            { playerId: request.fromId, friendId: request.toId },
+            { playerId: request.toId, friendId: request.fromId },
+          ],
+          skipDuplicates: true,
+        })
+        .catch(() => undefined)
       await db.jopaRequest.deleteMany({ where: { id: requestId } })
       return NextResponse.json({ ok: true, message: 'Как будто у тебя был выбор...' })
     }
@@ -420,14 +486,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true })
     }
 
-    // ── Удаление друга (обе ссылки) ───────────────────────────────────────────
+    // ── Удаление друга (обе ссылки) ─────────────────────────────────────────
     if (action === 'remove') {
       const friendId = String(body.friendId ?? '').trim()
       if (!friendId) {
         return NextResponse.json({ error: 'friendId обязателен' }, { status: 400 })
       }
       // deleteMany (а не delete): несуществующая связка не должна ронять запрос —
-      // итог одинаков, друга в списке нет
+      // итог одинаков, друга в списке нет.
+      // ВАЖНО: если это была жопа — из списка «Жопа» выйти нельзя, и при
+      // следующем чтении списка инвариант «жопа = друг» восстановит дружбу.
       await db.friendLink.deleteMany({ where: { OR: [{ playerId, friendId }, { playerId: friendId, friendId: playerId }] } })
       return NextResponse.json({ ok: true })
     }

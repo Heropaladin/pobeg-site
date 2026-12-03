@@ -198,7 +198,7 @@ model PlayerStats {
   // ── Тестовый профиль: помечается при ручном тестировании и чистится кнопкой ──
   isTest         Boolean  @default(false)
   buns           GalinasBun[]
-  frog           FrogEscape?
+  frogs          FrogEscape[] // у игрока несколько лягушек — по одной на каждый язык
   sentRequests   FriendRequest[] @relation("requestFrom")
   gotRequests    FriendRequest[] @relation("requestTo")
   sentJopaRequests JopaRequest[] @relation("jopaFrom")
@@ -412,11 +412,17 @@ model DbMeta {
 }
 
 // Мини-игра «Побег от Оли»: лягушка игрока и её текущий забег.
-// Один забег = одна лягушка; смерть сбрасывает слова/день/имя (deaths и bestTotalWords живут вечно).
+// У игрока НЕСКОЛЬКО лягушек (по одной на каждый язык изучения) — каждая ведёт
+// свой забег независимо (дни/словарь/обряд — свои). Смерть сбрасывает слова/день/
+// имя конкретной лягушки (deaths и bestTotalWords живут вечно).
 // Дневной цикл считается по календарю устройства игрока (tzOffsetMinutes, как у бипок).
 model FrogEscape {
-  playerId        String   @id
+  id              String   @id @default(cuid())
+  playerId        String
   player          PlayerStats @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  lang            String   @default("en") // код языка изучения: en | es | ja | de | fr (см. src/lib/frog-lang.ts)
+  emoji           String   @default("🐸") // кастомизация иконки: эмодзи на быстром выборе лягушек
+  color           String   @default("")   // кастомизация иконки: цвет кружка (hex, пусто — фирменный зелёный)
   frogName        String   @default("Лягушка") // имя, выбранное игроком при старте забега
   alive           Boolean  @default(true) // false — лягушка погибла от кринжа, ждёт нового забега
   dayNumber       Int      @default(1) // день забега: 1-й день норма 10, 2-й — 11 и т.д.
@@ -442,7 +448,32 @@ model FrogEscape {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  @@index([playerId, createdAt])
   @@index([updatedAt])
+}
+
+// Очередь проверки слов «Побега»: игрок сдал пару (в любом порядке сторон) —
+// она СРАЗУ попадает в очередь со статусом PENDING, а фоновый воркер проверяет
+// её без спешки (LLM-батчем, потом офлайн-фолбэк). Пока слова проверяются,
+// игрок продолжает вводить новые пары; правильные сами докармливают лягушку
+// (воркер применяет их к забегу и начисляет XP), неправильные висят с ошибкой.
+model FrogWordCheck {
+  id        String    @id @default(cuid())
+  frogId    String
+  playerId  String
+  lang      String    @default("en") // язык изучения (для промпта и офлайн-проверки)
+  ru        String    // нормализованное русское слово
+  word      String    // нормализованное слово на изучаемом языке
+  status    String    @default("PENDING") // PENDING | CHECKING | VALID | DUPLICATE | INVALID | BAD_PAIR | JUNK | DOWN
+  note      String    @default("") // человекочитаемое пояснение (для ошибок)
+  attempts  Int       @default(0) // сколько раз воркер брался проверять (после 3 неудач — DOWN)
+  claimedAt DateTime? // когда воркер взял пару в CHECKING (зависшие CHECKING старше 2 мин возвращаются в очередь)
+  createdAt DateTime  @default(now())
+  checkedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([frogId, createdAt])
+  @@index([playerId, createdAt])
 }
 
 // Журнал начислений XP: первичный ключ — eventId клиента. Ретраи после сбоя
@@ -458,17 +489,20 @@ model XpEvent {
   @@index([playerId])
 }
 
-// Кэш проверенных LLM-словарных пар: повторная подача того же слова не тратит
+// Кэш проверенных словарных пар: повторная подача того же слова не тратит
 // запрос к модели. Валидные пары принимаются сразу, невалидные отклоняются с note.
+// Мультиязычность: `word` — слово на ИЗУЧАЕМОМ языке (не только английский),
+// пара уникальна в связке (lang, ru, word).
 model FrogWordPair {
   id        String   @id @default(cuid())
+  lang      String   @default("en") // код языка изучения
   ru        String // нормализованное русское слово (lowercase, ё→е)
-  en        String // нормализованное английское слово (lowercase)
+  word      String // нормализованное слово на изучаемом языке (lowercase)
   valid     Boolean // пара реальна и перевод корректен
   note      String   @default("") // пояснение LLM (подсказка для игрока при отказе)
   createdAt DateTime @default(now())
 
-  @@unique([ru, en])
+  @@unique([lang, ru, word])
   @@index([ru])
-  @@index([en])
+  @@index([word])
 }

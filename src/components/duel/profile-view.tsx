@@ -24,6 +24,7 @@ import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { frogStageOf } from '@/lib/frog'
 import type { FrogSummary } from '@/lib/frog'
+import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
 import { useMounted } from '@/lib/use-mounted'
 import { AvatarView, CatRing } from './player-avatar'
@@ -474,8 +475,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
       </div>
 
-      {/* Прогресс по лягушке («Побег от Оли»): имя, сколько слов скормлено, стадия */}
-      {profile.frog ? <FrogProfileCard frog={profile.frog} /> : null}
+      {/* Прогресс по лягушкам («Побег от Оли»): у игрока НЕСКОЛЬКО лягушек —
+          по одной на язык (эмодзи/цвет иконки + флаг языка) */}
+      {profile.frogs && profile.frogs.length > 0 && <FrogProfileCards frogs={profile.frogs} />}
 
       {/* Юниты по курсам: всего изучено + разбивка по каждому курсу (новый курс появится сразу) */}
       <section className="mt-5" aria-label="Юниты по курсам">
@@ -952,52 +954,71 @@ function StatCard({ label, value, emoji }: { label: string; value: number | stri
   )
 }
 
-// Карточка прогресса лягушки («Побег от Оли»): как зовут, сколько слов скормлено,
-// стадия эволюции и статус. Показывается, если лягушка уже заведена.
-function FrogProfileCard({ frog }: { frog: FrogSummary }) {
-  const { stage } = frogStageOf(frog.totalWords)
+// Карточки прогресса лягушек («Побег от Оли»): у игрока несколько лягушек —
+// по одной на язык: как зовут, сколько слов скормлено, стадия эволюции и статус.
+// Иконка лягушки — её эмодзи на выбранном цвете + флаг языка (кастомизация из игры).
+function FrogProfileCards({ frogs }: { frogs: FrogSummary[] }) {
   return (
-    <section
-      className="mt-5 rounded-3xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-white p-4 shadow-sm"
-      aria-label="Прогресс по лягушке"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex min-w-0 items-center gap-1.5 text-lg font-black text-gray-900">
-          <span aria-hidden>🐸</span>
-          <span className="min-w-0 truncate">{frog.frogName}</span>
-        </h3>
-        <span
-          className={
-            frog.alive
-              ? 'rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700'
-              : 'rounded-full bg-gray-200 px-3 py-1 text-xs font-black text-gray-500'
-          }
-        >
-          {frog.alive ? 'в пути' : 'забег завершён'}
-        </span>
-      </div>
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
-          <div className="text-lg font-black text-emerald-700">{frog.totalWords}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">скормлено слов</div>
-        </div>
-        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
-          <div className="text-lg font-black text-emerald-700">{frog.bestTotalWords}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">рекорд забега</div>
-        </div>
-        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
-          <div className="text-lg font-black text-emerald-700">{frog.escapes}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">побегов</div>
-        </div>
-        <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
-          <div className="text-lg font-black text-emerald-700">день {frog.dayNumber}</div>
-          <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{stage.title}</div>
-        </div>
-      </div>
+    <>
+      {frogs.map((frog) => {
+        const { stage } = frogStageOf(frog.totalWords)
+        return (
+          <section
+            key={frog.frogId}
+            className="mt-5 rounded-3xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-white p-4 shadow-sm"
+            aria-label={`Прогресс лягушки ${frog.frogName}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex min-w-0 items-center gap-2 text-lg font-black text-gray-900">
+                {/* Иконка лягушки: цветной кружок + эмодзи + флаг языка */}
+                <span
+                  className="relative grid h-9 w-9 shrink-0 place-items-center rounded-full border border-emerald-200 text-lg"
+                  style={{ backgroundColor: frogIconColor(frog.color) }}
+                  aria-hidden
+                >
+                  {frog.emoji}
+                  <span className="absolute -bottom-1 -right-1 grid h-4.5 w-4.5 place-items-center rounded-full border border-white bg-white text-[9px] shadow-sm">
+                    {frogLangByCode(frog.lang).flag}
+                  </span>
+                </span>
+                <span className="min-w-0 truncate">{frog.frogName}</span>
+                <span className="shrink-0 text-xs font-bold text-gray-400">{frogLangByCode(frog.lang).name}</span>
+              </h3>
+              <span
+                className={
+                  frog.alive
+                    ? 'rounded-full bg-emerald-100 px-3 py-1 text-xs font-black text-emerald-700'
+                    : 'rounded-full bg-gray-200 px-3 py-1 text-xs font-black text-gray-500'
+                }
+              >
+                {frog.alive ? 'в пути' : 'забег завершён'}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+                <div className="text-lg font-black text-emerald-700">{frog.totalWords}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">скормлено слов</div>
+              </div>
+              <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+                <div className="text-lg font-black text-emerald-700">{frog.bestTotalWords}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">рекорд забега</div>
+              </div>
+              <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+                <div className="text-lg font-black text-emerald-700">{frog.escapes}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">побегов</div>
+              </div>
+              <div className="rounded-2xl bg-white px-3 py-2 text-center shadow-sm">
+                <div className="text-lg font-black text-emerald-700">день {frog.dayNumber}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{stage.title}</div>
+              </div>
+            </div>
+          </section>
+        )
+      })}
       <p className="mt-2 text-[11px] font-semibold text-gray-400">
-        Слова скармливаются во вкладке «Побег от Оли»: каждое слово — +2 XP и шаг к побегу.
+        Слова скармливаются во вкладке «Побег от Оли»: каждое слово — +2 XP и шаг к побегу. У каждой лягушки свой язык.
       </p>
-    </section>
+    </>
   )
 }
 

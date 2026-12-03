@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { applyDuelResult, defaultRankedState, type PromoState, type RankedState, type DuelOutcome } from '@/lib/ranked'
 import { reportRivalryDuel } from './rivalry'
-import { getFrogSummary } from './frog-summary'
+import { getFrogSummaries } from './frog-summary'
 import type { FrogSummary } from '@/lib/frog'
 import type { NextRequest } from 'next/server'
 
@@ -743,7 +743,7 @@ export interface PublicProfile {
   isTest: boolean // тестовый профиль (god-режим)
   studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
   promo: PromoState | null
-  frog: FrogSummary | null // сводка лягушки «Побега» (для карточки профиля)
+  frogs: FrogSummary[] // все лягушки игрока (по одной на язык — для карточек профиля)
   lastSeen: string
   createdAt: string
 }
@@ -753,8 +753,8 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
   if (!p) return null
   const buns = await ensureBuns(playerId)
   const bunsEarned = effectiveBunsEarned(p)
-  // Прогресс по лягушке: имя и сколько слов скормлено (для карточки профиля)
-  const frog = await getFrogSummary(playerId)
+  // Прогресс по лягушкам: имя, язык и сколько слов скормлено (карточки профиля)
+  const frogs = await getFrogSummaries(playerId)
   return {
     profile: {
       id: p.id,
@@ -786,7 +786,7 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       isTest: p.isTest,
       studyStreakRaw: p.studyStreak,
       promo: toDto(p).promo,
-      frog,
+      frogs,
       lastSeen: p.lastSeen.toISOString(),
       createdAt: p.createdAt.toISOString(),
     },

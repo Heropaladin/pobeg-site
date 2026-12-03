@@ -16,7 +16,7 @@ import type {
 } from './types'
 import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
 import type { RivalrySummary } from './server/rivalry'
-import type { FrogFeedStatus, FrogStateDto } from './frog'
+import type { FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
 import type { CustomShopAvatar } from './shop'
 
@@ -464,13 +464,13 @@ export const api = {
 
   // Лягушка чужого профиля для god-панели: состояние читается без закрытия дня
   // и без записи часового пояса (state = null — у игрока ещё нет лягушки)
-  godFrogState: (targetPlayerId: string) =>
+  godFrogState: (targetPlayerId: string, frogId?: string) =>
     json<{ state: FrogStateDto | null }>(`/api/frog/god?playerId=${encodeURIComponent(targetPlayerId)}`, {
       headers: api.godAuthHeaders(),
     }),
 
   // God-действие с чужой лягушкой: rename (имя) / unlock (снять дневной лимит) / lock
-  godFrogAction: (data: { targetPlayerId: string; action: 'rename' | 'unlock' | 'lock'; frogName?: string }) =>
+  godFrogAction: (data: { targetPlayerId: string; action: 'rename' | 'unlock' | 'lock'; frogName?: string; frogId?: string }) =>
     json<{ ok: boolean; state: FrogStateDto }>('/api/frog/god', {
       method: 'POST',
       headers: api.godAuthHeaders(),
@@ -569,32 +569,83 @@ export const api = {
   // ─── Мини-игра «Побег от Оли» ─────────────────────────────────────────────
 
   // Состояние лягушки + закрытие вчерашнего дня (побег/смерть на сервере).
-  getFrogState: (data: { playerId: string; name?: string; avatar?: string; tzOffset: number }) =>
+  // frogId — какая именно лягушка (у игрока их несколько, по одной на язык);
+  // без него — первая (самая старая).
+  getFrogState: (data: { playerId: string; frogId?: string; name?: string; avatar?: string; tzOffset: number }) =>
     json<{ state: FrogStateDto; rollover: { kind: 'none' | 'escaped' | 'died' }; stats: ServerStats }>('/api/frog/state', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
-  // Новый забег: выбор имени (после смерти — рестарт забега).
-  // force: true — бросить живую лягушку и завести новую (забег завершится как смерть).
-  createFrogRun: (data: { playerId: string; frogName: string; tzOffset: number; name?: string; avatar?: string; force?: boolean }) =>
+  // Завести лягушку. Без frogId — НОВАЯ ДОПОЛНИТЕЛЬНАЯ лягушка (свой язык и
+  // кастомизация иконки: эмодзи/цвет); с frogId — рестарт конкретной (после
+  // смерти или force-бросок живой).
+  createFrogRun: (data: {
+    playerId: string
+    frogName: string
+    tzOffset: number
+    name?: string
+    avatar?: string
+    force?: boolean
+    frogId?: string
+    lang?: string
+    emoji?: string
+    color?: string
+  }) =>
     json<{ state: FrogStateDto; stats: ServerStats }>('/api/frog/create', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
 
-  // Скормить пару слов: сервер проверяет существование (LLM+кэш) и начисляет +2 XP.
-  // Подсказка перевода не выдаётся — игрок вспоминает его сам.
-  feedFrog: (data: { playerId: string; ru: string; en: string; tzOffset: number; name?: string; avatar?: string }) =>
-    json<{ status: FrogFeedStatus; message: string; state: FrogStateDto | null; stats: ServerStats | null }>(
+  // Все лягушки игрока — переключатель в «Побеге» и карточки в профиле
+  getFrogList: (playerId: string) =>
+    json<{ ok: boolean; frogs: import('./frog').FrogSummary[] }>(
+      `/api/frog/list?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  // Кастомизация лягушки: имя, эмодзи, цвет кружка иконки, язык
+  customizeFrog: (data: { playerId: string; frogId: string; frogName?: string; emoji?: string; color?: string; lang?: string }) =>
+    json<{ ok: boolean; frog: import('./frog').FrogSummary }>('/api/frog/customize', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Сдать пары слов в ОЧЕРЕДЬ кормления: ответ мгновенный — пары становятся
+  // строками со статусом PENDING, фоновый воркер проверяет их батчами и сам
+  // докармливает лягушку. Пока идёт проверка — игрок вводит новые пары.
+  // Стороны каждой пары в ЛЮБОМ порядке: a='книга', b='book' или наоборот.
+  submitFrogFeed: (data: {
+    playerId: string
+    frogId?: string
+    pairs: { a: string; b: string }[]
+    tzOffset: number
+    name?: string
+    avatar?: string
+  }) =>
+    json<{ ok: boolean; queued: import('./frog').FrogCheckDto[]; rejected: { a: string; b: string; status: import('./frog').FrogCheckStatus; message: string }[]; message: string; state: FrogStateDto | null; stats: ServerStats | null }>(
       '/api/frog/feed',
       { method: 'POST', body: JSON.stringify(data) },
     ),
 
+  // Статусы очереди + свежее состояние лягушки (полл раз в 2 секунды)
+  pollFrogFeed: (playerId: string, frogId?: string, tzOffset = 0) =>
+    json<{ ok: boolean; checks: import('./frog').FrogCheckDto[]; state: FrogStateDto | null; stats: ServerStats | null }>(
+      `/api/frog/feed?playerId=${encodeURIComponent(playerId)}${frogId ? `&frogId=${encodeURIComponent(frogId)}` : ''}&tzOffset=${tzOffset}`,
+    ),
+
+  // Вердикт БРАУЗЕРА по «недоступной» (DOWN) паре: сервер не смог проверить
+  // (нет LLM/сети с сервера) — браузер проверил Викисловарь сам и присылает
+  // результат. exists=true — слова существуют: пара принимается (+2 XP).
+  frogCheckVerdict: (data: { playerId: string; checkId: string; exists: boolean }) =>
+    json<{ ok: boolean; status: string; note: string }>('/api/frog/check-verdict', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
   // Обряд воскрешения погибшей лягушки: start / answer / cancel.
   // Слова погибшего забега предлагаются по одному вразнобой; верный ответ спасает
   // слово, ошибка сжигает его навсегда. Очередь пуста — лягушка воскрешается.
-  frogRitual: (data: { playerId: string; action: 'start' | 'answer' | 'cancel'; answer?: string; tzOffset: number; name?: string; avatar?: string }) =>
+  frogRitual: (data: { playerId: string; frogId?: string; action: 'start' | 'answer' | 'cancel'; answer?: string; tzOffset: number; name?: string; avatar?: string }) =>
     json<{ status: import('./frog').FrogRitualStatus; message: string; state: FrogStateDto | null; stats: ServerStats | null }>(
       '/api/frog/ritual',
       { method: 'POST', body: JSON.stringify(data) },
@@ -604,14 +655,16 @@ export const api = {
 
   // Список друзей + заявки + непрочитанные. Дружба появляется ТОЛЬКО после
   // принятия заявки (обе стороны должны подтвердить).
+  // ДРУЗЬЯ И ЖОПЫ ОБЪЕДИНЕНЫ: жопа автоматически друг, у каждой строки друга
+  // поле jopa — бейдж «жопа» у ОБОИХ ('mine' — он в моём списке, 'theirs' — я в его).
   // «был(а) N назад» клиент считает сам из lastSeen — текст с сервера не гоняем.
   friends: (playerId: string) =>
     json<{
       friends: FriendDto[]
       friendCount: number
-      // Список «Жопа»: жертвы, добавленные после ответа на «Будешь моей жопой?»
+      // Все жопы в обе стороны (для значка пилюли «знакомы?»)
       jopas: FriendDto[]
-      // Сколько из «Жопы» онлайн — значок пилюли «знакомы?» меняется на ЖОПА-бейдж
+      // Сколько жоп онлайн — значок пилюли «знакомы?» меняется на ЖОПА-бейдж
       jopaOnline: number
       // «Будешь моей жопой?» — заявки, где Я жертва (ответ ЛЮБОЙ — я всё равно в списке)
       jopaIncoming: FriendRequestDto[]
@@ -784,6 +837,7 @@ export interface FriendDto {
   activityLabel: string // напр. «играет в Побег», «учит Юнит 2…»
   activityFresh: boolean // активность подтверждалась менее 15 минут назад
   unread: number // непрочитанные сообщения в чате с этим другом
+  jopa?: 'mine' | 'theirs' | null // бейдж «жопа»: он в моём списке / я в его (видят оба)
 }
 
 // Заявка в друзья (входящая или исходящая) — игрок + id заявки

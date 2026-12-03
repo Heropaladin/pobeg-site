@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
   const playerId = req.nextUrl.searchParams.get('playerId')?.trim() ?? ''
   if (!playerId) return NextResponse.json({ error: 'playerId обязателен' }, { status: 400 })
   try {
-    const state = await godFrogState(playerId)
+    const state = await godFrogState(playerId, req.nextUrl.searchParams.get('frogId')?.trim() ?? undefined)
     return NextResponse.json({ state })
   } catch (e) {
     return NextResponse.json(
@@ -48,6 +48,7 @@ export async function POST(req: NextRequest) {
       targetPlayerId,
       action,
       frogName: typeof body.frogName === 'string' ? body.frogName : undefined,
+      frogId: typeof body.frogId === 'string' ? body.frogId : undefined,
     })
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 })
     return NextResponse.json({ ok: true, state: result.state })

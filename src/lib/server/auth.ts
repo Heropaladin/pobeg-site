@@ -136,21 +136,10 @@ async function mergeGuestDuplicates(accountId: string, username: string, current
           await db.galinasBun.update({ where: { id: b.id }, data: { playerId: accountId, index: nextIndex++ } }).catch(() => {})
         }
       }
-      // Лягушка: у аккаунта мёртвая/нет — живая лягушка гостя ценнее
-      const [accFrog, guestFrog] = await Promise.all([
-        db.frogEscape.findUnique({ where: { playerId: accountId } }),
-        db.frogEscape.findUnique({ where: { playerId: g.id } }),
-      ])
-      if (guestFrog) {
-        if (!accFrog) {
-          await db.frogEscape.update({ where: { playerId: g.id }, data: { playerId: accountId } })
-        } else if (!accFrog.alive && guestFrog.alive) {
-          await db.frogEscape.delete({ where: { playerId: accountId } }).catch(() => {})
-          await db.frogEscape.update({ where: { playerId: g.id }, data: { playerId: accountId } })
-        } else {
-          await db.frogEscape.delete({ where: { playerId: g.id } }).catch(() => {})
-        }
-      }
+      // Лягушки: у гостя и аккаунта может быть по несколько (по одной на язык) —
+      // при слиянии переносим ВСЕ лягушки гостя к аккаунту: забеги независимы,
+      // идентичны по логике и не конфликтуют (id у каждой свой).
+      await db.frogEscape.updateMany({ where: { playerId: g.id }, data: { playerId: accountId } }).catch(() => {})
       // Соперничества пары с гостем не переносим (пересоздадутся при следующей дуэли)
       await db.duelRivalry.deleteMany({ where: { OR: [{ aId: g.id }, { bId: g.id }] } })
       await db.duelRivalDay.deleteMany({ where: { OR: [{ aId: g.id }, { bId: g.id }] } })

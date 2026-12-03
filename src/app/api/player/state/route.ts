@@ -1,23 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { db } from '@/lib/db'
 import { avatarGenFromReq, ensurePlayer, toPublicPlayerDto, tzFromReq } from '@/lib/server/players'
-import { getFrogSummary } from '@/lib/server/frog-summary'
-import type { FrogSummary } from '@/lib/frog'
+import { getFrogSummaries } from '@/lib/server/frog-summary'
 
 // GET /api/player/state?playerId=... — состояние кошелька/рейтинга игрока.
+// frogs — все лягушки игрока (карточки в профиле).
 export async function GET(req: NextRequest) {
   const playerId = req.nextUrl.searchParams.get('playerId') ?? ''
   const name = req.nextUrl.searchParams.get('name') ?? undefined
   const avatar = req.nextUrl.searchParams.get('avatar') ?? undefined
   try {
     const { stats, promoted } = await ensurePlayer({ id: playerId, name, avatar, avatarGen: avatarGenFromReq(req), tzOffset: tzFromReq(req) })
-    const frog: FrogSummary | null = await getFrogSummary(playerId)
+    const frogs = await getFrogSummaries(playerId)
     return NextResponse.json({
       stats: {
         ...toPublicPlayerDto(stats),
         promoted,
         serverNowMs: Date.now(),
-        frog,
+        frogs,
       },
     })
   } catch (e) {
@@ -40,13 +39,13 @@ export async function POST(req: NextRequest) {
       avatarGen: avatarGenFromReq(req),
       tzOffset: tzFromReq(req),
     })
-    const frog: FrogSummary | null = await getFrogSummary(playerId)
+    const frogs = await getFrogSummaries(playerId)
     return NextResponse.json({
       stats: {
         ...toPublicPlayerDto(stats),
         promoted,
         serverNowMs: Date.now(),
-        frog,
+        frogs,
       },
     })
   } catch (e) {

@@ -39,7 +39,7 @@ export interface Profile {
   mmr: number // скрытый Эло-рейтинг
   demotionShield: number
   promo: PromoState | null // активная промо-серия
-  frog?: import('./frog').FrogSummary | null // прогресс по лягушке (заполняет /api/player/state)
+  frogs?: import('./frog').FrogSummary[] // все лягушки игрока (заполняет /api/player/state)
 }
 
 export interface Settings {
@@ -461,7 +461,7 @@ export interface ServerStats {
   serverNowMs?: number // серверное время ответа — часы бэкапа без перекоса клиентских часов
   rowLastSeenMs?: number // серверный lastSeen строки ДО этого запроса; сильно старше бэкапа — база откатилась
   dbEpoch?: string // «эпоха» базы (DbMeta): сменилась — файл БД перезалили (деплой); только у state/restore
-  frog?: import('./frog').FrogSummary | null // краткая сводка по лягушке (имя, сколько слов скормлено)
+  frogs?: import('./frog').FrogSummary[] // все лягушки игрока (имя, язык, слова)
 }
 
 // Прогресс по курсам: сколько юнитов пройдено в каждом (графы профиля)
@@ -518,7 +518,7 @@ export interface PublicProfile {
   isTest: boolean // тестовый профиль (god-режим)
   studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
   promo: PromoState | null
-  frog?: import('./frog').FrogSummary | null // прогресс по лягушке (имя, сколько слов скормлено)
+  frogs?: import('./frog').FrogSummary[] // все лягушки игрока (имя, язык, сколько слов скормлено)
   lastSeen: string
   createdAt: string
 }
@@ -613,9 +613,9 @@ export function applyServerStats(stats: ServerStats) {
     mmr: stats.mmr ?? 0,
     demotionShield: stats.demotionShield ?? 0,
     promo: stats.promo ?? null,
-    // Лягушка приходит только из /api/player/state: другие эндпоинты её не
+    // Лягушки приходят только из /api/player/state: другие эндпоинты их не
     // отдают, и затирать сводку undefined'ом нельзя — поэтому строго по !== undefined.
-    ...(stats.frog !== undefined ? { frog: stats.frog } : {}),
+    ...(stats.frogs !== undefined ? { frogs: stats.frogs } : {}),
   })
 }
 

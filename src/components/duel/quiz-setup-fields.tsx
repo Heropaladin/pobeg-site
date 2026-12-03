@@ -60,21 +60,6 @@ export function QuizSetupFields({
   const hasAnyQuestions = units.some((u) => u.questionsCount > 0)
   const distSum = distributionSum(distribution)
 
-  // «Равномерно по каждой теме»: показываем число в поле ввода только когда
-  // все четыре темы имеют одинаковое ненулевое значение.
-  const topicValues = TOPICS.map((t) => distribution[t] ?? 0)
-  const evenValue =
-    distSum > 0 && topicValues.every((v) => v === topicValues[0]) ? String(topicValues[0]) : ''
-  const setEvenCount = (n: number) => {
-    if (n > 0) {
-      // Одно число → во все четыре поля автоматически ставится оно же.
-      // Раскладка уедет в duel:create и оба игрока получат одинаковый набор.
-      onDistributionChange({ VOCABULARY: n, GRAMMAR: n, LISTENING: n, TRANSLATION: n })
-    } else {
-      onDistributionChange({})
-    }
-  }
-
   return (
     <div className="space-y-5">
       {/* Курс */}
@@ -204,27 +189,8 @@ export function QuizSetupFields({
         )}
       </div>
 
-      {/* Раскладка по темам: одно число в поле «Равномерно» подставляется во все темы сразу */}
+      {/* Раскладка по темам (вопросов по каждой теме) */}
       <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-bold text-gray-400">Равномерно</span>
-            <Input
-              type="number"
-              min={0}
-              max={30}
-              value={evenValue}
-              onChange={(e) => {
-                const v = Math.max(0, Math.min(30, Math.floor(Number(e.target.value) || 0)))
-                setEvenCount(v)
-              }}
-              placeholder="N"
-              className="h-9 w-16 rounded-xl border-orange-100 text-center font-black"
-              aria-label="Одинаковое количество вопросов на каждую тему"
-            />
-            <span className="text-xs font-bold text-gray-400">вопросов на каждую тему</span>
-          </div>
-        </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {TOPICS.map((t) => (
             <div key={t} className="rounded-2xl border-2 border-orange-100 bg-white p-2 text-center">
@@ -247,7 +213,7 @@ export function QuizSetupFields({
           ))}
         </div>
         <p className="text-xs text-gray-400">
-          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Введите число в поле «Равномерно» — во все четыре темы подставится одинаковое значение. Нули или пустое поле = темы распределятся равномерно автоматически. Чтобы взять все вопросы юнита (лексика, грамматика и аудирование вместе), нажмите кнопку «Все N» выше.
+          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Нули или пустое поле = темы распределятся равномерно автоматически. Чтобы взять все вопросы юнита (лексика, грамматика и аудирование вместе), нажмите кнопку «Все N» выше.
         </p>
       </div>
     </div>

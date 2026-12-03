@@ -20,6 +20,7 @@ export async function POST(req: NextRequest) {
     }
     const result = await frogRitualAction({
       playerId,
+      frogId: body.frogId ? String(body.frogId) : undefined,
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       tzOffset: Number(body.tzOffset ?? 0),

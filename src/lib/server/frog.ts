@@ -1,26 +1,44 @@
 import { db } from '@/lib/db'
 import type { Prisma } from '@prisma/client'
 import { ensurePlayer, toPublicPlayerDto, type PlayerStatsDto } from './players'
+import { frogLangByCode, FROG_EMOJIS } from '@/lib/frog-lang'
 import {
   FROG_DAILY_BASE,
   FROG_XP_PER_WORD,
   frogLocalDayKey,
   frogNormForDay,
+  type FrogCheckDto,
   type FrogFedWord,
   type FrogRitualDir,
   type FrogRitualDto,
   type FrogRitualStatus,
   type FrogRitualWord,
   type FrogStateDto,
+  type FrogSummary,
 } from '@/lib/frog'
 
 // ─── Серверная логика «Побега от Оли» ────────────────────────────────────────
+// У игрока НЕСКОЛЬКО лягушек (по одной на язык) — каждая ведёт свой забег.
 // Дневной цикл разрешается на сервере при каждом чтении состояния: если
 // локальный день игрока сменился, вчерашний день закрывается (побег или смерть).
 // Часовой пояс хранится на сервере — клиент его сдаёт при каждом запросе.
+//
+// Кормление работает через ОЧЕРЕДЬ (модель FrogWordCheck): пара сдаётся в
+// очередь мгновенно, фоновый воркер (frog-check-worker.ts) проверяет её без
+// спешки — LLM-батчем по несколько пар за один запрос — и при успехе сам
+// докармливает лягушку. Пока проверка идёт, игрок продолжает вводить слова.
+
+// Сколько лягушек может быть у одного игрока
+const MAX_FROGS = 8
+
+export class FrogError extends Error {}
 
 interface FrogRow {
+  id: string
   playerId: string
+  lang: string
+  emoji: string
+  color: string
   frogName: string
   alive: boolean
   dayNumber: number
@@ -50,6 +68,7 @@ export interface FrogRollover {
 function fedWordsOf(row: FrogRow): FrogFedWord[] {
   if (!Array.isArray(row.fedWords)) return []
   // JsonValue → FrogFedWord: строки вида { ru, en, day } кладём только мы
+  // (`en` — слово на ИЗУЧАЕМОМ языке, ключ исторический — см. FrogFedWord)
   return (row.fedWords as unknown[])
     .filter((w): w is FrogFedWord => {
       const item = w as FrogFedWord | null
@@ -88,7 +107,11 @@ function ritualDtoOf(row: FrogRow): FrogRitualDto | null {
 export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
   return {
     exists: true,
+    frogId: row.id,
     frogName: row.frogName,
+    lang: row.lang,
+    emoji: row.emoji,
+    color: row.color,
     alive: row.alive,
     dayNumber: row.dayNumber,
     dailyNorm: row.dailyNorm,
@@ -108,7 +131,11 @@ export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
 
 const EMPTY_STATE: FrogStateDto = {
   exists: false,
+  frogId: '',
   frogName: '',
+  lang: 'en',
+  emoji: '🐸',
+  color: '',
   alive: false,
   dayNumber: 1,
   dailyNorm: FROG_DAILY_BASE,
@@ -129,12 +156,31 @@ export function emptyFrogState(): FrogStateDto {
   return { ...EMPTY_STATE, serverNowMs: Date.now() }
 }
 
+// Краткая сводка по лягушке (профиль/переключатель)
+export function frogSummaryDto(row: FrogRow): FrogSummary {
+  return {
+    frogId: row.id,
+    frogName: row.frogName,
+    lang: row.lang,
+    emoji: row.emoji,
+    color: row.color,
+    alive: row.alive,
+    dayNumber: row.dayNumber,
+    fedToday: row.fedToday,
+    dailyNorm: row.dailyNorm,
+    totalWords: row.totalWords,
+    bestTotalWords: row.bestTotalWords,
+    escapes: row.escapes,
+    deaths: row.deaths,
+  }
+}
+
 /**
  * Закрыть вчерашний день при смене локального дня игрока.
  * Норма выполнена → лягушка сбежала, открывается новый день (+1 к норме).
  * Норма не выполнена → Оля пришла, лягушка погибла от кринжа (весь забег сброс).
  * Пропуск нескольких дней: сначала побег (если норма была выполнена), затем смерть
- * за пропущенный день — вернуться к живой лягушке после полного дня без еды нельзя.
+ * за пропущенный день — вернуться к живой лягушке после полного дня без пропусков нельзя.
  */
 async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; rollover: FrogRollover }> {
   const today = frogLocalDayKey(now, row.tzOffsetMinutes)
@@ -142,7 +188,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
     if (row.alive && row.lastDayKey === '') {
       const fresh = { ...row, lastDayKey: today }
       const updated = await db.frogEscape.update({
-        where: { playerId: row.playerId },
+        where: { id: row.id },
         data: { lastDayKey: today },
       })
       return { row: { ...fresh, updatedAt: updated.updatedAt }, rollover: { kind: 'none', fromNorm: row.dailyNorm, toNorm: row.dailyNorm } }
@@ -156,7 +202,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
     if (gapDays <= 1) {
       const nextNorm = frogNormForDay(row.dayNumber + 1)
       const updated = await db.frogEscape.update({
-        where: { playerId: row.playerId },
+        where: { id: row.id },
         data: {
           dayNumber: { increment: 1 },
           dailyNorm: nextNorm,
@@ -172,7 +218,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
     }
     // Побег случился, но затем был пропущен целый день → лягушка не ела и погибла
     const updated = await db.frogEscape.update({
-      where: { playerId: row.playerId },
+      where: { id: row.id },
       data: {
         alive: false,
         escapes: { increment: 1 },
@@ -189,7 +235,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
 
   // Норма не выполнена — смерть забега
   const updated = await db.frogEscape.update({
-    where: { playerId: row.playerId },
+    where: { id: row.id },
     data: {
       alive: false,
       deaths: { increment: 1 },
@@ -208,10 +254,41 @@ function dayGap(a: string, b: string): number {
   return Math.round((dbt - da) / 86_400_000)
 }
 
+function clampTz(v: number): number {
+  const n = Math.floor(Number(v) || 0)
+  return Number.isFinite(n) ? Math.max(-720, Math.min(840, n)) : 0
+}
+
+// ─── Поиск лягушки игрока ────────────────────────────────────────────────────
+// frogId указан → берём именно её (если принадлежит игроку); иначе — первая
+// (самая старая) лягушка игрока. Так старые клиенты и поллер статуса работают
+// без frogId, а новый клиент всегда передаёт активную лягушку.
+async function resolveFrogRow(playerId: string, frogId?: string | null): Promise<FrogRow | null> {
+  if (frogId) {
+    const row = await db.frogEscape.findUnique({ where: { id: frogId } })
+    if (row && row.playerId === playerId) return row
+    // чужой/устаревший id — падаем на первую лягушку (клиент обновит frogId из ответа)
+  }
+  // Живых лягушек у игрока может быть несколько: без frogId берём живую
+  // (старейшую живую), а если все погибли — старейшую любую (клиент увидит
+  // экран смерти и предложит начать новый забег конкретной лягушки).
+  const firstAlive = await db.frogEscape.findFirst({
+    where: { playerId, alive: true },
+    orderBy: { createdAt: 'asc' },
+  })
+  if (firstAlive) return firstAlive
+  const first = await db.frogEscape.findFirst({
+    where: { playerId },
+    orderBy: { createdAt: 'asc' },
+  })
+  return first
+}
+
 // ─── Получение состояния (с закрытием вчерашнего дня) ───────────────────────
 
 export async function getFrogState(params: {
   playerId: string
+  frogId?: string | null
   name?: string
   avatar?: string
   tzOffset: number
@@ -223,7 +300,7 @@ export async function getFrogState(params: {
     tzOffset: params.tzOffset,
   })
   const tz = clampTz(params.tzOffset)
-  const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  const row = await resolveFrogRow(params.playerId, params.frogId)
   if (!row) {
     return { state: emptyFrogState(), rollover: { kind: 'none', fromNorm: 0, toNorm: 0 }, stats: toPublicPlayerDto(stats) }
   }
@@ -233,18 +310,59 @@ export async function getFrogState(params: {
       ? { ...row, tzOffsetMinutes: tz }
       : row
   if (row.tzOffsetMinutes !== tz) {
-    await db.frogEscape.update({ where: { playerId: row.playerId }, data: { tzOffsetMinutes: tz } })
+    await db.frogEscape.update({ where: { id: row.id }, data: { tzOffsetMinutes: tz } })
   }
   const { row: resolved, rollover } = await resolveDay(current, Date.now())
   return { state: frogStateDto(resolved), rollover, stats: toPublicPlayerDto(stats) }
 }
 
-function clampTz(v: number): number {
-  const n = Math.floor(Number(v) || 0)
-  return Number.isFinite(n) ? Math.max(-720, Math.min(840, n)) : 0
+// ─── Список лягушек игрока (переключатель + профиль) ─────────────────────────
+
+export async function listFrogs(playerId: string): Promise<FrogSummary[]> {
+  const rows = await db.frogEscape.findMany({
+    where: { playerId },
+    orderBy: { createdAt: 'asc' },
+  })
+  return rows.map(frogSummaryDto)
 }
 
-// ─── Создание забега (выбор имени лягушки) и рестарт после смерти ───────────
+// ─── Кастомизация лягушки (имя/эмодзи/цвет/язык) ─────────────────────────────
+
+export async function customizeFrog(params: {
+  playerId: string
+  frogId: string
+  frogName?: string
+  emoji?: string
+  color?: string
+  lang?: string
+}): Promise<FrogSummary> {
+  const row = await db.frogEscape.findUnique({ where: { id: params.frogId } })
+  if (!row || row.playerId !== params.playerId) {
+    throw new FrogError('Лягушка не найдена')
+  }
+  const data: Prisma.FrogEscapeUpdateInput = {}
+  if (params.frogName !== undefined) data.frogName = cleanFrogName(params.frogName)
+  if (params.emoji !== undefined) data.emoji = cleanEmoji(params.emoji)
+  if (params.color !== undefined) data.color = cleanColor(params.color)
+  if (params.lang !== undefined) data.lang = frogLangByCode(params.lang).code
+  const updated = await db.frogEscape.update({ where: { id: row.id }, data })
+  return frogSummaryDto(updated)
+}
+
+function cleanEmoji(raw: string): string {
+  const s = String(raw ?? '').trim()
+  return FROG_EMOJIS.includes(s) ? s : '🐸'
+}
+
+function cleanColor(raw: string): string {
+  const s = String(raw ?? '').trim().toLowerCase()
+  return /^#[0-9a-f]{6}$/.test(s) || s === '' ? s : ''
+}
+
+// ─── Создание забега и рестарт после смерти ─────────────────────────────────
+// Без frogId: заводим ДОПОЛНИТЕЛЬНУЮ лягушку (у игрока их может быть до MAX_FROGS —
+// по одной на язык, забеги независимы). С frogId: рестарт конкретной лягушки —
+// обычный после смерти или force-бросок живой (забег завершается как смерть).
 
 export async function createFrogRun(params: {
   playerId: string
@@ -252,7 +370,11 @@ export async function createFrogRun(params: {
   avatar?: string
   frogName: string
   tzOffset: number
-  force?: boolean // завести новую лягушку, даже если текущая жива (забег завершится как смерть)
+  force?: boolean // для frogId: бросить ЖИВУЮ лягушку и начать её заново (смерть +1)
+  frogId?: string // какую лягушку перезапустить (без него — создать новую)
+  lang?: string // язык изучения (для новой лягушки)
+  emoji?: string // кастом-эмодзи иконки
+  color?: string // кастом-цвет кружка иконки
 }): Promise<{ state: FrogStateDto; stats: PlayerStatsDto }> {
   const { stats } = await ensurePlayer({
     id: params.playerId,
@@ -262,89 +384,83 @@ export async function createFrogRun(params: {
   })
   const tz = clampTz(params.tzOffset)
   const cleanName = cleanFrogName(params.frogName)
+  const lang = frogLangByCode(params.lang).code
+  const emoji = params.emoji !== undefined ? cleanEmoji(params.emoji) : '🐸'
+  const color = params.color !== undefined ? cleanColor(params.color) : ''
   const today = frogLocalDayKey(Date.now(), tz)
-  let existing = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
-  if (existing) {
+
+  // ── Рестарт конкретной лягушки ──
+  if (params.frogId) {
+    let row = await db.frogEscape.findUnique({ where: { id: params.frogId } })
+    if (!row || row.playerId !== params.playerId) {
+      throw new FrogError('Лягушка не найдена')
+    }
     // Сначала закрываем «висящий» вчерашний день (побег/смерть на сервере):
     // судьба забега решается здесь, а не в момент нажатия кнопки.
-    existing = (await resolveDay(existing, Date.now())).row
-  }
-
-  if (existing && existing.alive && existing.lastDayKey && !params.force) {
-    // Живая лягушка есть — новый забег не заводим, возвращаем её
-    return { state: frogStateDto(existing), stats: toPublicPlayerDto(stats) }
-  }
-
-  if (!existing) {
-    // ── Атомарное создание без INSERT-гонки ──
-    // Раньше: findUnique→create — гонка двух параллельных первых запросов (две
-    // вкладки) делала INSERT с одним playerId дважды, второй падал с 23505/P2002
-    // (duplicate key) и писал ошибку в лог Supabase. upsert({ where: { playerId } })
-    // тоже не спасает: Prisma нативный ON CONFLICT компилирует только для where
-    // по первичному ключу @id, а по вторичному уникальному полю — фолбэк
-    // SELECT→INSERT, под гонкой всё ещё дублирующий INSERT.
-    // Решение: createMany + skipDuplicates — это ОДИН атомарный INSERT …
-    // ON CONFLICT DO NOTHING (без указания цели — ловит конфликт по любому
-    // уникальному индексу): дубликат невозможен ни при какой конкуренции,
-    // проигравший гонку просто вернёт уже заведённую живую лягушку.
-    await db.frogEscape.createMany({
-      data: [
-        {
-          playerId: params.playerId,
-          frogName: cleanName,
-          alive: true,
-          dayNumber: 1,
-          dailyNorm: frogNormForDay(1),
-          fedToday: 0,
-          totalWords: 0,
-          escapes: 0,
-          lastDayKey: today,
-          tzOffsetMinutes: tz,
-          fedWords: [],
-          // Явно задаём JSON-колонку обряда: SQLite-дефолт [] материализуется пустой
-          // строкой, на которой типизированные чтения падают (см. normalizeJsonColumns)
-          ritualQueue: [],
-        },
-      ],
-      skipDuplicates: true,
+    row = (await resolveDay(row, Date.now())).row
+    if (row.alive && !params.force) {
+      // Живая лягушка — новый забег не заводим, возвращаем её как есть
+      return { state: frogStateDto(row), stats: toPublicPlayerDto(stats) }
+    }
+    const wasAlive = Boolean(row.alive)
+    const restarted = await db.frogEscape.update({
+      where: { id: row.id },
+      data: {
+        frogName: cleanName,
+        lang,
+        emoji,
+        color,
+        alive: true,
+        dayNumber: 1,
+        dailyNorm: frogNormForDay(1),
+        fedToday: 0,
+        totalWords: 0,
+        escapes: 0,
+        ...(wasAlive
+          ? {
+              deaths: { increment: 1 },
+              bestTotalWords: Math.max(row.bestTotalWords, row.totalWords),
+            }
+          : {}),
+        fedWords: [],
+        // Обряд воскрешения тоже закрывается: новый забег — старые слова больше не спасти
+        ritualQueue: [],
+        ritualTotal: 0,
+        ritualBurned: 0,
+        lastDayKey: today,
+        tzOffsetMinutes: tz,
+      },
     })
-    const created = await db.frogEscape.findUniqueOrThrow({ where: { playerId: params.playerId } })
-    return { state: frogStateDto(created), stats: toPublicPlayerDto(stats) }
+    return { state: frogStateDto(restarted), stats: toPublicPlayerDto(stats) }
   }
 
-  // Рестарт забега. Два пути:
-  // 1) лягушка погибла — обычный рестарт после смерти;
-  // 2) force: игрок бросает ЖИВУЮ лягушку ради новой — брошенный забег
-  //    завершаем как смерть (Оля настигла оставленную лягушку), иначе кнопкой
-  //    «новая лягушка» можно было бы обнулять любой неудачный день без потерь.
-  // Слова, день и имя сбрасываются; рекорды остаются честными.
-  const wasAlive = Boolean(existing.alive)
-  const restarted = await db.frogEscape.update({
-    where: { playerId: params.playerId },
+  // ── Новая (дополнительная) лягушка ──
+  const count = await db.frogEscape.count({ where: { playerId: params.playerId } })
+  if (count >= MAX_FROGS) {
+    throw new FrogError(`Лягушек уже ${count} — больше ${MAX_FROGS} одновременно не завести. Пусть кто-то сбежит или сгорит!`)
+  }
+  const created = await db.frogEscape.create({
     data: {
+      playerId: params.playerId,
       frogName: cleanName,
+      lang,
+      emoji,
+      color,
       alive: true,
       dayNumber: 1,
       dailyNorm: frogNormForDay(1),
       fedToday: 0,
       totalWords: 0,
       escapes: 0,
-      ...(wasAlive
-        ? {
-            deaths: { increment: 1 },
-            bestTotalWords: Math.max(existing.bestTotalWords, existing.totalWords),
-          }
-        : {}),
-      fedWords: [],
-      // Обряд воскрешения тоже закрывается: новый забег — старые слова больше не спасти
-      ritualQueue: [],
-      ritualTotal: 0,
-      ritualBurned: 0,
       lastDayKey: today,
       tzOffsetMinutes: tz,
+      fedWords: [],
+      // Явно задаём JSON-колонку обряда: пустая строка вместо [] ломает
+      // типизированные чтения (см. normalizeJsonColumns)
+      ritualQueue: [],
     },
   })
-  return { state: frogStateDto(restarted), stats: toPublicPlayerDto(stats) }
+  return { state: frogStateDto(created), stats: toPublicPlayerDto(stats) }
 }
 
 function cleanFrogName(raw: string): string {
@@ -352,19 +468,27 @@ function cleanFrogName(raw: string): string {
   return (s || 'Лягушка').slice(0, 60)
 }
 
-// ─── Восстановление лягушки из клиентского бэкапа ────────────────────────────
-// Вызывается, когда у игрока в БД ещё нет лягушки (файл базы пересоздан деплоем),
-// а клиент прислал сохранённый снапшот. Все поля чистятся и зажимаются в разумные
-// пределы: бэкап приходит из localStorage, доверять ему полностью нельзя.
-// ─── Нормализация ввода ──────────────────────────────────────────────────────
+// ─── Нормализация ввода (стороны пары в ЛЮБОМ порядке) ──────────────────────
 
 // Пробелы СОХРАНЯЕМ: словосочетания («морской котик», «interim committee») —
 // легитимные словарные пары. Раньше пробелы вычищались, из-за чего «морской
 // котик» превращался в несуществующее «морскойкотик»: валидатор честно отвечал
 // «такого слова нет», а в словарном запасе пара писалась без пробела.
 
-const CYRILLIC_RE = /^[а-яё]+(?:[ -][а-яё]+){0,2}$/
-const LATIN_RE = /^[a-z]+(?:[' -][a-z']+){0,2}$/
+const CYRILLIC_RE = /^[а-яёе]+(?:[ -][а-яёе]+){0,2}$/
+// Алфавиты изучаемых языков: одно поле пары — кириллица, второе — язык лягушки.
+// Порядок сторон не важен: «книга — book» и «book — книга» это одна и та же пара.
+const WORD_ALPHABET_RE: Record<string, RegExp> = {
+  en: /^[a-z]+(?:[' -][a-z']+){0,2}$/,
+  es: /^[a-záéíóúüñ]+(?:[' -][a-záéíóúüñ]+){0,2}$/,
+  de: /^[a-zäöüß]+(?:[' -][a-zäöüß]+){0,2}$/,
+  fr: /^[a-zàâäéèêëîïôöùûüçœæ]+(?:[' -][a-zàâäéèêëîïôöùûüçœæ]+){0,2}$/,
+  ja: /^[ぁ-んァ-ヶ一-龯々ーゐ-鿿・]+(?:[・ ]?[ぁ-んァ-ヶ一-龯々ーゐ-鿿・]+){0,3}$/,
+}
+
+function wordAlphabetRe(lang: string): RegExp {
+  return WORD_ALPHABET_RE[lang] ?? WORD_ALPHABET_RE.en
+}
 
 // Ключ для сравнения повторов: без пробелов и дефисов — «морской котик» и
 // «морскойкотик» (старые записи до правки) считаются одним и тем же словом
@@ -376,32 +500,56 @@ export interface NormalizedInput {
   ok: boolean
   reason: 'empty' | 'alphabet' | 'junk' | 'length'
   ru: string
-  en: string
+  word: string
 }
 
-export function normalizePair(rawRu: string, rawEn: string): NormalizedInput {
-  const ru = String(rawRu ?? '')
-    .toLowerCase()
-    .replace(/[«»"'.,!?;:()]+/g, '')
-    .replaceAll('ё', 'е')
-    .replace(/\s+/g, ' ')
-    .trim()
-  const en = String(rawEn ?? '')
-    .toLowerCase()
-    .replace(/[«»".,!?;:()]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+// Чистка одной стороны пары. Кириллица: ё→е и все виды кавычек/апострофов;
+// латиница/кана: только явная пунктуация (апостроф в словах сохраняем).
+function cleanSide(raw: string, isRu: boolean): string {
+  let s = String(raw ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+  if (isRu) {
+    s = s.replace(/[«»"'.,!?;:()]+/g, '').replaceAll('ё', 'е')
+  } else {
+    s = s.replace(/[«»".,!?;:()]+/g, '')
+  }
+  return s.trim()
+}
 
-  if (!ru || !en) return { ok: false, reason: 'empty', ru, en }
-  if (ru.length > 40 || en.length > 40) return { ok: false, reason: 'length', ru, en }
-  if (!CYRILLIC_RE.test(ru)) return { ok: false, reason: 'alphabet', ru, en }
-  if (!LATIN_RE.test(en)) return { ok: false, reason: 'alphabet', ru, en }
+const HAS_CYRILLIC_RE = /[а-яё]/
+
+// Автоопределение сторон: одно поле русское (кириллица), другое — язык лягушки.
+// Игрок вводит пару в любом порядке: «книга — book» или «book — книга» (или
+// «книга — 本») — раскладку менять не нужно.
+export function normalizePairAuto(rawA: string, rawB: string, lang: string): NormalizedInput {
+  const a = cleanSide(rawA, HAS_CYRILLIC_RE.test(String(rawA ?? '')))
+  const b = cleanSide(rawB, HAS_CYRILLIC_RE.test(String(rawB ?? '')))
+  const aCyr = HAS_CYRILLIC_RE.test(a)
+  const bCyr = HAS_CYRILLIC_RE.test(b)
+
+  if (!a || !b) return { ok: false, reason: 'empty', ru: a, word: b }
+  if (a.length > 40 || b.length > 40) return { ok: false, reason: 'length', ru: a, word: b }
+
+  let ru: string
+  let word: string
+  if (aCyr && !bCyr) {
+    ru = a
+    word = b
+  } else if (bCyr && !aCyr) {
+    ru = b
+    word = a
+  } else {
+    // оба поля кириллицей или оба — нет: стороны не различить
+    return { ok: false, reason: 'alphabet', ru: a, word: b }
+  }
+
+  if (!CYRILLIC_RE.test(ru)) return { ok: false, reason: 'alphabet', ru, word }
+  if (!wordAlphabetRe(lang).test(word)) return { ok: false, reason: 'alphabet', ru, word }
   // Явный мусор: один символ повторён («ааааа», «zzzz»)
-  if (/^(.)\1+$/.test(ru) || /^(.)\1+$/.test(en)) return { ok: false, reason: 'junk', ru, en }
-  return { ok: true, reason: 'empty', ru, en }
+  if (/^(.)\1+$/.test(ru) || (/^(.)\1+$/.test(word) && lang !== 'ja')) return { ok: false, reason: 'junk', ru, word }
+  return { ok: true, reason: 'empty', ru, word }
 }
 
-// ─── Проверка пары слов через LLM (с кэшем в БД) ─────────────────────────────
+// ─── Проверка пар слов через LLM (с кэшем в БД) ─────────────────────────────
 
 export type PairVerdict =
   | { verdict: 'valid' }
@@ -411,11 +559,11 @@ export type PairVerdict =
 
 interface LlmPairAnswer {
   ruExists: boolean
-  enExists: boolean
+  wordExists: boolean
   isPair: boolean
   /** Оба слова — словарные начальные формы (инфинитив, им. падеж ед.ч., базовая форма) */
   ruLemma: boolean
-  enLemma: boolean
+  wordLemma: boolean
   /** Хотя бы одно из слов — имя собственное (Иван, Москва, John…) */
   properNoun: boolean
 }
@@ -428,6 +576,9 @@ const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 const LLM_TIMEOUT_MS = 15_000
 const LLM_RETRY_TIMEOUT_MS = 10_000
+// Батч: несколько пар одним запросом — главный ускоритель проверки
+const LLM_BATCH_TIMEOUT_MS = 40_000
+const LLM_BATCH_SIZE = 10
 
 // SDK инициализируем один раз на процесс: ZAI.create() при каждом кормлении
 // добавлял лишние секунды и точки отказа («проверка недоступна» на простых
@@ -452,29 +603,72 @@ function resetZai() {
   zaiPromise = null
 }
 
-function buildLlmPrompt(ru: string, en: string, strictJson: boolean): string {
+function buildLlmPrompt(ru: string, word: string, lang: string, strictJson: boolean): string {
+  const target = frogLangByCode(lang)
+  const langName = `${target.name} (${target.code})`
   return [
     'You are a strict bilingual dictionary validator for a language-learning game.',
-    'A player claims this vocabulary pair: RUSSIAN word/phrase -> ENGLISH word/phrase.',
+    `A player claims this vocabulary pair: RUSSIAN word/phrase -> ${langName.toUpperCase()} word/phrase.`,
     `RUSSIAN: "${ru}"`,
-    `ENGLISH: "${en}"`,
-    'The input is usually a single word, but it can also be a legitimate multi-word expression (e.g. collocations, set phrases like "морской котик" -> "seal", "временный комитет" -> "interim committee", "morning star"). Judge the expression as a whole, not word by word.',
+    `${target.name.toUpperCase()}: "${word}"`,
+    'The input is usually a single word, but it can also be a legitimate multi-word expression (e.g. collocations, set phrases). Judge the expression as a whole, not word by word.',
     'STRICT RULES of this game:',
-    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы", "стола"), verbs in infinitive ("делать", NOT "делает", "делал", "делая"), adjectives in masculine singular ("красивый", NOT "красивая", "красивому"). English: verb base form ("go", NOT "goes", "going", "went"), noun singular ("cat", NOT "cats"), adjective base ("big", NOT "bigger").',
+    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы", "стола"), verbs in infinitive ("делать", NOT "делает", "делал", "делая"), adjectives in masculine singular ("красивый", NOT "красивая"). Target language: base dictionary form (infinitive for verbs, singular for nouns, base form for adjectives) — e.g. English "go" NOT "goes/going/went", "cat" NOT "cats".',
     '- PROPER NOUNS are forbidden: first names (иван, анна, john), cities (москва, london), countries, months/days, brands, languages as names. Even if written in lowercase, recognize proper nouns and reject them. Common nouns (кот, city) are fine.',
     '- Abbreviations, made-up strings and gibberish are forbidden.',
     'Decide:',
     '1. ruExists: is this a real Russian word or set phrase? Slang and common-noun phrases are allowed; made-up strings are not.',
-    '2. enExists: is this a real English word or set phrase?',
-    '3. isPair: is the English entry a correct translation of the Russian entry in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.',
+    `2. wordExists: is this a real ${target.name} word or set phrase?`,
+    `3. isPair: is the ${target.name} entry a correct translation of the Russian entry in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.`,
     '4. ruLemma: is the RUSSIAN entry in dictionary base form (see STRICT RULES)?',
-    '5. enLemma: is the ENGLISH entry in dictionary base form?',
+    '5. wordLemma: is the TARGET entry in dictionary base form?',
     '6. properNoun: is either entry a proper noun?',
     'Never reveal or suggest the correct translation — the player must recall it themselves.',
     strictJson
-      ? 'Reply with ONLY a JSON object and nothing else: {"ruExists":boolean,"enExists":boolean,"isPair":boolean,"ruLemma":boolean,"enLemma":boolean,"properNoun":boolean}'
-      : 'Answer with a tiny JSON object: {"ruExists":boolean,"enExists":boolean,"isPair":boolean,"ruLemma":boolean,"enLemma":boolean,"properNoun":boolean} — no prose, no markdown fences.',
+      ? 'Reply with ONLY a JSON object and nothing else: {"ruExists":boolean,"wordExists":boolean,"isPair":boolean,"ruLemma":boolean,"wordLemma":boolean,"properNoun":boolean}'
+      : 'Answer with a tiny JSON object: {"ruExists":boolean,"wordExists":boolean,"isPair":boolean,"ruLemma":boolean,"wordLemma":boolean,"properNoun":boolean} — no prose, no markdown fences.',
   ].join('\n')
+}
+
+// Батч-промпт: несколько пар за один запрос. Каждая строка — своя пара и свой
+// целевой язык (игрок может учить несколько языков разными лягушками).
+function buildLlmBatchPrompt(items: { ru: string; word: string; lang: string }[]): string {
+  const lines: string[] = [
+    'You are a strict bilingual dictionary validator for a language-learning game.',
+    `You will check ${items.length} vocabulary pairs. Each pair: a RUSSIAN word -> a word in the TARGET language given per line.`,
+    'The input is usually a single word, but it can also be a legitimate multi-word expression (collocations, set phrases). Judge the expression as a whole, not word by word.',
+    'STRICT RULES of this game:',
+    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы"), verbs in infinitive ("делать", NOT "делает", "делал"), adjectives in masculine singular ("красивый"). Target language: base dictionary form (infinitive for verbs, singular for nouns, base form for adjectives) — e.g. English "go" NOT "goes/going/went", "cat" NOT "cats".',
+    '- PROPER NOUNS are forbidden: first names (иван, анна, john), cities (москва, london), countries, months/days, brands, languages as names. Even if written in lowercase, recognize proper nouns and reject them. Common nouns are fine.',
+    '- Abbreviations, made-up strings and gibberish are forbidden.',
+    'For EACH pair decide: ruExists (real Russian word/phrase?), wordExists (real word/phrase in the target language?), isPair (correct translation in at least one common meaning; synonyms OK), ruLemma (Russian entry in base form?), wordLemma (target entry in base form?), properNoun (either entry a proper noun?).',
+    'Never reveal or suggest correct translations.',
+    `Reply with ONLY a JSON array of ${items.length} objects — one per pair, field "i" is the 1-based pair number, nothing else:`,
+    '[{"i":1,"ruExists":boolean,"wordExists":boolean,"isPair":boolean,"ruLemma":boolean,"wordLemma":boolean,"properNoun":boolean},...]',
+    'Pairs to check:',
+  ]
+  items.forEach((item, idx) => {
+    const target = frogLangByCode(item.lang)
+    lines.push(`${idx + 1}. RUSSIAN: "${item.ru}" -> TARGET (${target.name}): "${item.word}"`)
+  })
+  return lines.join('\n')
+}
+
+// Строгие булевы поля: только true/'true'/1 считаются истиной
+function boolStrict(v: unknown): boolean {
+  return v === true || v === 'true' || v === 1
+}
+// Мягкие поля (ruLemma/wordLemma): модель иногда вместо boolean возвращает
+// само слово ("ruLemma":"книга") или пустую строку — это НЕ отказ в начальной
+// форме, поэтому трактуем как «форма ок». Отказ — только явные false/'false'/'no'.
+function boolLooseLemma(v: unknown): boolean {
+  if (v === undefined || v === null || v === '') return true
+  if (typeof v === 'string') {
+    const s = v.trim().toLowerCase()
+    if (s === 'false' || s === 'no' || s === 'нет' || s === '0') return false
+    return true
+  }
+  return boolStrict(v)
 }
 
 function parseLlmJson(text: string): LlmPairAnswer | null {
@@ -482,16 +676,13 @@ function parseLlmJson(text: string): LlmPairAnswer | null {
   if (!match) return null
   try {
     const raw = JSON.parse(match[0]) as Record<string, unknown>
-    const bool = (v: unknown) => v === true || v === 'true' || v === 1
     return {
-      ruExists: bool(raw.ruExists),
-      enExists: bool(raw.enExists),
-      isPair: bool(raw.isPair),
-      // Поля строгих правил: старые ответы LLM без них считаем «мягкими»
-      // (начальная форма ок, имя собственное не обнаружено)
-      ruLemma: raw.ruLemma === undefined ? true : bool(raw.ruLemma),
-      enLemma: raw.enLemma === undefined ? true : bool(raw.enLemma),
-      properNoun: bool(raw.properNoun),
+      ruExists: boolStrict(raw.ruExists),
+      wordExists: boolStrict(raw.wordExists ?? raw.enExists),
+      isPair: boolStrict(raw.isPair),
+      ruLemma: boolLooseLemma(raw.ruLemma),
+      wordLemma: boolLooseLemma(raw.wordLemma === undefined ? raw.enLemma : raw.wordLemma),
+      properNoun: boolStrict(raw.properNoun),
     }
   } catch {
     return null
@@ -499,7 +690,7 @@ function parseLlmJson(text: string): LlmPairAnswer | null {
 }
 
 // Один запрос к LLM с таймаутом. Возвращает null при сбое сети/таймауте/мусорном ответе.
-async function askLlmOnce(prompt: string, timeoutMs: number): Promise<LlmPairAnswer | null> {
+async function askLlmOnce(prompt: string, timeoutMs: number): Promise<string | null> {
   const zai = await getZai()
   const completion = (await Promise.race([
     zai.chat.completions.create({
@@ -509,34 +700,192 @@ async function askLlmOnce(prompt: string, timeoutMs: number): Promise<LlmPairAns
     new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
   ])) as { choices?: { message?: { content?: string } }[] } | null
   if (!completion) return null
-  const text = completion.choices?.[0]?.message?.content ?? ''
-  return parseLlmJson(text)
+  return completion.choices?.[0]?.message?.content ?? ''
 }
 
 // Две попытки: первая со строгой инструкцией, вторая — на случай сбоя сети или
 // нечестного JSON. Так простые пары («иметь — have») больше не отваливаются с
 // «проверка недоступна» из-за разового сбоя.
-async function askLlm(ru: string, en: string): Promise<LlmPairAnswer | null> {
+async function askLlm(ru: string, word: string, lang: string): Promise<LlmPairAnswer | null> {
   try {
-    const first = await askLlmOnce(buildLlmPrompt(ru, en, true), LLM_TIMEOUT_MS)
-    if (first) return first
+    const text = await askLlmOnce(buildLlmPrompt(ru, word, lang, true), LLM_TIMEOUT_MS)
+    const parsed = text ? parseLlmJson(text) : null
+    if (parsed) return parsed
   } catch {
     // сеть/SDK упали — сбрасываем инстанс и пробуем ещё раз с чистого листа
     resetZai()
   }
   try {
-    return await askLlmOnce(buildLlmPrompt(ru, en, false), LLM_RETRY_TIMEOUT_MS)
+    const text = await askLlmOnce(buildLlmPrompt(ru, word, lang, false), LLM_RETRY_TIMEOUT_MS)
+    return text ? parseLlmJson(text) : null
   } catch {
     resetZai()
     return null
   }
 }
 
+// ─── Вердикт из ответа модели (без кэширования и без перепроверки) ──────────
+function verdictFromAnswer(answer: LlmPairAnswer, item: { ru: string; word: string; lang: string }): PairVerdict {
+  // Строгие правила: имя собственное или не начальная форма — отказ с понятной причиной
+  if (answer.ruExists && answer.wordExists && answer.isPair) {
+    if (answer.properNoun) {
+      return {
+        verdict: 'not_word',
+        message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!',
+      }
+    }
+    if (!answer.ruLemma || !answer.wordLemma) {
+      return {
+        verdict: 'not_word',
+        message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!',
+      }
+    }
+    return { verdict: 'valid' }
+  }
+  return !answer.ruExists || !answer.wordExists
+    ? { verdict: 'not_word', message: 'Такого слова не существует!' }
+    : { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+}
+
+// Компактная пометка кэша из вердикта (нужна для воспроизведения вердикта из кэша)
+function noteOfVerdict(v: PairVerdict): string {
+  if (v.verdict === 'valid') return ''
+  if (v.verdict === 'bad_pair') return 'перевод не подходит'
+  if (v.verdict === 'down') return 'проверка недоступна'
+  if (v.message.includes('собственные')) return 'имя собственное'
+  if (v.message.includes('начальной форме')) return 'не начальная форма'
+  return 'слово не найдено'
+}
+
+// Финализация вердикта с «вторым мнением»: модель нестабильна и иногда помечает
+// заведомо верную пару как «перевод не подходит» (наблюдение на живой игре:
+// «книга — libro» получало отказ в батче, но проходило одиночным запросом).
+// Негативные вердикты перепроверяем одиночным запросом — если перепроверка
+// говорит «валид», верим ей. Мусор («какашка — cocina») перепроверку не проходит
+// и остаётся отклонённым. Кэшируем ТОЛЬКО финальный вердикт.
+async function finalizeVerdict(answer: LlmPairAnswer, item: { ru: string; word: string; lang: string }): Promise<PairVerdict> {
+  const first = verdictFromAnswer(answer, item)
+  if (first.verdict === 'valid') return first
+  try {
+    const second = await askLlm(item.ru, item.word, item.lang)
+    if (second) {
+      const secondVerdict = verdictFromAnswer(second, item)
+      if (secondVerdict.verdict === 'valid') return secondVerdict
+    }
+  } catch {
+    // перепроверка не удалась — оставляем первый вердикт
+  }
+  return first
+}
+
+// Вердикт из кэша пар (или null — кэша нет/устарел). Негативный вердикт не вечный:
+// через сутки перепроверяем заново.
+async function cachedVerdictOf(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
+  const cached = await db.frogWordPair
+    .findUnique({ where: { lang_ru_word: { lang, ru, word } } })
+    .catch(() => null)
+  if (!cached) return null
+  if (cached.valid) return { verdict: 'valid' }
+  const age = Date.now() - cached.createdAt.getTime()
+  if (age > NEGATIVE_CACHE_TTL_MS) {
+    await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
+    return null
+  }
+  if (cached.note.includes('перевод')) {
+    // Подсказывать перевод нельзя — игрок должен вспомнить его сам
+    return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+  }
+  if (cached.note.includes('имя собственное')) {
+    return { verdict: 'not_word', message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!' }
+  }
+  if (cached.note.includes('начальная форма')) {
+    return { verdict: 'not_word', message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!' }
+  }
+  return { verdict: 'not_word', message: 'Такого слова не существует!' }
+}
+
+// ─── Батч-валидация: N пар одним LLM-запросом ────────────────────────────────
+// 1. Кэш первичен: решённые пары не тратят запрос и не перетираются свежими
+//    капризами модели.
+// 2. Некэшированные пары идут ОДНИМ батч-запросом (когда их >1).
+// 3. Негативные вердикты перепроверяются одиночным запросом (finalizeVerdict).
+// Возвращает массив той же длины: вердикт или null (пара не распознана —
+// вызывающий код добирает её одиночной проверкой / помечает как недоступную).
+export async function validatePairsBatch(items: { ru: string; word: string; lang: string }[]): Promise<(PairVerdict | null)[]> {
+  if (items.length === 0) return []
+  const out: (PairVerdict | null)[] = await Promise.all(
+    items.map((it) => cachedVerdictOf(it.ru, it.word, it.lang).catch(() => null)),
+  )
+  const uncachedIdx = items.map((_, i) => i).filter((i) => out[i] === null)
+  if (uncachedIdx.length === 0) return out
+  const toCheck = uncachedIdx.map((i) => items[i])
+
+  let answers: (LlmPairAnswer | null)[]
+  if (toCheck.length === 1) {
+    const one = await askLlm(toCheck[0].ru, toCheck[0].word, toCheck[0].lang).catch(() => null)
+    answers = [one]
+  } else {
+    const text = await askLlmOnce(buildLlmBatchPrompt(toCheck), LLM_BATCH_TIMEOUT_MS).catch(() => null)
+    if (!text) {
+      resetZai()
+      answers = toCheck.map(() => null)
+    } else {
+      answers = parseBatchAnswer(text, toCheck.length)
+    }
+  }
+
+  // Финализируем параллельно: у негативных вердиктов внутри — второе мнение
+  await Promise.all(
+    toCheck.map(async (item, k) => {
+      const answer = answers[k]
+      if (!answer) return
+      const verdict = await finalizeVerdict(answer, item)
+      void cachePair(item, verdict.verdict === 'valid', noteOfVerdict(verdict))
+      out[uncachedIdx[k]] = verdict
+    }),
+  )
+  return out
+}
+
+function parseBatchAnswer(text: string, expectedCount: number): (LlmPairAnswer | null)[] {
+  const match = text.match(/\[[\s\S]*\]/)
+  if (!match) return new Array(expectedCount).fill(null)
+  let arr: unknown[]
+  try {
+    arr = JSON.parse(match[0]) as unknown[]
+  } catch {
+    return new Array(expectedCount).fill(null)
+  }
+  const out: (LlmPairAnswer | null)[] = new Array(expectedCount).fill(null)
+  for (const raw of arr) {
+    if (!raw || typeof raw !== 'object') continue
+    const rec = raw as Record<string, unknown>
+    const i = Number(rec.i)
+    if (!Number.isInteger(i) || i < 1 || i > expectedCount) continue
+    out[i - 1] = {
+      ruExists: boolStrict(rec.ruExists),
+      wordExists: boolStrict(rec.wordExists ?? rec.enExists),
+      isPair: boolStrict(rec.isPair),
+      ruLemma: boolLooseLemma(rec.ruLemma),
+      wordLemma: boolLooseLemma(rec.wordLemma === undefined ? rec.enLemma : rec.wordLemma),
+      properNoun: boolStrict(rec.properNoun),
+    }
+  }
+  return out
+}
+
+function llmAnswerVerdict(answer: LlmPairAnswer, item: { ru: string; word: string; lang: string }): PairVerdict {
+  // Тонкий синхронный вердикт без перепроверки и кэша: вызывается вне батча там,
+  // где негативный вердикт сразу перепроверяется офлайн-логикой ритуала.
+  void item
+  return verdictFromAnswer(answer, item)
+}
+
 // ─── Офлайн-проверка без LLM (Wiktionary) ─────────────────────────────────────
 // Нужна на хостингах, где Z.ai-SDK недоступен (Render и любой другой VPS):
 // LLM-валидация там падала с «Проверка слов недоступна», и лягушка умирала.
-// Фолбэк: проверяем существование слов через открытые API Викисловаря
-// (ru.wiktionary.org для русского, en.wiktionary.org для английского).
+// Фолбэк: проверяем существование слов через открытые API Викисловаря —
+// ru.wiktionary.org для русского и <lang>.wiktionary.org для изучаемого языка.
 // Это лучшая проверка «слово существует», но строгие правила (начальная форма,
 // запрет имён собственных) в офлайне не определить — это делает LLM, когда доступен.
 
@@ -575,104 +924,93 @@ async function wiktionaryHasWord(host: string, text: string): Promise<boolean | 
   return checks.every(Boolean)
 }
 
-async function offlineValidatePair(ru: string, en: string): Promise<PairVerdict | null> {
-  const [ruOk, enOk] = await Promise.all([
+// Офлайн-проверка пары через Викисловарь (без LLM). Экспортируется и для
+// воркера: когда LLM недоступен, он проверяет весь батч ПАРАЛЛЕЛЬНО здесь.
+export async function offlineValidatePair(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
+  const [ruOk, wordOk] = await Promise.all([
     wiktionaryHasWord('ru.wiktionary.org', ru),
-    wiktionaryHasWord('en.wiktionary.org', en),
+    wiktionaryHasWord(`${lang}.wiktionary.org`, word),
   ])
-  if (ruOk === null || enOk === null) return null // сеть тоже недоступна
-  if (ruOk && enOk) {
-    await db.frogWordPair.create({ data: { ru, en, valid: true, note: 'офлайн-проверка' } }).catch(() => undefined)
+  if (ruOk === null || wordOk === null) return null // сеть тоже недоступна
+  if (ruOk && wordOk) {
+    void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
     return { verdict: 'valid' }
   }
-  await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'слово не найдено (офлайн)' } }).catch(() => undefined)
+  void cachePair({ ru, word, lang }, false, 'слово не найдено (офлайн)')
   return { verdict: 'not_word', message: 'Такого слова не существует!' }
 }
 
-// Проверка пары: кэш → LLM → офлайн-фолбэк (Wiktionary) → кэширование результата
-export async function validatePair(ru: string, en: string): Promise<PairVerdict> {
-  const cached = await db.frogWordPair.findUnique({
-    where: { ru_en: { ru, en } },
-  }).catch(() => null)
-  if (cached) {
-    if (cached.valid) return { verdict: 'valid' }
-    // Негативный вердикт не вечный: через сутки перепроверяем.
-    const age = Date.now() - cached.createdAt.getTime()
-    if (age > NEGATIVE_CACHE_TTL_MS) {
-      await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
-    } else if (cached.note.includes('перевод')) {
-      // Подсказывать перевод нельзя — игрок должен вспомнить его сам
-      return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
-    } else if (cached.note.includes('имя собственное')) {
-      return { verdict: 'not_word', message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!' }
-    } else if (cached.note.includes('начальная форма')) {
-      return { verdict: 'not_word', message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!' }
-    } else {
-      return { verdict: 'not_word', message: 'Такого слова не существует!' }
-    }
-  }
+// Кэш пары (мягкие сбои записи не роняют проверку)
+async function cachePair(item: { ru: string; word: string; lang: string }, valid: boolean, note: string): Promise<void> {
+  await db.frogWordPair
+    .create({ data: { lang: item.lang, ru: item.ru, word: item.word, valid, note } })
+    .catch(() => undefined)
+}
+
+// Проверка пары: кэш → LLM (с вторым мнением на отказ) → офлайн-фолбэк (Wiktionary) → кэширование результата
+export async function validatePair(ru: string, word: string, lang: string): Promise<PairVerdict> {
+  const cached = await cachedVerdictOf(ru, word, lang)
+  if (cached) return cached
 
   let answer: LlmPairAnswer | null = null
   try {
-    answer = await askLlm(ru, en)
+    answer = await askLlm(ru, word, lang)
   } catch {
     answer = null
   }
 
-  // Строгие правила: имя собственное или не начальная форма — отказ с понятной причиной
-  if (answer && answer.ruExists && answer.enExists && answer.isPair) {
-    if (answer.properNoun) {
-      await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'имя собственное' } }).catch(() => undefined)
-      return {
-        verdict: 'not_word',
-        message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!',
-      }
-    }
-    if (!answer.ruLemma || !answer.enLemma) {
-      await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'не начальная форма' } }).catch(() => undefined)
-      return {
-        verdict: 'not_word',
-        message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!',
-      }
-    }
-    await db.frogWordPair
-      .create({ data: { ru, en, valid: true, note: '' } })
-      .catch(() => undefined)
-    return { verdict: 'valid' }
+  if (answer) {
+    const verdict = await finalizeVerdict(answer, { ru, word, lang })
+    void cachePair({ ru, word, lang }, verdict.verdict === 'valid', noteOfVerdict(verdict))
+    return verdict
   }
 
   // LLM недоступен (нет конфига/сети/таймауты) — офлайн-проверка через Викисловарь
-  if (!answer) {
-    const offline = await offlineValidatePair(ru, en).catch(() => null)
-    if (offline) return offline
-    return {
-      verdict: 'down',
-      message: 'Проверка слов недоступна. Лягушка подождёт — попробуй скормить слово чуть позже.',
-    }
+  const offline = await offlineValidatePair(ru, word, lang).catch(() => null)
+  if (offline) return offline
+  return {
+    verdict: 'down',
+    message: 'Проверка слов недоступна. Лягушка подождёт — попробуй скормить слово чуть позже.',
   }
-
-  const verdict: PairVerdict =
-    !answer.ruExists || !answer.enExists
-      ? { verdict: 'not_word', message: 'Такого слова не существует!' }
-      : { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
-  const note = verdict.verdict === 'bad_pair' ? 'перевод не подходит' : 'слово не найдено'
-  await db.frogWordPair
-    .create({ data: { ru, en, valid: false, note } })
-    .catch(() => undefined)
-  return verdict
 }
 
-// ─── Кормление: нормализация → повтор → валидация → запись + XP ──────────────
+// ─── Очередь проверки слов: сдача пар и полл статусов ────────────────────────
 
-export async function feedFrog(params: {
+const MAX_PAIRS_PER_SUBMIT = 20
+
+const CHECK_STATUSES: FrogCheckDto['status'][] = ['PENDING', 'CHECKING', 'VALID', 'DUPLICATE', 'INVALID', 'BAD_PAIR', 'JUNK', 'DOWN']
+
+function checkDto(row: {
+  id: string
+  ru: string
+  word: string
+  status: string
+  note: string
+  createdAt: Date
+}): FrogCheckDto {
+  return {
+    id: row.id,
+    ru: row.ru,
+    word: row.word,
+    status: (CHECK_STATUSES.includes(row.status as FrogCheckDto['status']) ? row.status : 'PENDING') as FrogCheckDto['status'],
+    note: row.note,
+    createdAt: row.createdAt.toISOString(),
+  }
+}
+
+// Сдать пары в очередь. Ответ МГНОВЕННЫЙ: пары только нормализуются и
+// проверяются на локальные правила (мусор/повторы/рацион) — тяжёлая проверка
+// словаря происходит в фоне воркером.
+export async function enqueueFrogFeed(params: {
   playerId: string
   name?: string
   avatar?: string
-  ru: string
-  en: string
+  frogId?: string | null
+  pairs: { a: string; b: string }[]
   tzOffset: number
 }): Promise<{
-  status: import('@/lib/frog').FrogFeedStatus
+  queued: FrogCheckDto[]
+  rejected: { a: string; b: string; status: FrogCheckDto['status']; message: string }[]
   message: string
   state: FrogStateDto | null
   stats: PlayerStatsDto | null
@@ -684,76 +1022,196 @@ export async function feedFrog(params: {
     tzOffset: params.tzOffset,
   })
   const dtoStats = toPublicPlayerDto(stats)
-  const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  const row = await resolveFrogRow(params.playerId, params.frogId)
   if (!row) {
-    return { status: 'NOT_FOUND', message: 'Сначала заведи лягушку!', state: null, stats: dtoStats }
+    throw new FrogError('Сначала заведи лягушку!')
   }
   const { row: current } = await resolveDay(row, Date.now())
   if (!current.alive) {
     return {
-      status: 'DEAD',
+      queued: [],
+      rejected: (params.pairs ?? []).slice(0, MAX_PAIRS_PER_SUBMIT).map((p) => ({
+        a: String(p.a ?? ''),
+        b: String(p.b ?? ''),
+        status: 'INVALID' as const,
+        message: 'Лягушка погибла от кринжа! Начни новый забег.',
+      })),
       message: 'Лягушка погибла от кринжа! Начни новый забег.',
       state: frogStateDto(current),
       stats: dtoStats,
     }
   }
-  if (current.fedToday >= current.dailyNorm && !current.godUnlocked) {
-    return {
-      status: 'RATION_DONE',
-      message: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.',
-      state: frogStateDto(current),
-      stats: dtoStats,
-    }
-  }
 
-  const norm = normalizePair(params.ru, params.en)
-  if (!norm.ok) {
-    const messages: Record<string, string> = {
-      empty: 'Напиши оба слова: русское и английское.',
-      alphabet: 'Русское слово — кириллицей, английское — латиницей.',
-      junk: 'Это не похоже на слово. Попробуй другое.',
-      length: 'Слишком длинная запись. Нужно одно слово.',
-    }
-    return {
-      status: 'JUNK',
-      message: messages[norm.reason] ?? 'Проверь написание слов.',
-      state: frogStateDto(current),
-      stats: dtoStats,
-    }
-  }
-
-  // Запрет повторов: слово (рус или англ) уже встречалось в этом забеге.
-  // Сравнение без пробелов/дефисов — см. squashKey (старые записи без пробелов
-  // тоже считаются повтором).
+  // Слова, которые уже съедены или уже ждут проверки, — повторы
   const eaten = fedWordsOf(current)
-  const ruKey = norm.ru
-  const enKey = norm.en
-  if (eaten.some((w) => squashKey(w.ru) === squashKey(ruKey) || squashKey(w.en) === squashKey(enKey))) {
-    return {
-      status: 'REPEAT',
-      message: 'Лягушка сыта по горло этим словом! Предложи другое.',
-      state: frogStateDto(current),
-      stats: dtoStats,
-    }
+  const knownRu = new Set<string>(eaten.map((w) => squashKey(w.ru)))
+  const knownWord = new Set<string>(eaten.map((w) => squashKey(w.en)))
+  const pendingRows = await db.frogWordCheck.findMany({
+    where: { frogId: current.id, status: { in: ['PENDING', 'CHECKING'] } },
+    select: { ru: true, word: true },
+  })
+  for (const p of pendingRows) {
+    knownRu.add(squashKey(p.ru))
+    knownWord.add(squashKey(p.word))
   }
 
-  const verdict = await validatePair(ruKey, enKey)
-  if (verdict.verdict !== 'valid') {
-    return {
-      status: verdict.verdict === 'down' ? 'VALIDATION_DOWN' : verdict.verdict === 'not_word' ? 'INVALID_WORD' : 'BAD_PAIR',
-      message: verdict.message,
-      state: frogStateDto(current),
-      stats: dtoStats,
+  // Сколько слов сегодня ещё можно скормить (god-режим снимает дневной лимит)
+  let slots = current.godUnlocked ? Number.MAX_SAFE_INTEGER : Math.max(0, current.dailyNorm - current.fedToday)
+
+  const queued: FrogCheckDto[] = []
+  const rejected: { a: string; b: string; status: FrogCheckDto['status']; message: string }[] = []
+  const batchRu = new Set<string>()
+  const batchWord = new Set<string>()
+  const pairs = (params.pairs ?? []).slice(0, MAX_PAIRS_PER_SUBMIT)
+  let rationRejected = 0
+
+  for (const pair of pairs) {
+    const a = String(pair.a ?? '')
+    const b = String(pair.b ?? '')
+    const norm = normalizePairAuto(a, b, current.lang)
+    if (!norm.ok) {
+      const messages: Record<string, string> = {
+        empty: 'Напиши оба слова: русское и на языке лягушки.',
+        alphabet: 'Одно слово должно быть русским (кириллицей), второе — на изучаемом языке.',
+        junk: 'Это не похоже на слово. Попробуй другое.',
+        length: 'Слишком длинная запись. Нужно одно слово.',
+      }
+      rejected.push({ a, b, status: 'JUNK', message: messages[norm.reason] ?? 'Проверь написание слов.' })
+      continue
     }
+    const ruKey = squashKey(norm.ru)
+    const wordKey = squashKey(norm.word)
+    if (knownRu.has(ruKey) || knownWord.has(wordKey)) {
+      rejected.push({ a, b, status: 'DUPLICATE', message: 'Лягушка сыта по горло этим словом! Предложи другое.' })
+      continue
+    }
+    if (slots <= 0) {
+      rationRejected++
+      rejected.push({ a, b, status: 'INVALID', message: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.' })
+      continue
+    }
+    const created = await db.frogWordCheck.create({
+      data: {
+        frogId: current.id,
+        playerId: params.playerId,
+        lang: current.lang,
+        ru: norm.ru,
+        word: norm.word,
+        status: 'PENDING',
+      },
+    })
+    knownRu.add(ruKey)
+    knownWord.add(wordKey)
+    batchRu.add(ruKey)
+    batchWord.add(wordKey)
+    queued.push(checkDto(created))
+    slots--
   }
 
-  // Слово принято: пишем в забег и начисляем XP атомарно
+  // Пары встали в очередь — будим фоновый воркер (ленивый старт)
+  const { ensureFrogCheckWorker } = await import('./frog-check-worker')
+  ensureFrogCheckWorker()
+
+  const message = queued.length === 0
+    ? rationRejected > 0
+      ? 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.'
+      : rejected.length > 0
+        ? rejected[0].message
+        : 'Нечего скармливать — напиши пару слов.'
+    : `В очереди ${queued.length} ${pluralRuWords(queued.length)} — проверяем, лягушка скоро попробует.`
+
+  return { queued, rejected, message, state: frogStateDto(current), stats: dtoStats }
+}
+
+function pluralRuWords(n: number): string {
+  const mod10 = n % 10
+  const mod100 = n % 100
+  if (mod10 === 1 && mod100 !== 11) return 'пара'
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return 'пары'
+  return 'пар'
+}
+
+// Полл очереди: статусы проверки + свежее состояние лягушки (воркер уже
+// докормил принятые слова — счётчики на клиенте обновятся сами).
+export async function pollFrogFeed(params: {
+  playerId: string
+  frogId?: string | null
+  name?: string
+  avatar?: string
+  tzOffset: number
+}): Promise<{ checks: FrogCheckDto[]; state: FrogStateDto | null; stats: PlayerStatsDto }> {
+  const { stats } = await ensurePlayer({
+    id: params.playerId,
+    name: params.name,
+    avatar: params.avatar,
+    tzOffset: params.tzOffset,
+  })
+  const dtoStats = toPublicPlayerDto(stats)
+  const row = await resolveFrogRow(params.playerId, params.frogId)
+  if (!row) {
+    return { checks: [], state: null, stats: dtoStats }
+  }
+  const { row: current } = await resolveDay(row, Date.now())
+
+  // Активная очередь (PENDING/CHECKING) + свежие финальные статусы (клиент
+  // покажет «съедено»/ошибку один раз, потом строка исчезает из списка).
+  const since = new Date(Date.now() - 60_000)
+  const rows = await db.frogWordCheck.findMany({
+    where: {
+      frogId: current.id,
+      playerId: params.playerId,
+      OR: [
+        { status: { in: ['PENDING', 'CHECKING'] } },
+        { checkedAt: { gte: since } },
+      ],
+    },
+    orderBy: { createdAt: 'asc' },
+    take: 60,
+  })
+
+  // Ленивый старт воркера: любой полл поддерживает конвейер проверки
+  const { ensureFrogCheckWorker } = await import('./frog-check-worker')
+  ensureFrogCheckWorker()
+
+  return { checks: rows.map(checkDto), state: frogStateDto(current), stats: dtoStats }
+}
+
+// ─── Применение проверенного слова к забегу (вызывает воркер) ────────────────
+// Возвращает финальный статус строки очереди и пояснение.
+
+export async function applyCheckedWord(check: {
+  id: string
+  frogId: string
+  playerId: string
+  ru: string
+  word: string
+  lang: string
+}): Promise<{ status: FrogCheckDto['status']; note: string }> {
+  const row = await db.frogEscape.findUnique({ where: { id: check.frogId } })
+  if (!row || row.playerId !== check.playerId) {
+    return { status: 'INVALID', note: 'Лягушка не найдена — слово не засчитано.' }
+  }
+  const { row: current } = await resolveDay(row, Date.now())
+  if (!current.alive) {
+    return { status: 'INVALID', note: 'Лягушка погибла до проверки — слово не засчитано.' }
+  }
+  const eaten = fedWordsOf(current)
+  const ruKey = squashKey(check.ru)
+  const wordKey = squashKey(check.word)
+  if (eaten.some((w) => squashKey(w.ru) === ruKey || squashKey(w.en) === wordKey)) {
+    return { status: 'DUPLICATE', note: 'Лягушка сыта по горло этим словом! Предложи другое.' }
+  }
+  if (!current.godUnlocked && current.fedToday >= current.dailyNorm) {
+    return { status: 'INVALID', note: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.' }
+  }
+
+  // Слово принято: пишем в забег и начисляем XP
   const nextFed: Prisma.InputJsonValue[] = [
     ...eaten.map((w): Prisma.InputJsonObject => ({ ru: w.ru, en: w.en, day: w.day })),
-    { ru: ruKey, en: enKey, day: current.dayNumber },
+    { ru: check.ru, en: check.word, day: current.dayNumber },
   ]
   let updated = await db.frogEscape.update({
-    where: { playerId: params.playerId },
+    where: { id: current.id },
     data: {
       fedToday: { increment: 1 },
       totalWords: { increment: 1 },
@@ -761,14 +1219,11 @@ export async function feedFrog(params: {
     },
   })
 
-  // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу —
-  // лягушка «перескакивает» на следующий день, и игрок может вводить слова без
-  // ожидания полуночи: первые 10, потом следующие 11, потом 12 и т.д.
-  let dayAdvanced = 0
+  // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу
   if (updated.godUnlocked && updated.fedToday >= updated.dailyNorm) {
     const nextNorm = frogNormForDay(updated.dayNumber + 1)
     updated = await db.frogEscape.update({
-      where: { playerId: params.playerId },
+      where: { id: updated.id },
       data: {
         dayNumber: { increment: 1 },
         dailyNorm: nextNorm,
@@ -776,39 +1231,25 @@ export async function feedFrog(params: {
         escapes: { increment: 1 },
       },
     })
-    dayAdvanced = updated.dayNumber
   }
-  const player = await db.playerStats.update({
-    where: { id: params.playerId },
+  await db.playerStats.update({
+    where: { id: check.playerId },
     data: {
       xp: { increment: FROG_XP_PER_WORD },
       totalXp: { increment: FROG_XP_PER_WORD },
       lastSeen: new Date(),
     },
-  })
+  }).catch(() => undefined)
 
-  const rationDone = !updated.godUnlocked && updated.fedToday >= updated.dailyNorm
-  return {
-    status: 'FED',
-    message: dayAdvanced
-      ? `День ${dayAdvanced} пройден! Норма дня ${updated.dayNumber}: ${updated.dailyNorm} слов — можно продолжать прямо сейчас.`
-      : rationDone
-        ? 'Норма дня выполнена! Лягушка набралась сил и готова сбежать от Оли.'
-        : 'Ням! Спасибо, вкусное слово.',
-    state: frogStateDto(updated),
-    stats: toPublicPlayerDto(player),
-  }
+  return { status: 'VALID', note: '' }
 }
 
 // ─── Обряд воскрешения ──────────────────────────────────────────────────────────────
 // Лягушка погибла — игрок может вспомнить скормленные слова и вернуть питомца.
 // Слова предлагаются по одному вразнобой (случайный порядок и направление:
-// то русское — вводи английский, то английское — вводи русский). Верный ответ
-// спасает слово, ошибка — СЖИГАЕТ его навсегда (скормить заново можно будет
-// позже, как новое слово). Когда очередь пуста, лягушка воскрешается, а день
-// забега вычисляется из оставшихся слов: столько дней они «покрывают» по нормам
-// (день 1 — 10 слов, день 2 — еще 11, день 3 — еще 12…), с того дня игрок и
-// продолжает: 30 слов → день 3 с 30/33, осталось скормить 3 до сыта.
+// то русское — вводи перевод, то иностранное — вводи русский). Верный ответ
+// спасает слово, ошибка — СЖИГАЕТ его навсегда. Когда очередь пуста, лягушка
+// воскрешается, а день забега вычисляется из оставшихся слов.
 
 // День забега и «съедено сегодня» по общему числу слов словаря:
 // ищем первый день, чья КУМУЛЯТИВНАЯ норма покрывает n слов (10, 21, 33, 46…).
@@ -852,7 +1293,7 @@ async function resurrectFrog(row: FrogRow, tz: number): Promise<FrogRow> {
   const { dayNumber, fedToday, dailyNorm } = frogDayFromTotalWords(total)
   const fedWords = redistributeFedDays(kept)
   return db.frogEscape.update({
-    where: { playerId: row.playerId },
+    where: { id: row.id },
     data: {
       alive: true,
       dayNumber,
@@ -884,6 +1325,7 @@ export interface FrogRitualActionParams {
   tzOffset: number
   action: 'start' | 'answer' | 'cancel'
   answer?: string
+  frogId?: string | null
 }
 
 export interface FrogRitualActionResult {
@@ -893,7 +1335,7 @@ export interface FrogRitualActionResult {
   stats: PlayerStatsDto | null
 }
 
-// Нормализация ответа игрока — как в normalizePair, но для одной стороны.
+// Нормализация ответа игрока — как в normalizePairAuto, но для одной стороны.
 // Пробелы сохраняем («морской котик» — легитимное слово), регистр и ё→е приводим.
 function normRuSide(raw: string): string {
   return String(raw ?? '')
@@ -903,7 +1345,7 @@ function normRuSide(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
 }
-function normEnSide(raw: string): string {
+function normWordSide(raw: string): string {
   return String(raw ?? '')
     .toLowerCase()
     .replace(/[«»".,!?;:()]+/g, '')
@@ -919,7 +1361,7 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
     tzOffset: params.tzOffset,
   })
   const dtoStats = toPublicPlayerDto(stats)
-  const row = await db.frogEscape.findUnique({ where: { playerId: params.playerId } })
+  const row = await resolveFrogRow(params.playerId, params.frogId)
   if (!row) {
     return { status: 'CANCELED', message: 'Сначала заведи лягушку!', state: null, stats: dtoStats }
   }
@@ -940,7 +1382,7 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
     }
     const queue = shuffle(fed.map((w) => ({ ru: w.ru, en: w.en, dir: (Math.random() < 0.5 ? 'RU2EN' : 'EN2RU') as FrogRitualDir })))
     const updated = await db.frogEscape.update({
-      where: { playerId: params.playerId },
+      where: { id: row.id },
       data: {
         ritualQueue: queue as unknown as Prisma.InputJsonValue,
         ritualTotal: queue.length,
@@ -953,7 +1395,7 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
   // ── Прервать обряд (спасённое/сгоревшее уже учтено, лягушка ждёт нового обряда) ──
   if (params.action === 'cancel') {
     const updated = await db.frogEscape.update({
-      where: { playerId: params.playerId },
+      where: { id: row.id },
       data: { ritualQueue: [], ritualTotal: 0, ritualBurned: 0 },
     })
     return { status: 'CANCELED', message: 'Обряд прерван. Слова можно будет вспомнить позже.', state: frogStateDto(updated), stats: dtoStats }
@@ -978,19 +1420,19 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
 
   // Правильный ответ: точное совпадение с сохранённой парой (регистр/ё/пунктуация не важны),
   // иначе — проверка пары у LLM: синоним тоже спасает слово, ошибка сжигает.
-  const dirRuToEn = current.dir !== 'EN2RU'
-  const given = dirRuToEn ? normEnSide(answerRaw) : normRuSide(answerRaw)
+  const dirRuToTarget = current.dir !== 'EN2RU'
+  const given = dirRuToTarget ? normWordSide(answerRaw) : normRuSide(answerRaw)
   if (!given) {
-    return { status: 'STARTED', message: dirRuToEn ? 'Перевод — латиницей.' : 'Перевод — кириллицей.', state: frogStateDto(row), stats: dtoStats }
+    return { status: 'STARTED', message: dirRuToTarget ? 'Перевод — словами языка лягушки.' : 'Перевод — кириллицей.', state: frogStateDto(row), stats: dtoStats }
   }
-  const expected = dirRuToEn ? current.en : current.ru
+  const expected = dirRuToTarget ? current.en : current.ru
   let correct = squashKey(given) === squashKey(expected)
   if (!correct) {
     // Синонимы: проверяем пару как при кормлении. LLM недоступен — слово НЕ горит
     // (проверка вернёт «down», игрок попробует еще раз позже).
-    const verdict = dirRuToEn
-      ? await validatePair(current.ru, given)
-      : await validatePair(given, current.en)
+    const verdict = dirRuToTarget
+      ? await validatePair(current.ru, given, row.lang)
+      : await validatePair(given, current.en, row.lang)
     if (verdict.verdict === 'down') {
       return { status: 'VALIDATION_DOWN', message: verdict.message, state: frogStateDto(row), stats: dtoStats }
     }
@@ -1001,10 +1443,10 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
   if (!correct) {
     // Слово сгорает: выбрасываем из словаря забега НАВСЕГДА (и из очереди обряда)
     const burnedRu = current.ru
-    const burnedEn = current.en
-    const keptFed = fedWordsOf(row).filter((w) => !(squashKey(w.ru) === squashKey(burnedRu) && squashKey(w.en) === squashKey(burnedEn)))
+    const burnedWord = current.en
+    const keptFed = fedWordsOf(row).filter((w) => !(squashKey(w.ru) === squashKey(burnedRu) && squashKey(w.en) === squashKey(burnedWord)))
     const updated = await db.frogEscape.update({
-      where: { playerId: params.playerId },
+      where: { id: row.id },
       data: {
         fedWords: keptFed.map((w) => ({ ru: w.ru, en: w.en, day: w.day })) as unknown as Prisma.InputJsonValue,
         ritualQueue: nextQueue as unknown as Prisma.InputJsonValue,
@@ -1013,11 +1455,11 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
     })
     if (nextQueue.length === 0) {
       const revived = await resurrectFrog(updated, tz)
-      return { status: 'RESURRECTED', message: `Обряд завершен! «${burnedEn}» сгорело, но лягушка воскресла.`, state: frogStateDto(revived), stats: dtoStats }
+      return { status: 'RESURRECTED', message: `Обряд завершен! «${burnedWord}» сгорело, но лягушка воскресла.`, state: frogStateDto(revived), stats: dtoStats }
     }
     return {
       status: 'BURNED',
-      message: `Слово «${dirRuToEn ? burnedRu : burnedEn}» сгорело в пламени обряда!`,
+      message: `Слово «${dirRuToTarget ? burnedRu : burnedWord}» сгорело в пламени обряда!`,
       state: frogStateDto(updated),
       stats: dtoStats,
     }
@@ -1025,7 +1467,7 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
 
   // Слово спасено: убираем из очереди (в словаре оно и остаётся)
   const updated = await db.frogEscape.update({
-    where: { playerId: params.playerId },
+    where: { id: row.id },
     data: { ritualQueue: nextQueue as unknown as Prisma.InputJsonValue },
   })
   if (nextQueue.length === 0) {
@@ -1037,9 +1479,9 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
 
 // ─── God-операции с лягушкой другого игрока ──────────────────────────────────
 // Вызывается из /api/frog/god (права проверяются там):
-//   • rename — сменить имя лягушки любому игроку;
+//   • rename — сменить имя лягушки любому игроку (активной/первой);
 //   • unlock/lock — снять/вернуть дневной лимит: при unlock выполненные дни
-//     засчитываются сразу, и игрок проходит день за днём без ожидания полуночи.
+//     засчитываются сразу, и игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд
 export type FrogGodActionResult =
   | { ok: true; state: FrogStateDto }
   | { ok: false; error: string }
@@ -1048,19 +1490,20 @@ export async function godFrogAction(params: {
   targetPlayerId: string
   action: 'rename' | 'unlock' | 'lock'
   frogName?: string
+  frogId?: string
 }): Promise<FrogGodActionResult> {
-  const row = await db.frogEscape.findUnique({ where: { playerId: params.targetPlayerId } })
+  const row = await resolveFrogRow(params.targetPlayerId, params.frogId ?? null)
   if (!row) {
     return { ok: false, error: 'У этого игрока ещё нет лягушки — сначала пусть заведёт её в «Побеге».' }
   }
   if (params.action === 'rename') {
     const name = cleanFrogName(params.frogName ?? '')
-    const updated = await db.frogEscape.update({ where: { playerId: params.targetPlayerId }, data: { frogName: name } })
+    const updated = await db.frogEscape.update({ where: { id: row.id }, data: { frogName: name } })
     return { ok: true, state: frogStateDto(updated) }
   }
   const unlocked = params.action === 'unlock'
   const updated = await db.frogEscape.update({
-    where: { playerId: params.targetPlayerId },
+    where: { id: row.id },
     data: { godUnlocked: unlocked },
   })
   return { ok: true, state: frogStateDto(updated) }
@@ -1069,7 +1512,7 @@ export async function godFrogAction(params: {
 // Состояние лягушки чужого профиля для god-панели: читаем строку напрямую,
 // БЕЗ закрытия дня и БЕЗ записи часового пояса — god-просмотр не должен
 // ломать дневной цикл игрока (tz остаётся его собственным).
-export async function godFrogState(targetPlayerId: string): Promise<FrogStateDto | null> {
-  const row = await db.frogEscape.findUnique({ where: { playerId: targetPlayerId } })
+export async function godFrogState(targetPlayerId: string, frogId?: string): Promise<FrogStateDto | null> {
+  const row = await resolveFrogRow(targetPlayerId, frogId ?? null)
   return row ? frogStateDto(row) : null
 }

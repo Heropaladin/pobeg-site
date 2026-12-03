@@ -20,13 +20,13 @@ import { sfx } from '@/lib/sound'
 // Настроек). Внутри:
 //   • Заявки — входящие заявки в друзья: принять / отклонить. О новой заявке
 //     player узнаёт по уведомлению-тосту и красному бейджу на пилюле;
-//   • Друзья — кто онлайн («лампочка»), был(а) N времени назад, чем занят,
-//     чат (💬) и удаление;
+//   • Друзья — ЕДИНЫЙ список: друг онлайн («лампочка»), был(а) N времени назад,
+//     чем занят, чат (💬) и удаление. ДРУЗЬЯ И ЖОПЫ ОБЪЕДИНЕНЫ: попавший в
+//     список «Жопа» автоматически становится другом и помечен бейджем-жабой
+//     «жопа» У ОБОИХ (и владелец видит жертву, и жертва владельца);
 //   • «Будешь моей жопой?» — входящие jopa-заявки: у жертвы две кнопки (✓ и ✗),
-//     но выбор фиктивный — ЛЮБОЙ ответ добавляет её в список зовущего и
-//     приносит тост «Как будто у тебя был выбор...»;
-//   • Жопы — жертвы моего списка «Жопа»: чат есть, выхода из списка нет —
-//     убрать может только Li в god-режиме (список пожизненный);
+//     но выбор фиктивный — ЛЮБОЙ ответ добавляет её в список зовущего И В
+//     ДРУЗЬЯ (автоматически), и приносит тост «Как будто у тебя был выбор...»;
 //   • Все игроки — «+» заявка в друзья, жаба — послать «Будешь моей жопой?»;
 //   • КЛИК ПО ИГРОКУ → панель профиля со статами, как из таблицы лидеров.
 // Обновление «оптимально быстро»: пока панель открыта, друзья перечитываются
@@ -208,7 +208,7 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
                   window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
                   toast({
                     title: '🪶 Как будто у тебя был выбор...',
-                    description: `${freshJopa.player.name} внёс(ла) тебя в свой список «Жопа». Список пожизненный — выйти можно только через Li в god-режиме.`,
+                    description: `${freshJopa.player.name} внёс(ла) тебя в свой список «Жопа». Теперь вы автоматически друзья — бейдж «жопа» видят оба.`,
                   })
                 })
                 .catch(() => undefined)
@@ -272,12 +272,13 @@ interface PlayerRowProps {
   activityFresh: boolean
   isTest?: boolean
   unread?: number // непрочитанные сообщения (только у друзей)
+  jopaBadge?: boolean // бейдж «жопа» (друзья и жопы объединены — видят оба)
   onOpen: () => void
   onChat?: () => void // 💬 — открыть чат (только у друзей)
   action?: React.ReactNode // справа: заявки/добавление/удаление
 }
 
-function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLabel, activityFresh, isTest, unread = 0, onOpen, onChat, action }: PlayerRowProps) {
+function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLabel, activityFresh, isTest, unread = 0, jopaBadge = false, onOpen, onChat, action }: PlayerRowProps) {
   void id // id используется родителем для action; здесь нужен только key
   return (
     <li className="flex items-center gap-1 rounded-2xl border border-orange-50 bg-white px-3 py-2 transition hover:bg-orange-50/60">
@@ -302,6 +303,17 @@ function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLa
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
             <span className="truncate text-sm font-black text-gray-900">{name}</span>
+            {/* БЕЙДЖ «ЖОПА»: друг из списка «Жопа» (в любую сторону — бейдж видят оба).
+                Клик по бейджу открывает профиль, как и клик по имени. */}
+            {jopaBadge && (
+              <img
+                src={JOPA_ICON}
+                alt="жопа"
+                title="Жопа — попал(а) в список «Жопа» и автоматически стал(а) другом"
+                className="h-5 w-5 shrink-0 rounded-full object-cover ring-1 ring-teal-900/30"
+                aria-label="Жопа"
+              />
+            )}
             {isTest && (
               <span className="shrink-0 rounded-full bg-gray-100 px-1.5 py-0.5 text-[9px] font-bold text-gray-400">тест</span>
             )}
@@ -767,7 +779,6 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const auth = useAuthState((s) => s.auth)
   const godActive = godEnabled && isGodAccount(auth?.username)
   const [friends, setFriends] = useState<FriendDto[] | null>(null)
-  const [jopas, setJopas] = useState<FriendDto[] | null>(null)
   const [jopaIncoming, setJopaIncoming] = useState<FriendRequestDto[]>([])
   const [jopaOutgoing, setJopaOutgoing] = useState<FriendRequestDto[]>([])
   const [incoming, setIncoming] = useState<FriendRequestDto[]>([])
@@ -836,7 +847,6 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
       .then(async (res) => {
         if (!alive) return
         setFriends(res.friends)
-        setJopas(res.jopas ?? [])
         setJopaIncoming(res.jopaIncoming ?? [])
         setJopaOutgoing(res.jopaOutgoing ?? [])
         setIncoming(res.incoming)
@@ -874,7 +884,6 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
         .friends(playerId)
         .then((res) => {
           setFriends(res.friends)
-          setJopas(res.jopas ?? [])
           setJopaIncoming(res.jopaIncoming ?? [])
           setJopaOutgoing(res.jopaOutgoing ?? [])
           setIncoming(res.incoming)
@@ -1039,7 +1048,7 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
       onBadgeRefresh?.()
       toast({
         title: '🪶 Как будто у тебя был выбор...',
-        description: `${res.message} Ты в списке «Жопа» у ${name} — список пожизненный, выйти можно только через Li в god-режиме.`,
+        description: `${res.message} Теперь вы автоматически друзья: ${name} в списке твоих друзей с бейджем «жопа» — а ты в его.`,
       })
     } catch (e) {
       toast({
@@ -1067,7 +1076,6 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
     if (!playerId) return
     try {
       await api.godJopaRemove(playerId, j.id)
-      setJopas((cur) => (cur ? cur.filter((x) => x.id !== j.id) : cur))
       patchPlayer(j.id, { isJopa: false })
       void loadFriends(true)
       onBadgeRefresh?.()
@@ -1085,14 +1093,25 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const onlineCount = friends?.filter((f) => f.online).length ?? 0
   const others = players?.filter((p) => !p.isFriend) ?? []
   const friendIds = new Set((friends ?? []).map((f) => f.id))
-  const jopaOnlineCount = jopas?.filter((j) => j.online).length ?? 0
+  // Жопы теперь ВНУТРИ общего списка друзей (бейдж «жопа») — и онлайн-счётчик
+  // для значка пилюли считается по бейджам (в обе стороны)
+  const jopaOnlineCount = friends?.filter((f) => f.jopa && f.online).length ?? 0
 
-  // Секция «Друзья» — одна на оба режима: в свёрнутом окне (compact) видны
-  // ТОЛЬКО «Друзья» и «Жопы», и окно сжимается до размера, где помещаются
-  // все строки (2 строки — окно на 2 строки, без пустого места).
+  // Секция «Друзья» — ЕДИНЫЙ список: жопа автоматически друг и помечена бейджем
+  // «жопа» у ОБОИХ (и владелец видит жертву, и жертва владельца). В свёрнутом
+  // окне (compact) видны ТОЛЬКО друзья, и окно сжимается до размера, где
+  // помещаются все строки (2 строки — окно на 2 строки, без пустого места).
   const friendsSection = (
     <>
-      <h3 className="mb-1.5 text-xs font-black uppercase tracking-wide text-gray-400">Друзья</h3>
+      <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-gray-400">
+        Друзья
+        {(jopaOnlineCount ?? 0) > 0 && (
+          <span className="inline-flex items-center gap-1 rounded-full bg-teal-900 px-2 py-0.5 text-[10px] font-black text-white">
+            <img src={JOPA_ICON} alt="" aria-hidden className="h-3.5 w-3.5 rounded-full object-cover" />
+            {jopaOnlineCount} онлайн
+          </span>
+        )}
+      </h3>
       {friends === null ? (
         <div className="grid place-items-center py-5 text-teal-500">
           <Loader2 className="h-5 w-5 animate-spin" />
@@ -1102,6 +1121,7 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
           {friends.length === 0 && (
             <li className="rounded-2xl bg-teal-50/60 px-3 py-2.5 text-center text-xs font-semibold text-teal-800">
               Пока никого. Отправьте заявку по логину или нажмите «+» в списке всех игроков — друг должен её принять.
+              А ещё можно нажать жабу «Жопа» — попавший в список автоматически станет другом.
             </li>
           )}
           {friends.map((f) => (
@@ -1116,90 +1136,32 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               activityLabel={f.activityLabel}
               activityFresh={f.activityFresh}
               unread={f.unread}
+              jopaBadge={Boolean(f.jopa)}
               onOpen={() => openProfile(f.id)}
               onChat={() => setChatPeer(f)}
               action={
-                <button
-                  type="button"
-                  onClick={() => void removeFriend(f)}
-                  aria-label={`Удалить из друзей ${f.name}`}
-                  title={`Удалить ${f.name} из друзей`}
-                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
-                >
-                  <X className="h-4 w-4" aria-hidden />
-                </button>
-              }
-            />
-          ))}
-        </ul>
-      )}
-    </>
-  )
-
-  // Секция «Жопы»: жертвы моего списка. Кнопки удаления НЕТ — из списка
-  // нельзя выйти (ни жертве, ни владельцу): убрать может только Li в god-режиме.
-  const jopaSection = (
-    <>
-      <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-900">
-        Жопы
-        {jopaOnlineCount > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-teal-900 px-2 py-0.5 text-[10px] font-black text-white">
-            <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-            {jopaOnlineCount} онлайн
-          </span>
-        )}
-      </h3>
-      {jopas === null ? (
-        <div className="grid place-items-center py-5 text-teal-500">
-          <Loader2 className="h-5 w-5 animate-spin" />
-        </div>
-      ) : (
-        <ul className="space-y-1.5">
-          {jopas.length === 0 && (
-            <li className="rounded-2xl bg-teal-900/5 px-3 py-2.5 text-center text-xs font-semibold text-teal-900/70">
-              Список пуст. Нажмите жабу рядом с игроком — «Будешь моей жопой?» — и он ваш навсегда.
-            </li>
-          )}
-          {jopas.map((j) => (
-            <PlayerRow
-              key={j.id}
-              id={j.id}
-              name={j.name}
-              avatar={j.avatar}
-              online={j.online}
-              lastSeen={j.lastSeen}
-              activityKey={j.activityKey}
-              activityLabel={j.activityLabel}
-              activityFresh={j.activityFresh}
-              unread={j.unread}
-              onOpen={() => openProfile(j.id)}
-              onChat={() => setChatPeer(j)}
-              action={
                 <span className="flex shrink-0 items-center gap-0.5">
-                  {/* Если жертва ещё не друг — можно позвать в друзья отдельно */}
-                  {!friendIds.has(j.id) && (
+                  {/* God (Li) может отпустить жопу — снять бейдж «жопа» пожизненного списка */}
+                  {godActive && f.jopa === 'mine' && (
                     <button
                       type="button"
-                      onClick={() => void sendRequest({ friendId: j.id })}
-                      aria-label={`Отправить заявку в друзья ${j.name}`}
-                      title="Добавить в друзья"
-                      className="shrink-0 rounded-full bg-teal-50 p-1.5 text-teal-600 transition hover:bg-teal-100 hover:text-teal-700"
-                    >
-                      <UserPlus className="h-4 w-4" aria-hidden />
-                    </button>
-                  )}
-                  {/* Убрать может ТОЛЬКО Li в god-режиме — список пожизненный */}
-                  {godActive && (
-                    <button
-                      type="button"
-                      onClick={() => void godRemoveJopa(j)}
-                      aria-label={`God-режим: убрать ${j.name} из списка «Жопа»`}
+                      onClick={() => void godRemoveJopa(f)}
+                      aria-label={`God-режим: убрать ${f.name} из списка «Жопа»`}
                       title="God-режим: убрать из «Жопы» (для всех остальных список пожизненный)"
                       className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-500"
                     >
                       <Trash2 className="h-4 w-4" aria-hidden />
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void removeFriend(f)}
+                    aria-label={`Удалить из друзей ${f.name}`}
+                    title={f.jopa ? `Удалить из друзей (но из «Жопы» не выйти: ${f.name} останется другом)` : `Удалить ${f.name} из друзей`}
+                    className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                  >
+                    <X className="h-4 w-4" aria-hidden />
+                  </button>
                 </span>
               }
             />
@@ -1232,12 +1194,12 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
             )}
           </h2>
           <span className="flex shrink-0 items-center gap-0.5">
-            {/* Уменьшение масштаба: окно сжимается до списков «Друзья» + «Жопы».
-                Развернуть — вся панель (заявки + все игроки). */}
+            {/* Уменьшение масштаба: окно сжимается до списка друзей (жопы внутри
+                него, с бейджем). Развернуть — вся панель (заявки + все игроки). */}
             <button
               type="button"
               onClick={toggleCompact}
-              aria-label={compact ? 'Развернуть панель: заявки и все игроки' : 'Свернуть панель до списков «Друзья» и «Жопы»'}
+              aria-label={compact ? 'Развернуть панель: заявки и все игроки' : 'Свернуть панель до списка друзей'}
               aria-pressed={compact}
               title={compact ? 'Развернуть панель (заявки и все игроки)' : 'Свернуть: только «Друзья» и «Жопы»'}
               className="rounded-full p-1.5 text-gray-400 transition hover:bg-orange-50 hover:text-gray-600"
@@ -1259,11 +1221,8 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
           /* ── Чат с игроком (другом или нет — писать можно любому) ── */
           <ChatView playerId={playerId} peer={chatPeer} onBack={() => setChatPeer(null)} />
         ) : compact ? (
-          /* ── Свёрнуто: «Друзья» и «Жопы», окно по числу строк ── */
-          <>
-            {friendsSection}
-            {jopaSection}
-          </>
+          /* ── Свёрнуто: единый список друзей (жопы внутри — с бейджем), окно по числу строк ── */
+          friendsSection
         ) : (
           <>
             {/* Добавление по логину: две кнопки — заявка в друзья И «Будешь моей жопой?» */}
@@ -1401,9 +1360,8 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
               </div>
             )}
 
-            {/* ── Друзья + Жопы (та же секция, что в свёрнутом окне) ── */}
+            {/* ── Друзья (жопы внутри списка — с бейджем «жопа») ── */}
             {friendsSection}
-            {jopaSection}
 
             {/* ── Отправленные заявки (ещё не решены) ── */}
             {outgoing.length > 0 && (

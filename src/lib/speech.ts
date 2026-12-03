@@ -38,7 +38,7 @@ function pickVoice(lang: string): SpeechSynthesisVoice | null {
   }
 }
 
-export function speak(text: string, lang: string, rate = 0.85): void {
+export function speak(text: string, lang = 'en-US', rate = 0.85): void {
   if (!speechSupported() || !text) return
   const gen = ++speakGen
   try {

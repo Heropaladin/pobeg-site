@@ -72,7 +72,10 @@ export function frogLocalDayKey(now: number, tzOffsetMinutes: number): string {
   return `${y}-${m}-${d}`
 }
 
-// Съеденное слово в списке «Словарный запас»
+// Съеденное слово в списке «Словарный запас».
+// ВНИМАНИЕ: поле `en` исторически означает «слово на ИЗУЧАЕМОМ языке» (для лягушки
+// с японским тут будет японское слово) — ключ сохранён ради совместимости старых
+// записей JSON; в интерфейсе подпись берётся из языка лягушки.
 export interface FrogFedWord {
   ru: string
   en: string
@@ -87,7 +90,7 @@ export type FrogRitualDir = 'RU2EN' | 'EN2RU'
 
 export interface FrogRitualWord {
   ru: string
-  en: string
+  en: string // слово на изучаемом языке (см. FrogFedWord.en)
   dir: FrogRitualDir
 }
 
@@ -116,10 +119,15 @@ export interface FrogRitualResult {
   stats: import('./player').ServerStats | null
 }
 
-// DTO состояния лягушки (сервер → клиент)
+// DTO состояния лягушки (сервер → клиент). У игрока НЕСКОЛЬКО лягушек —
+// каждая ведёт свой забег; lang/emoji/color — язык и кастомизация иконки.
 export interface FrogStateDto {
   exists: boolean
+  frogId: string
   frogName: string
+  lang: string // код языка изучения (en | es | ja | …)
+  emoji: string // кастом-эмодзи иконки
+  color: string // кастом-цвет кружка иконки (hex или '')
   alive: boolean
   dayNumber: number
   dailyNorm: number
@@ -136,32 +144,52 @@ export interface FrogStateDto {
   serverNowMs: number
 }
 
-// Краткая сводка по лягушке для профиля игрока (сервер → клиент)
+// Краткая сводка по лягушке для профиля/переключателя (сервер → клиент)
 export interface FrogSummary {
+  frogId: string
   frogName: string
+  lang: string
+  emoji: string
+  color: string
   alive: boolean
   dayNumber: number
+  fedToday: number
+  dailyNorm: number
   totalWords: number // сколько слов скормлено в текущем забеге
   bestTotalWords: number // рекорд забега (не сбрасывается)
   escapes: number
   deaths: number
 }
 
-// Результат кормления (сервер → клиент)
-export type FrogFeedStatus =
-  | 'FED' // слово скормлено
-  | 'REPEAT' // это слово уже ели
-  | 'INVALID_WORD' // слова не существует
+// Строка очереди проверки слов (сервер → клиент, полл статусов)
+export type FrogCheckStatus =
+  | 'PENDING' // в очереди — ждёт своей проверки
+  | 'CHECKING' // проверяется прямо сейчас
+  | 'VALID' // пара принята — слово докормлено лягушке (+2 XP)
+  | 'DUPLICATE' // это слово уже ели
+  | 'INVALID' // слова не существует / имя собственное / не начальная форма
   | 'BAD_PAIR' // перевод не подходит
   | 'JUNK' // ввод не похож на слово
-  | 'VALIDATION_DOWN' // проверка недоступна, можно повторить
-  | 'RATION_DONE' // дневная норма выполнена — больше не кормим
-  | 'DEAD' // лягушка погибла — кормить нельзя
-  | 'NOT_FOUND' // у игрока ещё нет лягушки
+  | 'DOWN' // проверка недоступна — можно повторить
 
-export interface FrogFeedResult {
-  status: FrogFeedStatus
-  message: string // готовый текст для реплики лягушки
-  state: FrogStateDto | null
-  stats: import('./player').ServerStats | null // обновлённый профиль (XP +2) при FED
+export interface FrogCheckDto {
+  id: string
+  ru: string
+  word: string
+  status: FrogCheckStatus
+  note: string
+  createdAt: string
 }
+
+// Результат сдачи пары в очередь (мгновенный ответ без ожидания проверки)
+export interface FrogQueueSubmitResult {
+  ok: boolean
+  queued: FrogCheckDto[] // пары, вставшие в очередь
+  rejected: { a: string; b: string; status: FrogCheckStatus; message: string }[] // сразу отклонённые (повтор/мусор/рацион…)
+  message: string
+  state: FrogStateDto | null
+  stats: import('./player').ServerStats | null
+}
+
+// Результат кормления (старый синхронный поток удалён — кормление теперь идёт
+// через очередь FrogWordCheck: см. FrogCheckDto / FrogQueueSubmitResult выше).

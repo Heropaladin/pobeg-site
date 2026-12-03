@@ -29,19 +29,47 @@ export const useFrogStatus = create<FrogStatusState>((set) => ({
   setState: (state) => set({ state, loaded: true }),
 }))
 
+// ─── Активная лягушка (их у игрока несколько — по одной на язык) ──────────────
+// Выбор хранится в localStorage: значок «Побега» на панели задач и сама игра
+// открывают именно её. Если frogId устарел (лягушка удалена) — сервер вернёт
+// первую лягушку, клиент обновит выбор из ответа.
+const FROG_ACTIVE_KEY = 'galina:frog-active'
+
+export function getActiveFrogId(playerId: string): string | undefined {
+  try {
+    const raw = window.localStorage.getItem(FROG_ACTIVE_KEY)
+    if (!raw) return undefined
+    const parsed = JSON.parse(raw) as { pid: string; fid: string }
+    if (parsed && parsed.pid === playerId && parsed.fid) return parsed.fid
+  } catch {
+    // приватный режим — открываем первую лягушку
+  }
+  return undefined
+}
+
+export function setActiveFrogId(playerId: string, frogId: string): void {
+  try {
+    window.localStorage.setItem(FROG_ACTIVE_KEY, JSON.stringify({ pid: playerId, fid: frogId }))
+  } catch {
+    // приватный режим — выбор просто не запомнится
+  }
+}
+
 // Миллисекунды до ближайшей локальной полуночи игрока (приход Оли / конец дня)
 export function msUntilMidnight(now = new Date()): number {
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0)
   return Math.max(0, midnight.getTime() - now.getTime())
 }
 
-// Обновить статус с сервера (закрытие дня — на сервере)
+// Обновить статус с сервера (закрытие дня — на сервере). Открываем активную
+// лягушку (переключатель в «Побеге»), чтобы значок панели задач показывал её.
 export async function refreshFrogStatus(): Promise<boolean> {
   const p = usePlayer.getState().profile
   if (!p?.id) return false
   try {
     const res = await api.getFrogState({
       playerId: p.id,
+      frogId: getActiveFrogId(p.id),
       name: p.name,
       avatar: p.avatar,
       tzOffset: new Date().getTimezoneOffset(),

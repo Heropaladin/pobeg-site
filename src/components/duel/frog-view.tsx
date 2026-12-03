@@ -11,13 +11,15 @@ import {
   frogEvolutionProgress,
   frogNormForDay,
   frogStageOf,
-  type FrogFeedStatus,
+  type FrogCheckDto,
   type FrogFedWord,
   type FrogRitualStatus,
   type FrogStateDto,
+  type FrogSummary,
 } from '@/lib/frog'
+import { FROG_COLORS, FROG_EMOJIS, FROG_LANGS, frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { FrogDeathScene, FrogScene, OlyaPeek } from './frog-scene'
-import { useFrogStatus } from '@/lib/frog-status'
+import { getActiveFrogId, setActiveFrogId, useFrogStatus } from '@/lib/frog-status'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,13 +34,23 @@ import { sfx } from '@/lib/sound'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { useAuthState } from '@/lib/account'
 import { isGodAccount, useGodMode } from '@/lib/god-mode'
-import { BookOpen, Dices, Egg, Flame, Loader2, Lock, Sparkles, Unlock, X } from 'lucide-react'
+import { BookOpen, Check, Dices, Flame, Loader2, Lock, Pencil, Plus, RotateCcw, Sparkles, Unlock, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
-// Игрок сам вспоминает пары «русское — английское» и кормит ими лягушку, чтобы
-// та набрала сил сбежать от Оли до её прихода (локальная полночь игрока).
-// Выполненная дневная норма = побег, проваленная = «Лягушка погибла от кринжа».
-// Игра занимает весь экран (fullscreen) в стиле мультяшного болота-референса.
+// Игрок сам вспоминает пары и кормит ими лягушку, чтобы та набрала сил сбежать
+// от Оли до её прихода (локальная полночь игрока). Выполненная дневная норма =
+// побег, проваленная = «Лягушка погибла от кринжа».
+//
+// КОРМЛЕНИЕ ЧЕРЕЗ ОЧЕРЕДЬ: пара сдаётся мгновенно (без ожидания проверки) и
+// встаёт в список «проверяется…». Пока сервер проверяет слова (батчами, в фоне)
+// — игрок продолжает вводить новые пары. Правильные сами докармливают лягушку
+// (+2 XP), неправильные висят в списке с ошибкой и кнопкой «повторить».
+// Стороны пары в ЛЮБОМ порядке: «книга — book» или «book — книга» — раскладку
+// менять не нужно, сервер сам различает русский и изучаемый языки.
+//
+// ЛЯГУШКИ: у игрока их НЕСКОЛЬКО (по одной на язык) — переключатель в правом
+// верхнем углу, у каждой свой эмодзи/цвет иконки и флаг языка. Новая лягушка
+// заводится с выбором языка (английский/испанский/японский/немецкий/французский).
 
 // 'ritual' — обряд воскрешения: духи предлагают слова погибшего забега по одному.
 type Phase = 'loading' | 'error' | 'new' | 'game' | 'dead' | 'ritual'
@@ -79,8 +91,64 @@ function pickName(): string {
   return NAME_IDEAS[Math.floor(Math.random() * NAME_IDEAS.length)]
 }
 
+// ─── Браузерная проверка «недоступных» пар через Викисловарь ─────────────────
+// Когда сервер не смог проверить пару (LLM без токена + Викисловарь с сервера
+// недоступен), строка очереди получает статус DOWN. Тогда БРАУЗЕР сам достаёт
+// до открытого API Викисловаря (origin=*) и присылает вердикт на сервер.
+const CLIENT_WIKI_TIMEOUT_MS = 8_000
+
+async function browserWikiHasPage(host: string, title: string): Promise<boolean | null> {
+  try {
+    const url = `https://${host}/w/api.php?action=query&format=json&origin=*&redirects=1&titles=${encodeURIComponent(title)}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(CLIENT_WIKI_TIMEOUT_MS) })
+    if (!res.ok) return null
+    const data = (await res.json()) as { query?: { pages?: Record<string, { missing?: string; pageid?: number }> } }
+    const pages = Object.values(data.query?.pages ?? {})
+    if (pages.length === 0) return null
+    return pages.every((p) => !p.missing && (p.pageid ?? 0) > 0)
+  } catch {
+    return null
+  }
+}
+
+// Слово или словосочетание: страница целиком или все слова по отдельности
+async function browserWikiHasWord(host: string, text: string): Promise<boolean | null> {
+  const whole = await browserWikiHasPage(host, text)
+  if (whole !== null && whole) return true
+  if (whole === null) return null
+  const parts = text.split(/[ -]+/).filter((w) => w.length > 1)
+  if (parts.length <= 1) return whole
+  const checks = await Promise.all(parts.map((p) => browserWikiHasPage(host, p)))
+  if (checks.some((c) => c === null)) return null
+  return checks.every(Boolean)
+}
+
+// Проверка пары глазами браузера: true/false — вердикт, null — сеть моргнула
+async function browserValidatePair(ru: string, word: string, lang: string): Promise<boolean | null> {
+  const [ruOk, wordOk] = await Promise.all([
+    browserWikiHasWord('ru.wiktionary.org', ru),
+    browserWikiHasWord(`${lang}.wiktionary.org`, word),
+  ])
+  if (ruOk === null || wordOk === null) return null
+  return ruOk && wordOk
+}
+
 // Тёмная «панельная» тема референса: тёмно-синие панели со светлым контуром
 const PANEL = 'border bg-[#0a1523]/92 shadow-2xl backdrop-blur-md'
+
+// ─── Иконка лягушки: цветной кружок + эмодзи (кастомизация быстрого выбора) ──
+function FrogIcon({ emoji, color, size = 40, flag }: { emoji: string; color: string; size?: number; flag?: string }) {
+  return (
+    <span className="relative inline-grid shrink-0 place-items-center rounded-full border border-white/25 shadow-inner" style={{ backgroundColor: frogIconColor(color), width: size, height: size, fontSize: size * 0.55 }} aria-hidden>
+      {emoji}
+      {flag && (
+        <span className="absolute -bottom-1 -right-1 grid h-4 w-4 place-items-center rounded-full border border-white/40 bg-[#0a1523] text-[9px] leading-none">
+          {flag}
+        </span>
+      )}
+    </span>
+  )
+}
 
 // ─── Полный экран: каркас тёмной болотной темы ──────────────────────────────
 
@@ -166,9 +234,174 @@ function VocabPanel({
   )
 }
 
+// ─── Диалог «завести лягушку / настроить лягушку» ────────────────────────────
+// Один диалог на два режима: manageFrog=null — создание (имя + язык + эмодзи +
+// цвет), иначе — кастомизация существующей лягушки. Флаг языка и цвет кружка
+// позволяют с одного взгляда различать лягушек разных языков.
+
+function FrogManageDialog({
+  open,
+  frog, // null — создаем новую лягушку
+  busy,
+  name,
+  onName,
+  lang,
+  onLang,
+  emoji,
+  onEmoji,
+  color,
+  onColor,
+  onSubmit,
+  onCancel,
+}: {
+  open: boolean
+  frog: FrogSummary | null
+  busy: boolean
+  name: string
+  onName: (v: string) => void
+  lang: string
+  onLang: (v: string) => void
+  emoji: string
+  onEmoji: (v: string) => void
+  color: string
+  onColor: (v: string) => void
+  onSubmit: () => void
+  onCancel: () => void
+}) {
+  const target = frogLangByCode(lang)
+  return (
+    <AlertDialog open={open} onOpenChange={(v) => !v && onCancel()}>
+      <AlertDialogContent className="max-h-[90vh] max-w-md overflow-y-auto rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="flex items-center gap-2 text-amber-300">
+            <FrogIcon emoji={emoji} color={color} size={34} flag={target.flag} />
+            {frog ? `Настроить «${frog.frogName}»` : 'Завести новую лягушку'}
+          </AlertDialogTitle>
+          <AlertDialogDescription className="text-slate-300">
+            {frog
+              ? 'Имя, иконка и цвет — на твой вкус: так лягушек разных языков легко различать.'
+              : 'У тебя может быть несколько лягушек — по одной на язык. Каждая учит свой язык в своём темпе.'}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+
+        {/* Имя */}
+        <div className="space-y-1.5">
+          <label htmlFor="manage-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+            Имя лягушки
+          </label>
+          <div className="flex gap-2">
+            <Input
+              id="manage-frog-name"
+              value={name}
+              onChange={(e) => onName(e.target.value)}
+              maxLength={60}
+              placeholder="Например, Ква"
+              className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onName(pickName())}
+              className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+              aria-label="Случайное имя"
+              title="Случайное имя"
+            >
+              <Dices className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+
+        {/* Язык изучения */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">Язык изучения</span>
+          <div className="grid grid-cols-3 gap-1.5">
+            {FROG_LANGS.map((l) => (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => onLang(l.code)}
+                aria-pressed={lang === l.code}
+                title={l.name}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-xs font-black transition ${
+                  lang === l.code
+                    ? 'border-amber-300/70 bg-amber-400/15 text-amber-200'
+                    : 'border-slate-500/40 bg-slate-800/70 text-slate-300 hover:bg-slate-700/70'
+                }`}
+              >
+                <span aria-hidden className="text-base leading-none">{l.flag}</span>
+                {l.name}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Эмодзи иконки */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">Эмодзи на иконке</span>
+          <div className="flex flex-wrap gap-1.5">
+            {FROG_EMOJIS.map((e) => (
+              <button
+                key={e}
+                type="button"
+                onClick={() => onEmoji(e)}
+                aria-pressed={emoji === e}
+                aria-label={`Эмодзи ${e}`}
+                className={`grid h-9 w-9 place-items-center rounded-xl border text-lg transition ${
+                  emoji === e ? 'border-amber-300/70 bg-amber-400/15' : 'border-slate-500/40 bg-slate-800/70 hover:bg-slate-700/70'
+                }`}
+              >
+                {e}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Цвет кружка */}
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">Цвет иконки</span>
+          <div className="flex flex-wrap gap-1.5">
+            {FROG_COLORS.map((c) => (
+              <button
+                key={c.value || 'default'}
+                type="button"
+                onClick={() => onColor(c.value)}
+                aria-pressed={color === c.value}
+                title={c.label}
+                className={`h-9 w-9 rounded-xl border-2 transition ${color === c.value ? 'border-amber-300' : 'border-white/20 hover:border-white/50'}`}
+                style={{ backgroundColor: frogIconColor(c.value) }}
+              >
+                {color === c.value && <Check className="mx-auto h-4 w-4 text-white drop-shadow" aria-hidden />}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <AlertDialogFooter>
+          <AlertDialogCancel
+            disabled={busy}
+            className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
+          >
+            Отмена
+          </AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(e) => {
+              e.preventDefault() // диалог закрываем сами — после ответа сервера
+              onSubmit()
+            }}
+            disabled={busy || !name.trim()}
+            className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : frog ? 'Сохранить' : 'Завести лягушку'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const profile = usePlayer((s) => s.profile)
-  // God-режим: владелец (Li) может снять дневной лимит ПРАМО ЗДЕСЬ — раньше кнопка
+  // God-режим: владелец (Li) может снять дневной лимит ПРЯМО ЗДЕСЬ — раньше кнопка
   // жила только в god-панели профиля, и «снять блокировку по дням» казалось сломанным
   const auth = useAuthState((s) => s.auth)
   const godEnabled = useGodMode((s) => s.enabled)
@@ -185,15 +418,33 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const [ru, setRu] = useState('')
   const [en, setEn] = useState('')
   const [newName, setNewName] = useState(() => pickName())
+  // Язык и кастомизация лягушки на экране заведения (фаза new)
+  const [newLang, setNewLang] = useState('en')
+  const [newEmoji, setNewEmoji] = useState('🐸')
+  const [newColor, setNewColor] = useState('')
   // Оверлей успешного побега / нового дня (закрывается кнопкой)
   const [celebrate, setCelebrate] = useState<{ title: string; text: string } | null>(null)
   const [xpFloat, setXpFloat] = useState(0) // счётчик для анимации «+2 XP»
   const [countdown, setCountdown] = useState<number | null>(null)
   const [dictOpen, setDictOpen] = useState(false)
   const [runError, setRunError] = useState('') // ошибка старта забега (экран new/dead)
-  // Диалог «новая лягушка»: бросить живую лягушку и завести новую (force-рестарт)
-  const [newFrogOpen, setNewFrogOpen] = useState(false)
-  const [newFrogName, setNewFrogName] = useState(() => pickName())
+  // ── Лягушки (переключатель + создание + кастомизация) ──
+  const [frogs, setFrogs] = useState<FrogSummary[] | null>(null)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [manageOpen, setManageOpen] = useState(false)
+  const [manageFrog, setManageFrog] = useState<FrogSummary | null>(null) // null — создание
+  const [manageName, setManageName] = useState(() => pickName())
+  const [manageLang, setManageLang] = useState('en')
+  const [manageEmoji, setManageEmoji] = useState('🐸')
+  const [manageColor, setManageColor] = useState('')
+  const [manageBusy, setManageBusy] = useState(false)
+  // Рестарт погибшей лягушки: новое имя (спросим в диалоге)
+  const [restartOpen, setRestartOpen] = useState(false)
+  const [restartName, setRestartName] = useState(() => pickName())
+  // ── Очередь проверки слов ──
+  const [checks, setChecks] = useState<FrogCheckDto[]>([])
+  const hiddenCheckIdsRef = useRef<Set<string>>(new Set())
+  const celebratedRef = useRef<Set<string>>(new Set())
   // ── Обряд воскрешения ──
   const [ritualBusy, setRitualBusy] = useState(false)
   const [ritualAnswer, setRitualAnswer] = useState('')
@@ -211,11 +462,24 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
   const tzOffset = useMemo(() => (typeof window === 'undefined' ? 0 : new Date().getTimezoneOffset()), [])
 
-  // ── Загрузка состояния ─────────────────────────────────────────────────────
-  const loadState = useCallback(async (): Promise<'ok' | 'fail'> => {
+  // ── Список лягушек (переключатель) ─────────────────────────────────────────
+  const loadFrogs = useCallback(async (): Promise<FrogSummary[] | null> => {
+    try {
+      const res = await api.getFrogList(profile.id)
+      if (!mountedRef.current) return null
+      setFrogs(res.frogs)
+      return res.frogs
+    } catch {
+      return null
+    }
+  }, [profile.id])
+
+  // ── Загрузка состояния (активная лягушка — из localStorage) ────────────────
+  const loadState = useCallback(async (forceFrogId?: string): Promise<'ok' | 'fail'> => {
     try {
       const res = await api.getFrogState({
         playerId: profile.id,
+        frogId: forceFrogId ?? getActiveFrogId(profile.id),
         name: profile.name,
         avatar: profile.avatar,
         tzOffset,
@@ -223,6 +487,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       if (!mountedRef.current) return 'ok'
       applyServerStats(res.stats)
       setState(res.state)
+      // Запоминаем активную лягушку: сервер мог откатиться на первую (frogId устарел)
+      if (res.state.exists) setActiveFrogId(profile.id, res.state.frogId)
       // Глобальный статус лягушки (значок «Побега» на панели задач) обновляется из игры мгновенно
       useFrogStatus.getState().setState(res.state)
       if (!res.state.exists) {
@@ -264,6 +530,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
   useEffect(() => {
     void loadState()
+    void loadFrogs()
+  }, [loadState, loadFrogs])
+
+  // ── Переключение лягушки ───────────────────────────────────────────────────
+  const switchFrog = useCallback(async (frogId: string) => {
+    setSwitcherOpen(false)
+    setChecks([]) // очередь у каждой лягушки своя
+    hiddenCheckIdsRef.current = new Set()
+    celebratedRef.current = new Set()
+    setBubble({ text: 'Прыг-скок… лягушка пробирается сквозь болота…', tone: 'info' })
+    await loadState(frogId)
   }, [loadState])
 
   // ── God: снять/вернуть дневной лимит своей лягушки прямо из игры ───────────
@@ -272,7 +549,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     setGodBusy(true)
     const unlocking = !state.godUnlocked
     try {
-      const res = await api.godFrogAction({ targetPlayerId: profile.id, action: unlocking ? 'unlock' : 'lock' })
+      const res = await api.godFrogAction({ targetPlayerId: profile.id, action: unlocking ? 'unlock' : 'lock', frogId: state.frogId })
       if (!mountedRef.current) return
       setState(res.state)
       useFrogStatus.getState().setState(res.state)
@@ -312,49 +589,156 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // Возврат на вкладку: свежее состояние (за ночь лягушка могла сбежать или погибнуть)
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && phase !== 'loading') void loadState()
+      if (document.visibilityState === 'visible' && phase !== 'loading') {
+        void loadState()
+        void loadFrogs()
+      }
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [loadState, phase])
+  }, [loadState, loadFrogs, phase])
 
-  // ── Создание забега (новая лягушка или рестарт после смерти) ───────────────
-  // opts.force — бросить живую лягушку и завести новую: сервер завершит забег
-  // как смерть (+1), дни и словарь сбросятся, рекорды останутся.
-  const startRun = useCallback(async (opts?: { force?: boolean; frogName?: string }) => {
+  // ── Очередь проверки слов: слияние статусов полла ──────────────────────────
+  const mergeChecks = useCallback((incoming: FrogCheckDto[]) => {
+    for (const c of incoming) {
+      if (c.status === 'VALID' && !celebratedRef.current.has(c.id)) {
+        // Слово принято: лягушка сыта, XP начислен сервером — празднуем
+        celebratedRef.current.add(c.id)
+        sfx.correct()
+        setXpFloat((v) => v + 1)
+        // Через пару секунд строка «✓ съедено» исчезает из списка очереди
+        window.setTimeout(() => {
+          hiddenCheckIdsRef.current.add(c.id)
+          setChecks((cur) => cur.filter((x) => x.id !== c.id))
+        }, 2500)
+      }
+    }
+    setChecks(incoming.filter((c) => !hiddenCheckIdsRef.current.has(c.id)))
+  }, [])
+
+  const dismissCheck = useCallback((id: string) => {
+    hiddenCheckIdsRef.current.add(id)
+    setChecks((cur) => cur.filter((c) => c.id !== id))
+  }, [])
+
+  // Верификация «DOWN»-пар глазами браузера: сервер не смог (нет LLM/сети с
+  // сервера) — браузер проверяет Викисловарь сам и присылает вердикт.
+  const clientVerifiedRef = useRef<Set<string>>(new Set())
+  const verifyDownChecks = useCallback(async (list: FrogCheckDto[]) => {
+    const down = list.filter((c) => c.status === 'DOWN' && !clientVerifiedRef.current.has(c.id))
+    if (down.length === 0) return
+    for (const c of down) {
+      clientVerifiedRef.current.add(c.id)
+      try {
+        const verdict = await browserValidatePair(c.ru, c.word, frogLangByCode(state?.lang ?? 'en').code)
+        if (verdict === null) {
+          // Сеть моргнула — оставляем шанс следующей попытке
+          clientVerifiedRef.current.delete(c.id)
+          continue
+        }
+        const res = await api.frogCheckVerdict({ playerId: profile.id, checkId: c.id, exists: verdict })
+        if (res.status === 'VALID') {
+          sfx.correct()
+          setXpFloat((v) => v + 1)
+          window.setTimeout(() => {
+            hiddenCheckIdsRef.current.add(c.id)
+            setChecks((cur) => cur.filter((x) => x.id !== c.id))
+          }, 2500)
+        }
+      } catch {
+        // сервер не принял вердикт — строка останется с ошибкой
+      }
+    }
+  }, [profile.id, state?.lang])
+
+  // Как только в очереди появился DOWN — проверяем его браузером
+  useEffect(() => {
+    if (checks.some((c) => c.status === 'DOWN')) void verifyDownChecks(checks)
+  }, [checks, verifyDownChecks])
+
+  // ── Сдача пар в очередь ────────────────────────────────────────────────────
+  const submitPairs = useCallback(async (pairs: { a: string; b: string }[], opts?: { keepFields?: boolean }) => {
+    if (!state?.frogId || busy) return
     setBusy(true)
-    setRunError('')
+    setBubble({ text: 'Слова в очереди — лягушка попробует их сейчас…', tone: 'info' })
     try {
-      const res = await api.createFrogRun({
+      const res = await api.submitFrogFeed({
         playerId: profile.id,
-        frogName: opts?.frogName ?? newName,
-        force: opts?.force === true ? true : undefined,
+        frogId: state.frogId,
+        pairs,
         tzOffset,
         name: profile.name,
         avatar: profile.avatar,
       })
       if (!mountedRef.current) return
-      applyServerStats(res.stats)
-      setState(res.state)
-      useFrogStatus.getState().setState(res.state)
-      setPhase('game')
-      setCelebrate(null)
-      setNewFrogOpen(false)
-      sfx.start()
-      setBubble({
-        text: opts?.force
-          ? `Привет! Я — ${res.state.frogName}. Новый забег — новые слова! Покормите меня, и я сбегу от Оли.`
-          : `Привет! Я — ${res.state.frogName}. Покормите меня словами, и я сбегу от Оли!`,
-        tone: 'info',
-      })
-    } catch (e) {
-      if (mountedRef.current) {
-        setRunError(e instanceof Error ? e.message : 'Не удалось начать забег')
+      if (res.stats) applyServerStats(res.stats)
+      if (res.state) {
+        setState(res.state)
+        useFrogStatus.getState().setState(res.state)
       }
+      mergeChecks(res.queued)
+      if (res.rejected.length > 0) {
+        sfx.wrong()
+        setBubble({ text: res.rejected[0].message, tone: 'warn' })
+        if (res.queued.length > 0 && opts?.keepFields !== true) {
+          setRu('')
+          setEn('')
+        }
+      } else if (res.queued.length > 0) {
+        if (opts?.keepFields !== true) {
+          setRu('')
+          setEn('')
+        }
+        setBubble({ text: res.message, tone: 'info' })
+        window.setTimeout(() => ruRef.current?.focus(), 30)
+      }
+    } catch (e) {
+      if (!mountedRef.current) return
+      setBubble({ text: e instanceof Error ? e.message : 'Не получилось скормить слова. Попробуй ещё раз.', tone: 'warn' })
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [profile.id, profile.name, profile.avatar, newName, tzOffset])
+  }, [busy, mergeChecks, profile.avatar, profile.id, profile.name, state?.frogId, tzOffset])
+
+  // Полл очереди: пока есть непроверенные пары — каждые 2 секунды статусы +
+  // свежее состояние (воркер докармливает лягушку, счётчики растут сами).
+  const pendingCount = checks.filter((c) => c.status === 'PENDING' || c.status === 'CHECKING').length
+  useEffect(() => {
+    if (phase !== 'game' || pendingCount === 0 || !state?.frogId) return
+    let alive = true
+    const poll = async () => {
+      try {
+        const res = await api.pollFrogFeed(profile.id, state.frogId, tzOffset)
+        if (!alive || !mountedRef.current) return
+        if (res.stats) applyServerStats(res.stats)
+        if (res.state) {
+          setState(res.state)
+          useFrogStatus.getState().setState(res.state)
+          if (!res.state.alive) {
+            // Лягушка погибла, пока слова лежали в очереди — вернёмся на экран смерти
+            setPhase('dead')
+            setChecks([])
+            return
+          }
+        }
+        mergeChecks(res.checks)
+      } catch {
+        // сеть моргнула — следующий тик повторит
+      }
+    }
+    const timer = window.setInterval(() => void poll(), 2000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [phase, pendingCount, state?.frogId, profile.id, tzOffset, mergeChecks])
+
+  // Повторить отклонённую пару (слово не существует / проверка недоступна / …)
+  const retryCheck = useCallback((c: FrogCheckDto) => {
+    hiddenCheckIdsRef.current.add(c.id)
+    setChecks((cur) => cur.filter((x) => x.id !== c.id))
+    void submitPairs([{ a: c.ru, b: c.word }])
+  }, [submitPairs])
 
   // ── Обряд воскрешения: результат (звуки, переходы фаз, реплика духов) ──────
   const applyRitualResult = useCallback(
@@ -413,6 +797,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       try {
         const res = await api.frogRitual({
           playerId: profile.id,
+          frogId: state?.frogId,
           action,
           answer,
           tzOffset,
@@ -434,7 +819,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         if (mountedRef.current) setRitualBusy(false)
       }
     },
-    [ritualBusy, profile.id, profile.name, profile.avatar, tzOffset, applyRitualResult],
+    [ritualBusy, profile.id, profile.name, profile.avatar, tzOffset, applyRitualResult, state?.frogId],
   )
 
   // Страховка: фаза «ritual» без активного обряда на сервере — вернуться к экрану смерти
@@ -442,81 +827,117 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     if (phase === 'ritual' && state && !state.ritual?.active) setPhase('dead')
   }, [phase, state])
 
-  // ── Кормление ──────────────────────────────────────────────────────────────
-  const feed = useCallback(async () => {
-    if (busy) return
-    const ruWord = ru.trim()
-    const enWord = en.trim()
-    if (!ruWord || !enWord) {
-      setBubble({ text: 'Напиши оба слова: русское и английское.', tone: 'warn' })
+  // ── Создание лягушки (новая или рестарт погибшей) ──────────────────────────
+  const createFrog = useCallback(async (opts: {
+    frogId?: string // рестарт конкретной лягушки (после смерти)
+    force?: boolean
+    frogName: string
+    lang: string
+    emoji: string
+    color: string
+  }) => {
+    setManageBusy(true)
+    setRunError('')
+    try {
+      const res = await api.createFrogRun({
+        playerId: profile.id,
+        frogName: opts.frogName,
+        lang: opts.lang,
+        emoji: opts.emoji,
+        color: opts.color,
+        frogId: opts.frogId,
+        force: opts.force,
+        tzOffset,
+        name: profile.name,
+        avatar: profile.avatar,
+      })
+      if (!mountedRef.current) return
+      applyServerStats(res.stats)
+      setState(res.state)
+      setActiveFrogId(profile.id, res.state.frogId)
+      useFrogStatus.getState().setState(res.state)
+      setPhase('game')
+      setCelebrate(null)
+      setManageOpen(false)
+      setRestartOpen(false)
+      setChecks([])
+      hiddenCheckIdsRef.current = new Set()
+      celebratedRef.current = new Set()
+      sfx.start()
+      setBubble({
+        text: opts.frogId
+          ? `Привет! Я снова — ${res.state.frogName}. Новый забег — новые слова! Покормите меня, и я сбегу от Оли.`
+          : `Привет! Я — ${res.state.frogName}. Покормите меня словами, и я сбегу от Оли!`,
+        tone: 'info',
+      })
+      void loadFrogs()
+    } catch (e) {
+      if (mountedRef.current) {
+        setRunError(e instanceof Error ? e.message : 'Не удалось начать забег')
+      }
+    } finally {
+      if (mountedRef.current) setManageBusy(false)
+    }
+  }, [profile.id, profile.name, profile.avatar, tzOffset, loadFrogs])
+
+  // Кастомизация существующей лягушки (из переключателя)
+  const customizeFrog = useCallback(async () => {
+    if (!manageFrog) return
+    setManageBusy(true)
+    try {
+      const res = await api.customizeFrog({
+        playerId: profile.id,
+        frogId: manageFrog.frogId,
+        frogName: manageName,
+        emoji: manageEmoji,
+        color: manageColor,
+      })
+      if (!mountedRef.current) return
+      setManageOpen(false)
+      setFrogs((cur) => (cur ? cur.map((f) => (f.frogId === res.frog.frogId ? { ...f, ...res.frog } : f)) : cur))
+      // Если настроили активную лягушку — обновим её в текущем состоянии
+      setState((cur) =>
+        cur && cur.frogId === res.frog.frogId
+          ? { ...cur, frogName: res.frog.frogName, emoji: res.frog.emoji, color: res.frog.color, lang: res.frog.lang }
+          : cur,
+      )
+      const statusCur = useFrogStatus.getState().state
+      if (statusCur && statusCur.frogId === res.frog.frogId) {
+        useFrogStatus.getState().setState({
+          ...statusCur,
+          frogName: res.frog.frogName,
+          emoji: res.frog.emoji,
+          color: res.frog.color,
+          lang: res.frog.lang,
+        })
+      }
+      sfx.correct()
+    } catch (e) {
+      if (mountedRef.current) {
+        setBubble({ text: e instanceof Error ? e.message : 'Не удалось настроить лягушку', tone: 'warn' })
+      }
+    } finally {
+      if (mountedRef.current) setManageBusy(false)
+    }
+  }, [manageFrog, manageName, manageEmoji, manageColor, profile.id])
+
+  // ── Кормление: ввод пары (стороны в любом порядке) ─────────────────────────
+  const feed = useCallback(() => {
+    const a = ru.trim()
+    const b = en.trim()
+    if (!a || !b) {
+      setBubble({ text: 'Напиши оба слова: русское и на языке лягушки.', tone: 'warn' })
       return
     }
-    setBusy(true)
-    setBubble({ text: 'Лягушка пробует слово…', tone: 'info' })
-    try {
-      const res = await api.feedFrog({ playerId: profile.id, ru: ruWord, en: enWord, tzOffset, name: profile.name, avatar: profile.avatar })
-      if (!mountedRef.current) return
-      if (res.stats) applyServerStats(res.stats)
-      if (res.state) {
-        setState(res.state)
-        // Значок на панели задач: сытая жаба/надгробие меняются сразу после кормления
-        useFrogStatus.getState().setState(res.state)
-      }
-      applyFeedResult(res.status, res.message, res.state)
-    } catch (e) {
-      if (!mountedRef.current) return
-      setBubble({ text: e instanceof Error ? e.message : 'Не получилось покормить лягушку. Попробуй ещё раз.', tone: 'warn' })
-    } finally {
-      if (mountedRef.current) setBusy(false)
-    }
-  }, [busy, en, profile.avatar, profile.id, profile.name, ru, tzOffset])
-
-  // Результат кормления. Подсказки перевода НЕТ: игрок должен вспомнить сам.
-  const applyFeedResult = useCallback(
-    (status: FrogFeedStatus, message: string, nextState: FrogStateDto | null) => {
-      switch (status) {
-        case 'FED': {
-          sfx.correct()
-          setRu('')
-          setEn('')
-          setXpFloat((v) => v + 1)
-          setBubble({ text: message, tone: 'good' })
-          const done = nextState?.rationDone ?? false
-          if (done && nextState) {
-            sfx.finish()
-            setCelebrate({
-              title: `${nextState.frogName} сбежала от Оли!`,
-              text: `Дневная норма выполнена (${nextState.fedToday} из ${nextState.dailyNorm}). Норма на следующий день: ${frogNormForDay(nextState.dayNumber + 1)} ${pluralRu(frogNormForDay(nextState.dayNumber + 1), ['слово', 'слова', 'слов'])}.`,
-            })
-          } else {
-            window.setTimeout(() => ruRef.current?.focus(), 30)
-          }
-          break
-        }
-        case 'REPEAT':
-        case 'INVALID_WORD':
-        case 'BAD_PAIR':
-        case 'JUNK':
-        case 'VALIDATION_DOWN':
-        case 'RATION_DONE':
-        case 'DEAD': {
-          sfx.wrong()
-          setBubble({ text: message, tone: status === 'RATION_DONE' || status === 'DEAD' ? 'info' : 'warn' })
-          if (status === 'DEAD') setPhase('dead')
-          break
-        }
-        default:
-          setBubble({ text: message, tone: 'info' })
-      }
-    },
-    [],
-  )
+    void submitPairs([{ a, b }])
+  }, [ru, en, submitPairs])
 
   // ── Эволюция и производные значения ────────────────────────────────────────
   const stageInfo = state ? frogStageOf(state.totalWords) : null
   const evo = state ? frogEvolutionProgress(state.totalWords) : null
   const maxStep = FROG_EVOLUTION_STEPS[FROG_EVOLUTION_STEPS.length - 1]
   const vocab = state?.fedWords ?? []
+  const activeLang = frogLangByCode(state?.lang ?? newLang)
 
   // ── Экран ошибки ───────────────────────────────────────────────────────────
   if (phase === 'loading') {
@@ -551,7 +972,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     const ritual = state.ritual
     const current = ritual.current
     const remaining = Math.max(0, ritual.total - ritual.asked)
-    const ruToEn = current?.dir !== 'EN2RU'
+    const ruToTarget = current?.dir !== 'EN2RU'
     return (
       <FullScreen
         scene={
@@ -589,13 +1010,13 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
             {current ? (
               <>
-                {/* Текущее слово: то русское (вводим английский), то английское (вводим русский) */}
+                {/* Текущее слово: то русское (вводим перевод), то иностранное (вводим русский) */}
                 <div className="mt-4 rounded-xl border border-purple-300/30 bg-purple-500/10 px-4 py-3 text-center">
                   <p className="text-[11px] font-bold uppercase tracking-wide text-purple-200/90">
-                    {ruToEn ? 'Переведи на английский:' : 'Переведи на русский:'}
+                    {ruToTarget ? `Переведи ${activeLang.nameIn}:` : 'Переведи на русский:'}
                   </p>
                   <p className="frog-timer-glow mt-1 break-words text-2xl font-black text-white sm:text-3xl">
-                    {ruToEn ? current.ru : current.en}
+                    {ruToTarget ? current.ru : current.en}
                   </p>
                 </div>
                 <div className="mt-3">
@@ -611,7 +1032,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && ritualAnswer.trim()) void ritualAct('answer', ritualAnswer.trim())
                     }}
-                    placeholder={ruToEn ? 'английский перевод' : 'русский перевод'}
+                    placeholder={ruToTarget ? `перевод ${activeLang.nameIn}` : 'русский перевод'}
                     className="h-12 border-purple-300/40 bg-slate-800/80 text-lg text-white placeholder:text-slate-500"
                     autoComplete="off"
                   />
@@ -663,6 +1084,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     const dead = phase === 'dead'
     const nextEvoAt = dead && state ? frogEvolutionProgress(state.totalWords).nextAt : null
     const evoLeft = dead && state && nextEvoAt ? nextEvoAt - state.totalWords : 0
+    const otherFrogs = (frogs ?? []).filter((f) => !dead || f.frogId !== state?.frogId)
     return (
       <FullScreen
         scene={
@@ -736,56 +1158,152 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                     ОБРЯД ВОСКРЕШЕНИЯ
                   </Button>
                 )}
+                {/* Рестарт этой лягушки: новое имя в диалоге */}
+                <Button
+                  onClick={() => {
+                    setRestartName(pickName())
+                    setRestartOpen(true)
+                  }}
+                  disabled={busy || ritualBusy}
+                  className="mt-2 h-12 w-full bg-gradient-to-b from-sky-400 to-cyan-600 text-base font-black tracking-wide text-white shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:from-sky-300 hover:to-cyan-500 disabled:opacity-50"
+                >
+                  НАЧАТЬ ЗАНОВО
+                </Button>
+                {runError && <p className="mt-2 text-center text-sm font-bold text-red-300">{runError}</p>}
+                {/* Другие лягушки: переключиться, не рестартуя эту */}
+                {otherFrogs.length > 0 && (
+                  <div className="mt-3 border-t border-slate-400/20 pt-3">
+                    <p className="mb-1.5 text-center text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                      Или прыгни к другой лягушке
+                    </p>
+                    <div className="flex flex-wrap justify-center gap-1.5">
+                      {otherFrogs.map((f) => (
+                        <button
+                          key={f.frogId}
+                          type="button"
+                          onClick={() => void switchFrog(f.frogId)}
+                          className="flex items-center gap-1.5 rounded-full border border-slate-500/40 bg-slate-800/70 px-2.5 py-1 text-xs font-bold text-slate-200 transition hover:bg-slate-700/70"
+                          title={`${f.frogName} · ${frogLangByCode(f.lang).name}${f.alive ? '' : ' · погибла'}`}
+                        >
+                          <FrogIcon emoji={f.emoji} color={f.color} size={22} />
+                          <span className="max-w-[120px] truncate">{f.frogName}</span>
+                          <span aria-hidden>{frogLangByCode(f.lang).flag}</span>
+                          {!f.alive && <span aria-hidden>⚰️</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <>
                 <h1 className="text-center text-2xl font-black text-amber-300 sm:text-3xl">🐸 Заведи лягушку</h1>
                 <ul className="mt-3 space-y-1.5 text-[13px] leading-relaxed text-slate-300">
-                  <li>🐸 Ты сам вспоминаешь пару: слово на русском и его перевод на английский.</li>
+                  <li>🐸 Ты сам вспоминаешь пару: слово на русском и его перевод {activeLang.nameIn}.</li>
+                  <li>🔤 Порядок не важен: «книга — book» или «book — книга» — раскладку менять не нужно.</li>
                   <li>⏰ Один таймер — до прихода Оли (полночь по твоим часам). Думай в своём темпе.</li>
                   <li>📈 Норма 1-го дня: {frogNormForDay(1)} слов, каждый следующий день — на 1 больше.</li>
                   <li>💀 Не успеешь до прихода Оли — лягушка погибнет от кринжа, и всё начнётся заново.</li>
                   <li>✨ За каждое слово: +{FROG_XP_PER_WORD} XP. На брейкпоинтах лягушка эволюционирует.</li>
+                  <li>🌍 Лягушек может быть несколько — по одной на язык (переключатель в игре).</li>
                 </ul>
               </>
             )}
 
-            <div className="mt-4">
-              <label htmlFor="frog-name" className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-400">
-                Имя лягушки
-              </label>
-              <div className="flex gap-2">
-                <Input
-                  id="frog-name"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  maxLength={60}
-                  placeholder="Например, Ква"
-                  className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !busy) void startRun()
-                  }}
-                />
+            {!dead && (
+              <>
+                {/* Выбор языка (только при заведении новой лягушки) */}
+                <div className="mt-4">
+                  <span className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Язык изучения
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5">
+                    {FROG_LANGS.map((l) => (
+                      <button
+                        key={l.code}
+                        type="button"
+                        onClick={() => setNewLang(l.code)}
+                        aria-pressed={newLang === l.code}
+                        title={l.name}
+                        className={`flex flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-2 text-[11px] font-black transition ${
+                          newLang === l.code
+                            ? 'border-amber-300/70 bg-amber-400/15 text-amber-200'
+                            : 'border-slate-500/40 bg-slate-800/70 text-slate-300 hover:bg-slate-700/70'
+                        }`}
+                      >
+                        <span aria-hidden className="text-lg leading-none">{l.flag}</span>
+                        {l.name}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-3">
+                  <label htmlFor="frog-name" className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-slate-400">
+                    Имя лягушки
+                  </label>
+                  <div className="flex gap-2">
+                    <Input
+                      id="frog-name"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      maxLength={60}
+                      placeholder="Например, Ква"
+                      className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !busy) void createFrog({ frogName: newName, lang: newLang, emoji: newEmoji, color: newColor })
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setNewName(pickName())}
+                      className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+                      aria-label="Случайное имя"
+                      title="Случайное имя"
+                    >
+                      <Dices className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+                {/* Кастомизация: эмодзи + цвет (в свернутых рядах) */}
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  {FROG_EMOJIS.slice(0, 6).map((e) => (
+                    <button
+                      key={e}
+                      type="button"
+                      onClick={() => setNewEmoji(e)}
+                      aria-pressed={newEmoji === e}
+                      aria-label={`Эмодзи ${e}`}
+                      className={`grid h-8 w-8 place-items-center rounded-lg border text-base transition ${
+                        newEmoji === e ? 'border-amber-300/70 bg-amber-400/15' : 'border-slate-500/40 bg-slate-800/70 hover:bg-slate-700/70'
+                      }`}
+                    >
+                      {e}
+                    </button>
+                  ))}
+                  <span className="mx-1 h-6 w-px bg-slate-500/40" aria-hidden />
+                  {FROG_COLORS.map((c) => (
+                    <button
+                      key={c.value || 'default'}
+                      type="button"
+                      onClick={() => setNewColor(c.value)}
+                      aria-pressed={newColor === c.value}
+                      title={c.label}
+                      className={`h-7 w-7 rounded-lg border-2 transition ${newColor === c.value ? 'border-amber-300' : 'border-white/20 hover:border-white/50'}`}
+                      style={{ backgroundColor: frogIconColor(c.value) }}
+                    />
+                  ))}
+                </div>
                 <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setNewName(pickName())}
-                  className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
-                  aria-label="Случайное имя"
-                  title="Случайное имя"
+                  onClick={() => void createFrog({ frogName: newName, lang: newLang, emoji: newEmoji, color: newColor })}
+                  disabled={busy || !newName.trim()}
+                  className="mt-4 h-12 w-full bg-gradient-to-b from-sky-400 to-cyan-600 text-lg font-black tracking-wide text-white shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:from-sky-300 hover:to-cyan-500"
                 >
-                  <Dices className="h-4 w-4" />
+                  {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : 'Начать забег'}
                 </Button>
-              </div>
-            </div>
-            <Button
-              onClick={() => void startRun()}
-              disabled={busy || !newName.trim()}
-              className="mt-4 h-12 w-full bg-gradient-to-b from-sky-400 to-cyan-600 text-lg font-black tracking-wide text-white shadow-[0_0_24px_rgba(34,211,238,0.35)] hover:from-sky-300 hover:to-cyan-500"
-            >
-              {busy ? <Loader2 className="h-5 w-5 animate-spin" /> : dead ? 'НАЧАТЬ ЗАНОВО' : 'Начать забег'}
-            </Button>
-            {runError && <p className="mt-2 text-center text-sm font-bold text-red-300">{runError}</p>}
+                {runError && <p className="mt-2 text-center text-sm font-bold text-red-300">{runError}</p>}
+              </>
+            )}
             {dead && onExitMenu && (
               <Button
                 variant="outline"
@@ -849,18 +1367,28 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           </span>
         </button>
 
-        {/* Новая лягушка: бросить текущий забег и завести нового питомца (на всех экранах) */}
+        {/* Переключатель лягушек: эмодзи активной лягушки на её цвете + флаг языка */}
         <button
           type="button"
           onClick={() => {
-            setNewFrogName(pickName())
-            setNewFrogOpen(true)
+            setSwitcherOpen((v) => !v)
+            void loadFrogs()
           }}
-          aria-label="Завести новую лягушку"
-          title="Завести новую лягушку"
-          className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl border-slate-400/30 text-slate-200 hover:bg-slate-700/50 sm:order-last ${PANEL}`}
+          aria-label="Переключить лягушку"
+          title={`Лягушки (${frogs?.length ?? 1}) — переключить или завести новую`}
+          className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl border-slate-400/30 sm:order-last ${PANEL}`}
         >
-          <Egg className="h-5 w-5" />
+          <span className="grid place-items-center rounded-full text-lg" style={{ backgroundColor: frogIconColor(state.color), width: 30, height: 30 }}>
+            {state.emoji}
+          </span>
+          <span className="absolute -bottom-1 -right-1 grid h-5 w-5 place-items-center rounded-full border border-white/30 bg-[#0a1523] text-[10px]">
+            {activeLang.flag}
+          </span>
+          {(frogs?.length ?? 0) > 1 && (
+            <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-emerald-500 px-1 text-[9px] font-black text-white">
+              {frogs!.length}
+            </span>
+          )}
         </button>
 
         {/* God-режим: снять/вернуть дневной лимит своей лягушки — кнопка прямо в игре,
@@ -928,6 +1456,107 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
       </div>
 
+      {/* ── Панель переключения лягушек ── */}
+      {switcherOpen && (
+        <div className="fixed inset-0 z-50">
+          <button
+            type="button"
+            aria-label="Закрыть выбор лягушки"
+            className="absolute inset-0 h-full w-full cursor-default bg-black/50"
+            onClick={() => setSwitcherOpen(false)}
+          />
+          <div
+            role="dialog"
+            aria-label="Мои лягушки"
+            className={`frog-panel-in absolute right-3 top-16 z-10 w-[92vw] max-w-sm rounded-2xl border-slate-400/30 p-3 sm:right-4 sm:top-20 ${PANEL}`}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-black text-white">
+                🐸 Мои лягушки
+                <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold">{frogs?.length ?? 1}</span>
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSwitcherOpen(false)}
+                aria-label="Закрыть"
+                className="grid h-7 w-7 place-items-center rounded-lg border border-slate-400/30 text-slate-300 hover:bg-slate-700/60"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="nice-scroll max-h-[46vh] overflow-y-auto pr-1">
+              {(frogs ?? []).map((f) => {
+                const fl = frogLangByCode(f.lang)
+                const isActive = f.frogId === state.frogId
+                return (
+                  <div
+                    key={f.frogId}
+                    className={`mb-1.5 flex items-center gap-2 rounded-xl border px-2.5 py-2 transition ${
+                      isActive ? 'border-emerald-400/50 bg-emerald-500/10' : 'border-slate-400/15 bg-slate-800/70 hover:bg-slate-700/60'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void switchFrog(f.frogId)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      aria-label={`Переключиться на ${f.frogName}`}
+                    >
+                      <FrogIcon emoji={f.emoji} color={f.color} size={36} flag={fl.flag} />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-black text-white">{f.frogName}</span>
+                          {isActive && <span className="shrink-0 rounded-full bg-emerald-500 px-1.5 text-[9px] font-black text-white">здесь</span>}
+                          {!f.alive && <span className="shrink-0 text-[10px]" title="Погибла — нужен рестарт или обряд">⚰️</span>}
+                        </span>
+                        <span className="block truncate text-[11px] font-bold text-slate-400">
+                          {fl.flag} {fl.name} · день {f.dayNumber} · {f.totalWords} слов
+                        </span>
+                      </span>
+                    </button>
+                    {/* Кастомизация: имя/эмодзи/цвет */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setManageFrog(f)
+                        setManageName(f.frogName)
+                        setManageLang(f.lang)
+                        setManageEmoji(f.emoji)
+                        setManageColor(f.color)
+                        setSwitcherOpen(false)
+                        setManageOpen(true)
+                      }}
+                      aria-label={`Настроить ${f.frogName}`}
+                      title="Имя, эмодзи и цвет иконки"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-400/30 text-slate-300 transition hover:bg-slate-600/60"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            {/* Новая лягушка: свой язык + своя иконка */}
+            <Button
+              onClick={() => {
+                setManageFrog(null)
+                setManageName(pickName())
+                setManageLang('en')
+                setManageEmoji('🐸')
+                setManageColor('')
+                setSwitcherOpen(false)
+                setManageOpen(true)
+              }}
+              className="mt-2 h-10 w-full bg-gradient-to-b from-emerald-500 to-emerald-700 font-black text-white hover:from-emerald-400 hover:to-emerald-600"
+            >
+              <Plus className="mr-1.5 h-4 w-4" /> Новая лягушка (свой язык)
+            </Button>
+            <p className="mt-1.5 text-center text-[10px] leading-relaxed text-slate-400">
+              У каждой лягушки свой язык и свой забег: слова, дни и нормы не смешиваются.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* ── Словарный запас: сайдбар (lg) ── */}
       <aside
         aria-label="Словарный запас"
@@ -936,7 +1565,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         <VocabPanel vocab={vocab} totalWords={state.totalWords} bestTotalWords={state.bestTotalWords} escapes={state.escapes} />
       </aside>
 
-      {/* ── Низ: реплика лягушки + ввод пары ── */}
+      {/* ── Низ: реплика лягушки + очередь проверки + ввод пары ── */}
       <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col items-center gap-2 px-3 pb-[calc(64px+env(safe-area-inset-bottom))] sm:px-4 lg:right-[324px]">
         <div aria-live="polite" className="w-full max-w-2xl">
           {bubble && (
@@ -947,11 +1576,73 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
 
         <div className={`w-full max-w-2xl rounded-2xl border-slate-400/30 p-3 ${PANEL}`}>
-          {/* Сначала оба поля, потом кнопка */}
+          {/* Очередь проверки слов: ждуны + ошибки (появляются сразу после отправки) */}
+          {checks.length > 0 && (
+            <div className="nice-scroll mb-2.5 max-h-36 overflow-y-auto rounded-xl border border-slate-500/30 bg-slate-900/60 p-1.5" aria-live="polite" aria-label="Очередь проверки слов">
+              {checks.map((c) => {
+                const pending = c.status === 'PENDING' || c.status === 'CHECKING'
+                const failed = c.status === 'DUPLICATE' || c.status === 'INVALID' || c.status === 'BAD_PAIR' || c.status === 'JUNK' || c.status === 'DOWN'
+                return (
+                  <div
+                    key={c.id}
+                    className={`mb-1 flex items-center gap-2 rounded-lg border px-2 py-1.5 text-xs ${
+                      c.status === 'VALID'
+                        ? 'border-emerald-400/40 bg-emerald-500/10'
+                        : failed
+                          ? 'border-red-400/40 bg-red-500/10'
+                          : 'border-slate-400/20 bg-slate-800/70'
+                    }`}
+                  >
+                    {pending && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" aria-hidden />}
+                    {c.status === 'VALID' && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden />}
+                    {failed && <X className="h-3.5 w-3.5 shrink-0 text-red-400" aria-hidden />}
+                    <span className="min-w-0 flex-1 truncate font-bold text-slate-100">
+                      {c.ru} <span className="text-slate-500">—</span> {c.word}
+                    </span>
+                    <span
+                      className={`shrink-0 font-bold ${
+                        c.status === 'VALID' ? 'text-emerald-300' : failed ? 'text-red-300' : 'text-amber-200/90'
+                      }`}
+                      title={c.note || undefined}
+                    >
+                      {c.status === 'PENDING' && 'в очереди…'}
+                      {c.status === 'CHECKING' && 'проверяем…'}
+                      {c.status === 'VALID' && `✓ съедено +${FROG_XP_PER_WORD} XP`}
+                      {failed && (c.note || 'не подошло')}
+                    </span>
+                    {failed && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => retryCheck(c)}
+                          aria-label={`Повторить пару ${c.ru} — ${c.word}`}
+                          title="Повторить"
+                          className="shrink-0 rounded-md p-1 text-slate-300 transition hover:bg-slate-600/60 hover:text-white"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dismissCheck(c.id)}
+                          aria-label={`Скрыть пару ${c.ru} — ${c.word}`}
+                          title="Скрыть"
+                          className="shrink-0 rounded-md p-1 text-slate-400 transition hover:bg-slate-600/60 hover:text-white"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {/* Стороны пары в ЛЮБОМ порядке: сервер сам видит, где русский, где язык лягушки */}
           <div className="grid gap-2.5 sm:grid-cols-2 sm:gap-3">
             <div>
               <label htmlFor="frog-ru" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-300">
-                Слово на русском
+                Слово
               </label>
               <Input
                 id="frog-ru"
@@ -961,17 +1652,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 onChange={(e) => setRu(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    if (en.trim()) void feed()
+                    if (en.trim()) feed()
                     else enRef.current?.focus()
                   }
                 }}
-                placeholder="книга"
+                placeholder={`книга или ${activeLang.exampleWord}`}
                 className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
               />
             </div>
             <div>
               <label htmlFor="frog-en" className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-slate-300">
-                Слово на английском
+                Перевод
               </label>
               <Input
                 id="frog-en"
@@ -980,17 +1671,21 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 disabled={busy || rationDone}
                 onChange={(e) => setEn(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') void feed()
+                  if (e.key === 'Enter') feed()
                 }}
-                placeholder="book"
+                placeholder={`${activeLang.exampleWord} или книга`}
                 className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
               />
             </div>
           </div>
+          <p className="mt-1.5 text-center text-[10px] font-bold text-slate-400">
+            Порядок не важен: «книга — {activeLang.exampleWord}» или «{activeLang.exampleWord} — книга» — раскладку менять не нужно.
+            Проверка идёт в фоне: слова сами долетят до лягушки.
+          </p>
           <div className="mt-2.5 flex justify-center">
             <Button
-              onClick={() => void feed()}
-              disabled={busy || rationDone}
+              onClick={feed}
+              disabled={busy || rationDone || !ru.trim() || !en.trim()}
               className="h-11 w-full bg-amber-400 text-base font-black tracking-wide text-slate-950 shadow-[0_6px_20px_rgba(251,191,36,0.3)] hover:bg-amber-300 disabled:opacity-50 sm:w-64"
             >
               {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Покормить'}
@@ -1029,36 +1724,57 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
       )}
 
-      {/* ── Диалог «новая лягушка»: подтверждение бросить текущий забег ── */}
-      <AlertDialog open={newFrogOpen} onOpenChange={setNewFrogOpen}>
+      {/* ── Диалог создания/кастомизации лягушки ── */}
+      <FrogManageDialog
+        open={manageOpen}
+        frog={manageFrog}
+        busy={manageBusy}
+        name={manageName}
+        onName={setManageName}
+        lang={manageLang}
+        onLang={setManageLang}
+        emoji={manageEmoji}
+        onEmoji={setManageEmoji}
+        color={manageColor}
+        onColor={setManageColor}
+        onSubmit={() => {
+          if (manageFrog) void customizeFrog()
+          else void createFrog({ frogName: manageName, lang: manageLang, emoji: manageEmoji, color: manageColor })
+        }}
+        onCancel={() => setManageOpen(false)}
+      />
+
+      {/* ── Диалог рестарта погибшей лягушки (новое имя) ── */}
+      <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
         <AlertDialogContent className="max-w-md rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
           <AlertDialogHeader>
-            <AlertDialogTitle className="text-amber-300">Завести новую лягушку?</AlertDialogTitle>
+            <AlertDialogTitle className="text-amber-300">Начать забег заново?</AlertDialogTitle>
             <AlertDialogDescription className="text-slate-300">
-              {state.frogName} останется у Оли: забег завершится (смерть +1), дни и словарный запас сбросятся. Рекорд слов
-              и побеги останутся.
+              Слова, дни и норма «{state?.frogName}» сбросятся. Рекорд слов и побеги останутся. Язык и иконка сохранятся.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <div className="space-y-1.5">
-            <label htmlFor="new-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
-              Имя новой лягушки
+            <label htmlFor="restart-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+              Имя лягушки
             </label>
             <div className="flex gap-2">
               <Input
-                id="new-frog-name"
-                value={newFrogName}
-                onChange={(e) => setNewFrogName(e.target.value)}
+                id="restart-frog-name"
+                value={restartName}
+                onChange={(e) => setRestartName(e.target.value)}
                 maxLength={60}
                 placeholder="Например, Ква"
                 className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && newFrogName.trim() && !busy) void startRun({ force: true, frogName: newFrogName })
+                  if (e.key === 'Enter' && restartName.trim() && state) {
+                    void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
+                  }
                 }}
               />
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setNewFrogName(pickName())}
+                onClick={() => setRestartName(pickName())}
                 className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
                 aria-label="Случайное имя"
                 title="Случайное имя"
@@ -1072,14 +1788,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
               disabled={busy}
               className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
             >
-              Оставить {state.frogName}
+              Отмена
             </AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => void startRun({ force: true, frogName: newFrogName })}
-              disabled={busy || !newFrogName.trim()}
+              onClick={(e) => {
+                e.preventDefault()
+                if (state) void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
+              }}
+              disabled={busy || !restartName.trim()}
               className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
             >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Завести новую'}
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Начать заново'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -23,6 +23,7 @@ import {
 } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
 import { frogStageOf } from '@/lib/frog'
+import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
 import { GodEditPanel } from './god-panel'
@@ -685,19 +686,27 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               <ProfileStat emoji="🔤" label="слов" value={p.wordsLearned} />
             </div>
 
-            {/* Прогресс по лягушке: имя и сколько слов скормлено */}
-            {p.frog && (
-              <div className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3">
+            {/* Прогресс по лягушкам: НЕСКОЛЬКО лягушек — по одной на язык
+                (эмодзи на цвете иконки + флаг языка + стадия) */}
+            {(p.frogs ?? []).map((frog) => (
+              <div key={frog.frogId} className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3">
                 <div className="flex items-center justify-between gap-2 text-xs font-black text-emerald-700">
                   <span className="flex min-w-0 items-center gap-1">
-                    <span aria-hidden>🐸</span>
-                    <span className="min-w-0 truncate">{p.frog.frogName}</span>
-                    <span className="font-semibold text-gray-400">· {frogStageOf(p.frog.totalWords).stage.title}</span>
+                    <span
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-sm"
+                      style={{ backgroundColor: frogIconColor(frog.color) }}
+                      aria-hidden
+                    >
+                      {frog.emoji}
+                    </span>
+                    <span className="min-w-0 truncate">{frog.frogName}</span>
+                    <span aria-hidden>{frogLangByCode(frog.lang).flag}</span>
+                    <span className="font-semibold text-gray-400">· {frogStageOf(frog.totalWords).stage.title}</span>
                   </span>
-                  <span className="shrink-0">скормлено слов: {p.frog.totalWords}</span>
+                  <span className="shrink-0">скормлено слов: {frog.totalWords}</span>
                 </div>
               </div>
-            )}
+            ))}
 
             {p.studyStreak > 0 && (
               <div className="rounded-2xl bg-orange-50/70 p-3">

@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createFrogRun } from '@/lib/server/frog'
+import { createFrogRun, FrogError } from '@/lib/server/frog'
 
-// POST /api/frog/create — новый забег: выбор имени лягушки.
-// Если лягушка жива, новый забег не заводится (возвращается текущая) —
-// кроме случая force: игрок бросает живую лягушку ради новой (забег
-// завершается как смерть, рекорды остаются).
-// После смерти этот же вызов рестартует забег: слова/день/норма сбрасываются,
-// рекорды (deaths, bestTotalWords) остаются.
+// POST /api/frog/create — заводим лягушку.
+//   • без frogId: НОВАЯ ДОПОЛНИТЕЛЬНАЯ лягушка (у игрока их до 8 — по одной на
+//     язык, забеги независимы). lang/emoji/color — язык изучения и кастомизация
+//     иконки быстрого выбора.
+//   • с frogId: рестарт конкретной лягушки — обычный после смерти или force-бросок
+//     живой (забег завершается как смерть, рекорды остаются).
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
@@ -19,12 +19,17 @@ export async function POST(req: NextRequest) {
       frogName: String(body.frogName ?? ''),
       tzOffset: Number(body.tzOffset ?? 0),
       force: body.force === true,
+      frogId: body.frogId ? String(body.frogId) : undefined,
+      lang: body.lang !== undefined ? String(body.lang) : undefined,
+      emoji: body.emoji !== undefined ? String(body.emoji) : undefined,
+      color: body.color !== undefined ? String(body.color) : undefined,
     })
     return NextResponse.json(result)
   } catch (e) {
+    const message = e instanceof Error ? e.message : 'Не удалось начать забег'
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : 'Не удалось начать забег' },
-      { status: 500 },
+      { error: message },
+      { status: e instanceof FrogError ? 400 : 500 },
     )
   }
 }

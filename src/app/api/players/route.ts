@@ -7,7 +7,8 @@ import { db } from '@/lib/db'
 //   Кроме самого игрока. Каждая строка: аватар, имя, онлайн (lastSeen свежее
 //   3 минут), «был(а) N назад» (клиент считает из ISO lastSeen), свежая
 //   активность («играет в Побег», «учит юнит…»), флаг isFriend и флаг isJopa
-//   (игрок в моём списке «Жопа») — панель делит список на секции сама. Клик по любой строке
+//   (жопа в ЛЮБУЮ сторону: он в моём списке «Жопа» ИЛИ я в его — бейдж видят оба)
+//   — панель делит список на секции сама. Клик по любой строке
 //   открывает профиль со статистикой — тот же, что из таблицы лидеров.
 //
 // Присутствие обновляется «оптимально быстро»: статус онлайна считается на
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [rows, links, jopas, sent, got] = await Promise.all([
+    const [rows, links, jopasMine, jopasTheirs, sent, got] = await Promise.all([
       db.playerStats.findMany({
         where: { id: { not: playerId } },
         select: PLAYERS_SELECT,
@@ -49,7 +50,9 @@ export async function GET(req: NextRequest) {
         take: 200,
       }),
       db.friendLink.findMany({ where: { playerId }, select: { friendId: true } }),
+      // Жопа в обе стороны: мои жертвы + владельцы, в чьих списках я жертва
       db.jopaLink.findMany({ where: { playerId }, select: { jopaId: true } }),
+      db.jopaLink.findMany({ where: { jopaId: playerId }, select: { playerId: true } }),
       // Заявки, которые я отправил: у строк этих игроков показываем «заявка отправлена»
       db.friendRequest.findMany({ where: { fromId: playerId }, select: { toId: true } }),
       // Заявки, которые мне прислали: у строк этих игроков — кнопка «Принять»
@@ -57,7 +60,7 @@ export async function GET(req: NextRequest) {
     ])
 
     const friendIds = new Set(links.map((l) => l.friendId))
-    const jopaIds = new Set(jopas.map((l) => l.jopaId))
+    const jopaIds = new Set([...jopasMine.map((l) => l.jopaId), ...jopasTheirs.map((l) => l.playerId)])
     const sentIds = new Set(sent.map((r) => r.toId))
     const gotIds = new Set(got.map((r) => r.fromId))
     const nowMs = Date.now()
