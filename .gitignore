@@ -75,3 +75,4 @@ tool-results/
 .zscripts/dev.pid
 .pull-*.tmp
 /db/remote-backups/
+/rooms-snapshot.json

@@ -1,4 +1,4 @@
-import { createServer } from 'http'
+import { createServer, type Server as HttpServer } from 'http'
 import { Server } from 'socket.io'
 import { isTextAnswerCorrect, normalizeAnswer } from './answer-match'
 
@@ -9,8 +9,11 @@ const PORT = 3003
 // ---------------------------------------------------------------------------
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
-const QUESTIONS_API_URL = 'http://localhost:3000/api/questions/generate'
-const PLAYER_API_BASE = 'http://localhost:3000/api'
+// Порт Next-приложения: в standalone-режиме всегда 3000; при встраивании в
+// server.js (Render) весь сервер слушает $PORT — API доступен на нём же.
+const APP_PORT = Number(process.env.APP_INTERNAL_PORT || process.env.PORT || 3000)
+const QUESTIONS_API_URL = `http://localhost:${APP_PORT}/api/questions/generate`
+const PLAYER_API_BASE = `http://localhost:${APP_PORT}/api`
 const FETCH_TIMEOUT_MS = 15_000
 const COUNTDOWN_MS = 3_000
 const CLEANUP_INTERVAL_MS = 10 * 60 * 1000 // every 10 minutes
@@ -119,19 +122,33 @@ const socketSessions = new Map<string, { code: string; playerId: string }>()
 const emoteCooldowns = new Map<string, number>()
 
 // ---------------------------------------------------------------------------
-// HTTP + socket.io server (path '/' is used by the gateway, DO NOT change)
+// HTTP + socket.io server
+//
+// Два режима запуска:
+// 1) standalone (bun index.ts, старый z.ai-шлюз): собственный httpServer на
+//    порту 3003, автостарт в конце файла, path '/' (пути гейтвейта).
+// 2) embedded (SOCKET_EMBEDDED=1, server.js на Render): вызывающий передаёт
+//    готовый socket.io `io`, уже прикреплённый к ТОМУ ЖЕ http-серверу, что и
+//    Next.js — один порт на всё, что совместимо с single-port хостингами.
+// Логика обработчиков в обоих режимах идентична.
 // ---------------------------------------------------------------------------
 
-const httpServer = createServer()
-const io = new Server(httpServer, {
-  path: '/',
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST'],
-  },
-  pingTimeout: 60000,
-  pingInterval: 25000,
-})
+export interface DuelServiceOptions {
+  httpServer?: HttpServer
+  io?: Server
+}
+
+export function startDuelService(opts: DuelServiceOptions = {}) {
+  const httpServer: HttpServer | undefined = opts.io ? undefined : opts.httpServer ?? createServer()
+  const io = opts.io ?? new Server(httpServer!, {
+    path: '/',
+    cors: {
+      origin: '*',
+      methods: ['GET', 'POST'],
+    },
+    pingTimeout: 60000,
+    pingInterval: 25000,
+  })
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1137,16 +1154,28 @@ cleanupTimer.unref?.()
 // Start
 // ---------------------------------------------------------------------------
 
-httpServer.listen(PORT, () => {
-  console.log(`duel-service running on port ${PORT}`)
-})
+  if (httpServer) {
+    httpServer.listen(PORT, () => {
+      console.log(`duel-service running on port ${PORT}`)
+    })
 
-// Graceful shutdown
-function shutdown(signal: string): void {
-  console.log(`[duel] received ${signal}, shutting down...`)
-  cleanupTimer.unref?.()
-  httpServer.close(() => process.exit(0))
-  setTimeout(() => process.exit(0), 2000).unref()
+    // Graceful shutdown — только в standalone-режиме; при встраивании процессом
+    // владеет server.js и он сам решает, как завершаться.
+    const shutdown = (signal: string): void => {
+      console.log(`[duel] received ${signal}, shutting down...`)
+      cleanupTimer.unref?.()
+      httpServer.close(() => process.exit(0))
+      setTimeout(() => process.exit(0), 2000).unref()
+    }
+    process.on('SIGTERM', () => shutdown('SIGTERM'))
+    process.on('SIGINT', () => shutdown('SIGINT'))
+  }
+
+  return io
 }
-process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('SIGINT', () => shutdown('SIGINT'))
+
+// Автостарт только в standalone-режиме; при встраивании startDuelService({ io })
+// вызывает server.js после выставления SOCKET_EMBEDDED=1.
+if (process.env.SOCKET_EMBEDDED !== '1') {
+  startDuelService()
+}
