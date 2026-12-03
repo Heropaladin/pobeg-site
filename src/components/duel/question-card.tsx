@@ -59,6 +59,26 @@ export function QuestionCard({
     }
   }, [q.id, q.type, phase])
 
+  // Выбор варианта клавишами 1–9: жмёшь «2» — выбирается B (запрос игрока).
+  // Работает только когда поле ввода не в фокусе и фаза «отвечаем».
+  useEffect(() => {
+    if (q.type === 'TEXT_INPUT' || phase !== 'answering' || disabled) return
+    const count = (q.options ?? []).length
+    if (count === 0) return
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const num = Number(e.key)
+      if (!Number.isInteger(num) || num < 1 || num > count) return
+      const opt = options[num - 1]
+      if (!opt) return
+      e.preventDefault()
+      onSelect(opt)
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [q, phase, disabled, options, onSelect])
+
   return (
     <div className="p-4 sm:p-6">
       <div className="mb-4 flex justify-center">
@@ -149,11 +169,18 @@ export function QuestionCard({
                 className={`${base} ${state}`}
               >
                 <span
-                  className={`grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-black ${
+                  className={`relative grid h-8 w-8 shrink-0 place-items-center rounded-full text-sm font-black ${
                     isCorrect || isWrongPick ? 'bg-white/25 text-white' : 'bg-orange-100 text-orange-600'
                   }`}
                 >
                   {LETTERS[i]}
+                  {/* Подсказка: вариант можно выбрать клавишей с цифрой (1 = A, 2 = B…) */}
+                  <span
+                    aria-hidden
+                    className="absolute -bottom-1 -right-1 hidden rounded-full bg-white px-1 text-[9px] font-black leading-3 text-gray-400 ring-1 ring-gray-200 sm:inline"
+                  >
+                    {i + 1}
+                  </span>
                 </span>
                 <span className="text-sm sm:text-base">{opt}</span>
               </button>

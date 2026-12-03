@@ -42,17 +42,24 @@ import type {
   VocabularyBody,
   WordItem,
 } from '@/lib/types'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Globe, GraduationCap, Loader2, Pencil, Plus, Save, Trash2, Undo2, Volume2, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Eraser, Globe, GraduationCap, Italic, Link2, Loader2, Pencil, Plus, Save, Strikethrough, Trash2, Underline, Undo2, Volume2, X, Zap, Bold, Palette } from 'lucide-react'
+import { makeVocabQuestion, pluralRu, shuffleArr, splitTranslations, type VocabQ, type VocabQKind } from '@/lib/vocab-quiz'
+
+// Русские окончания для подсказок теста слов — берутся из общих хелперов vocab-quiz
 
 interface LessonStepperProps {
   unit: UnitDetail
   onStartPractice: (courseId: string, unitId: string) => void
-  // Инлайн-правка шагов ПРЯМО на странице урока (god-режим): тот же дизайн,
-  // но текст/примеры шага становятся полями ввода. Кнопка «Редактор» юнита
-  // включает её на месте — никуда не перекидывает. После сохранения шага
-  // вызывается onUnitChanged — родитель перечитает юнит с сервера.
+  // Инлайн-правка ПРЯМО поверх юнита (god-режим): страница выглядит как обычно,
+  // но у каждого блока появляется ✏️ — правь текст, слова, подсказки, жирность/
+  // курсив/заливку/цвет прямо на месте. После сохранения вызывается onUnitChanged —
+  // родитель перечитает юнит с сервера.
   edit?: boolean
   onUnitChanged?: () => void
+  // Навигация с экрана завершения урока: «К меню юнитов» и «Следующий юнит»
+  onBack?: () => void
+  onOpenUnit?: (unitId: string) => void
+  nextUnitId?: string | null
 }
 
 const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: string }> = {
@@ -145,7 +152,13 @@ function TheoryView({ body, speechLang, speechRate }: { body: TheoryBody; speech
 
           {section.paragraphs?.map((p, i) => (
             <p key={i} className="mb-2 text-sm leading-relaxed text-gray-700 sm:text-base">
-              <RichText text={p} />
+              {/* Абзац из инлайн-редактора может быть HTML (курсив/заливка/цвет);
+                  старые тексты — с **жирным** через звёздочки */}
+              {/<[a-z][\s\S]*>/i.test(p) ? (
+                <span className="rich-view" dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(p) }} />
+              ) : (
+                <RichText text={p} />
+              )}
             </p>
           ))}
 
@@ -346,129 +359,62 @@ function VocabularyView({ body, unit }: { body: VocabularyBody; unit: UnitDetail
 // ─── Шаг «Тест: слова юнита» — учим слова ДО заданий ────────────────────────
 // Элементар не может знать слова, которые мы просим вставить в упражнениях.
 // Сначала — карточки со словами (с озвучкой), затем тест-очередь в трёх
-// форматах (выбор перевода, ввод по-английски, ввод по-русски). Обязательная
-// часть — ровно 30 слов: за каждую ошибку пропущенное слово возвращается в
-// конец очереди вместе с 5 словами на повторение (уже отвеченными верно —
-// чтобы закрепить). Обязательная часть закрывается только безошибочными
-// ответами, после чего ученик выбирает: идти дальше по юниту — или доучить
-// остальные слова списка. Варианты перевода равнозначны: «cold» — холод или
-// холодно, засчитывается любой.
+// форматах (выбор перевода, ввод по-английски, ввод по-русски).
+// МЕХАНИКА ПЕНАЛЬТИ (анки-стиль): обязательная часть — 30 слов. Ошибся —
+// ошибённое слово вернётся через 30 СЕКУНД (таймер), а в конец очереди
+// добавляется 1 НОВОЕ слово из списка (31-е, 32-е…). Каждое ошибённое слово
+// сразу попадает в «Работу над ошибками» и покидает её после 3 верных
+// ответов подряд. Если обязательные слова уже закончились, а 30-секундные
+// таймеры ещё не вышли — все неотвеченные слова выдаются в конце сразу,
+// по очереди. Варианты перевода равнозначны: «cold» — холод или холодно,
+// засчитывается любой.
 
-type VocabQKind = 'EN_RU_CHOICE' | 'RU_EN_INPUT' | 'EN_RU_INPUT'
+// Слово теста: как VocabWord, плюс данные для «работы над ошибками»
+type VocabTestWord = VocabWord & { transcription?: string; example?: string }
 
-interface VocabQ {
-  key: string
-  term: string
-  translations: string[]
-  kind: VocabQKind
-  prompt: string
-  options: string[] | null
-  answer: string
+// Вопрос теста + id слова (для учёта освоенных слов юнита «43/72»)
+interface VocabTestQ extends VocabQ {
+  wordId?: string
+  transcription?: string
+  example?: string
 }
 
 const VOCAB_BASE_SIZE = 30 // обязательная часть теста (минимум 30 слов)
-const VOCAB_PENALTY = 5 // сколько слов на повторение добавляется за каждую ошибку
-
-function pickTranslation(word: VocabWord): string {
-  const list = word.translations.length > 0 ? word.translations : ['']
-  return list[Math.floor(Math.random() * list.length)] ?? list[0]
-}
-
-// Вопрос по слову: случайный формат, отличный от прошлого (похожие, но другие вопросы)
-function makeVocabQuestion(word: VocabWord, prevKind: VocabQKind | undefined, translationsPool: string[]): VocabQ {
-  const kinds: VocabQKind[] = ['EN_RU_CHOICE', 'RU_EN_INPUT', 'EN_RU_INPUT']
-  const candidates = kinds.filter((k) => k !== prevKind)
-  const kind = candidates[Math.floor(Math.random() * candidates.length)]
-  const salt = Math.random().toString(36).slice(2, 8)
-
-  if (kind === 'EN_RU_CHOICE') {
-    const correct = pickTranslation(word)
-    // Дистракторы не совпадают ни с одним переводом слова — иначе верный,
-    // но другой перевод этого же слова выглядел бы как ошибка
-    const used = new Set(word.translations.map((t) => t.toLowerCase()))
-    const options: string[] = []
-    for (const t of shuffleArr(translationsPool)) {
-      if (options.length >= 3) break
-      const key = t.toLowerCase()
-      if (used.has(key)) continue
-      used.add(key)
-      options.push(t)
-    }
-    return {
-      key: `${word.term}|choice|${salt}`,
-      term: word.term,
-      translations: word.translations,
-      kind,
-      prompt: `Как переводится «${word.term}»?`,
-      options: shuffleArr([correct, ...options]),
-      answer: correct,
-    }
-  }
-  if (kind === 'RU_EN_INPUT') {
-    // Глаголы даны в начальной форме с «to» (to cook). Ученик может ввести
-    // и с частицей, и без неё — оба варианта засчитываются как верные.
-    const bare = word.term.replace(/^to\s+/i, '').trim()
-    const answer = bare && bare !== word.term ? `${word.term}|${bare}` : word.term
-    return {
-      key: `${word.term}|ru-en|${salt}`,
-      term: word.term,
-      translations: word.translations,
-      kind,
-      prompt: `Как сказать по-английски: ${word.translations.join(', ')}?`,
-      options: null,
-      answer,
-    }
-  }
-  return {
-    key: `${word.term}|en-ru|${salt}`,
-    term: word.term,
-    translations: word.translations,
-    kind,
-    prompt: `Переведите на русский: ${word.term}`,
-    options: null,
-    answer: word.translations.join('|'),
-  }
-}
-
-// Очередь теста собирается внутри VocabTestView: обязательная часть —
-// перемешанные первые VOCAB_BASE_SIZE слов списка, «остальные слова» —
-// резерв, который ученик может доучить по своему выбору (см. choice-экран).
+const VOCAB_RETRY_DELAY_MS = 30_000 // ошибка → слово вернётся через 30 секунд (анки)
 
 interface VocabTestProps {
   body: VocabTestBody
   unit: UnitDetail
   speechLang: string
   speechRate: number
-  onFinish: (correct: number, total: number) => void
+  onFinish: (correct: number, total: number, extra: { correctWordIds: string[]; wrongCount: number }) => void
 }
 
 // Равнозначные переводы хранятся в одной строке через «|» («готовить|варить») —
 // разворачиваем в список. Ничего не потеряли — вернём хотя бы пустую строку.
 function translationsOf(word: WordItem): string[] {
-  const list = String(word.translation ?? '')
-    .split('|')
-    .map((s) => s.trim())
-    .filter(Boolean)
-  return list.length > 0 ? list : ['']
+  return splitTranslations(word.translation)
 }
 
 function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTestProps) {
   const settings = usePlayer((s) => s.settings)
+  const addWordMistake = usePlayer((s) => s.addWordMistake)
+  const markWordCorrect = usePlayer((s) => s.markWordCorrect)
   // Слова берём из таблицы Word юнита (kind=WORD): правка в редакторе сразу
   // видна в тесте. PHRASE-карточки («She's eating an apple.») в тест не идут.
   // Если в юните ещё нет слов-строк (старые юниты) — откатываемся на слова,
   // вшитые в шаг урока при создании.
-  const fromUnitWords: VocabWord[] = unit.words
+  const fromUnitWords: VocabTestWord[] = unit.words
     .filter((w) => w.kind !== 'PHRASE')
-    .map((w) => ({ term: w.term, translations: translationsOf(w) }))
+    .map((w) => ({ id: w.id, term: w.term, translations: translationsOf(w), transcription: w.transcription, example: w.example }))
     .filter((w) => w.term && w.translations.some(Boolean))
-  const words: VocabWord[] = fromUnitWords.length > 0 ? fromUnitWords : (body.words ?? [])
+  const words: VocabTestWord[] = fromUnitWords.length > 0 ? fromUnitWords : (body.words ?? [])
   // stage: study → test (обязательные 30) → choice (выбор: доучить остальные или идти дальше) → done
   const [stage, setStage] = useState<'study' | 'test' | 'choice' | 'done'>('study')
   // phase: mandatory — обязательная тридцатка, extended — «остальные слова» по выбору ученика
   const [phase, setPhase] = useState<'mandatory' | 'extended'>('mandatory')
   const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
-  const [queue, setQueue] = useState<VocabQ[]>([])
+  const [queue, setQueue] = useState<VocabTestQ[]>([])
   const [index, setIndex] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
@@ -477,27 +423,47 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
   const [totalAnswered, setTotalAnswered] = useState(0)
   const [seenCount, setSeenCount] = useState(0) // уникальных слов встречено в тесте
   const [mandatorySize, setMandatorySize] = useState(Math.min(VOCAB_BASE_SIZE, words.length))
+  const [pendingRetries, setPendingRetries] = useState(0) // слов ждут своего 30-секундного таймера
   const correctTerms = useRef<Set<string>>(new Set())
+  const correctWordIds = useRef<Set<string>>(new Set())
+  const wrongCountRef = useRef(0)
+  // Таймеры повторов (анки): слово → момент, когда оно вернётся в очередь
+  const retries = useRef<Map<string, { word: VocabTestWord; dueAt: number }>>(new Map())
   // «Остальные слова» списка (после обязательной тридцатки) — state, потому что
-  // их количество показывается на choice/done-экранах
-  const [remainingWords, setRemainingWords] = useState<VocabWord[]>([])
+  // их количество показывается на choice/done-экранах. Это же — резерв пенальти:
+  // за каждую ошибку в конец очереди добавляется 1 НОВОЕ слово (31-е, 32-е…).
+  const [remainingWords, setRemainingWords] = useState<VocabTestWord[]>([])
+  const penaltyPool = useRef<VocabTestWord[]>([])
   const translationsPool = useRef<string[]>([])
   const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
 
   const soundOn = settings.sound
   const q = queue[index]
 
-  // Очередь из списка слов: перемешиваем и делаем вопросы (формат отличается от прошлого)
-  const makeQueue = (list: VocabWord[]) =>
-    shuffleArr(list).map((w) => makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current))
+  // Вопрос по слову (формат отличается от прошлого) + данные для «работы над ошибками»
+  const makeQueueItem = (w: VocabTestWord): VocabTestQ => ({
+    ...makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current),
+    wordId: w.id,
+    transcription: w.transcription,
+    example: w.example,
+  })
+
+  // Очередь из списка слов: перемешиваем и делаем вопросы
+  const makeQueue = (list: VocabTestWord[]) => shuffleArr(list).map(makeQueueItem)
 
   const startTest = () => {
     correctTerms.current = new Set()
+    correctWordIds.current = new Set()
+    wrongCountRef.current = 0
+    retries.current = new Map()
+    setPendingRetries(0)
     prevKindByTerm.current = new Map()
     translationsPool.current = Array.from(new Set(words.flatMap((w) => w.translations)))
     const shuffled = shuffleArr(words)
     const base = shuffled.slice(0, Math.min(VOCAB_BASE_SIZE, shuffled.length))
-    setRemainingWords(shuffled.slice(base.length))
+    const rest = shuffled.slice(base.length)
+    penaltyPool.current = [...rest] // резерв пенальти: за ошибку — 1 новое слово
+    setRemainingWords(rest)
     setMandatorySize(base.length)
     setPhase('mandatory')
     setQueue(makeQueue(base))
@@ -516,6 +482,7 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
   // Выбор на choice-экране: доучить остальные слова списка (после обязательной тридцатки)
   const startExtended = () => {
     setPhase('extended')
+    penaltyPool.current = [] // список уже весь в очереди — пенальти больше не добавляет
     setQueue(makeQueue(remainingWords))
     setIndex(0)
     setQPhase('answering')
@@ -526,27 +493,40 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     if (soundOn) sfx.start()
   }
 
-  // Штраф за ошибку: пропущенное слово возвращается в конец очереди, а вместе
-  // с ним добавляются VOCAB_PENALTY слов на повторение — из уже отвеченных
-  // верно (закрепление). Новые слова из «остатка» списка не подключаются:
-  // обязательная часть всегда ровно 30 слов, остальное — по выбору ученика.
-  const applyPenalty = (missedTerm: string) => {
-    const pending = new Set(queue.map((x) => x.term))
-    const added: VocabQ[] = []
-    const take = (w: VocabWord) => {
-      if (pending.has(w.term) || added.some((x) => x.term === w.term)) return
-      added.push(makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current))
+  // ── Пенальти за ошибку (анки-механика) ──
+  // 1) Ошибённое слово вернётся через 30 секунд (таймер);
+  // 2) в конец очереди добавляется 1 НОВОЕ слово из списка (31-е, 32-е…).
+  const applyPenalty = (missed: VocabTestQ) => {
+    const word = words.find((w) => w.term === missed.term)
+    if (word && !retries.current.has(missed.term)) {
+      retries.current.set(missed.term, { word, dueAt: Date.now() + VOCAB_RETRY_DELAY_MS })
+      setPendingRetries(retries.current.size)
     }
-    for (const w of shuffleArr(words.filter((x) => correctTerms.current.has(x.term)))) {
-      if (added.length >= VOCAB_PENALTY) break
-      take(w)
-    }
-    const missedWord = words.find((w) => w.term === missedTerm)
-    if (missedWord) {
-      added.push(makeVocabQuestion(missedWord, prevKindByTerm.current.get(missedTerm), translationsPool.current))
-    }
-    if (added.length > 0) setQueue((prev) => [...prev, ...added])
+    const next = penaltyPool.current.shift()
+    if (next) setQueue((prev) => [...prev, makeQueueItem(next)])
   }
+
+  // Тик таймера: слово «дозрело» — возвращаем в конец очереди, пока ученик
+  // отвечает на другие слова. Если очередь исчерпана раньше таймеров — слова
+  // всё равно будут выданы в конце (см. next): ждать некому.
+  useEffect(() => {
+    if (stage !== 'test') return
+    const int = setInterval(() => {
+      if (retries.current.size === 0) return
+      const now = Date.now()
+      const due = [...retries.current.entries()]
+        .filter(([, r]) => r.dueAt <= now)
+        .sort((a, b) => a[1].dueAt - b[1].dueAt)
+      if (due.length === 0) return
+      const items = due.map(([term, r]) => {
+        retries.current.delete(term)
+        return makeQueueItem(r.word)
+      })
+      setQueue((prev) => [...prev, ...items])
+      setPendingRetries(retries.current.size)
+    }, 500)
+    return () => clearInterval(int)
+  }, [stage])
 
   const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluation | null = null) => {
     if (qPhase !== 'answering' || !q) return
@@ -566,14 +546,51 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     if (isCorrect) {
       setTotalCorrect((n) => n + 1)
       correctTerms.current.add(q.term)
+      if (q.wordId) correctWordIds.current.add(q.wordId)
+      // 3 верных ответа подряд → слово уходит из «работы над ошибками»
+      markWordCorrect(q.term)
     } else {
-      applyPenalty(q.term)
+      wrongCountRef.current += 1
+      // Слово попадает в «работу над ошибками» сразу и независимо от того,
+      // как будет отвечен повтор (требование механики)
+      addWordMistake({
+        term: q.term,
+        translation: q.translations.join('|'),
+        transcription: q.transcription,
+        example: q.example,
+        unitId: unit.id,
+      })
+      applyPenalty(q)
     }
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
   }
 
+  // Извлечь повторы: dueOnly=true — только дозревшие (30 сек вышли), иначе все оставшиеся
+  const takeRetries = (all: boolean): VocabTestQ[] => {
+    if (retries.current.size === 0) return []
+    const now = Date.now()
+    const entries = [...retries.current.entries()]
+      .filter(([, r]) => all || r.dueAt <= now)
+      .sort((a, b) => a[1].dueAt - b[1].dueAt)
+    const items = entries.map(([term, r]) => {
+      retries.current.delete(term)
+      return makeQueueItem(r.word)
+    })
+    setPendingRetries(retries.current.size)
+    return items
+  }
+
   const next = () => {
-    if (index + 1 < queue.length) {
+    let extra = takeRetries(false) // дозревшие — возвращаются, как и обещал таймер
+    let nextQueue = extra.length > 0 ? [...queue, ...extra] : queue
+    if (index + 1 >= nextQueue.length && retries.current.size > 0) {
+      // Обязательные слова закончились, а 30-секундные таймеры ещё идут —
+      // выдаём все неотвеченные слова сразу, по очереди (в конце теста таймер не важен)
+      extra = [...extra, ...takeRetries(true)]
+      nextQueue = [...queue, ...extra]
+    }
+    if (extra.length > 0) setQueue(nextQueue)
+    if (index + 1 < nextQueue.length) {
       setIndex((i) => i + 1)
       setQPhase('answering')
       setSelected(null)
@@ -581,15 +598,16 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
       setReveal(null)
       return
     }
-    // Очередь исчерпана: все пропущенные слова возвращались и закрыты без ошибок
+    // Очередь исчерпана и таймерных слов больше нет — часть теста завершена
+    const extra2 = { correctWordIds: [...correctWordIds.current], wrongCount: wrongCountRef.current }
     if (phase === 'mandatory') {
       // Обязательная тридцатка закрыта: шаг засчитан — дальше выбор ученика
       setStage('choice')
-      onFinish(totalCorrect, totalAnswered)
+      onFinish(totalCorrect, totalAnswered, extra2)
     } else {
       // Доучены остальные слова — весь список освоен
       setStage('done')
-      onFinish(totalCorrect, totalAnswered)
+      onFinish(totalCorrect, totalAnswered, extra2)
     }
     if (soundOn) sfx.finish()
   }
@@ -747,10 +765,17 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
         <span>
           {phase === 'mandatory' ? 'Обязательные слова' : 'Остальные слова'} · слово {index + 1} из {queue.length}
         </span>
-        <span>✓ {totalCorrect}</span>
+        <span className="flex items-center gap-2">
+          {pendingRetries > 0 && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-700" title="Слова с ошибкой вернутся через 30 секунд">
+              ⏳ {pendingRetries} на повтор
+            </span>
+          )}
+          <span>✓ {totalCorrect}</span>
+        </span>
       </div>
       <p className="px-1 text-[11px] font-semibold text-gray-400">
-        За ошибку пропущенное слово вернётся в конце очереди вместе с {VOCAB_PENALTY} словами на повторение.
+        За ошибку слово вернётся через 30 секунд, а в конец очереди добавится 1 новое слово из списка. Все ошибённые слова попадают в «Работу над ошибками».
       </p>
       <div className="rounded-3xl border border-orange-100 bg-white shadow-[0_10px_40px_-15px_rgba(0,0,0,0.15)]">
         <QuestionCard
@@ -791,28 +816,52 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
 }
 
 // ─── Шаг-проверка: лёгкий встроенный квиз ─────────────────────────────────────
+// МЕХАНИКА ПЕНАЛЬТИ: за ошибку в конец очереди добавляются QUIZ_PENALTY_COUNT
+// похожих вопросов (то же правило/та же тема юнита, но другие).
+
+const QUIZ_PENALTY_COUNT = 5
 
 interface LessonQuizProps {
   questions: QuizQuestion[]
   intro?: string
-  onFinish: (correct: number, total: number) => void
+  // Пул похожих вопросов юнита (для пенальти за ошибку)
+  similarPool?: QuizQuestion[]
+  onFinish: (correct: number, total: number, wrong: number) => void
 }
 
-function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
+function LessonQuiz({ questions, intro, similarPool, onFinish }: LessonQuizProps) {
   const settings = usePlayer((s) => s.settings)
   const addMistakes = usePlayer((s) => s.addMistakes)
   const clearMistake = usePlayer((s) => s.clearMistake)
+  // Очередь — state: за ошибку в неё дописываются похожие вопросы
+  const [queue, setQueue] = useState<QuizQuestion[]>(questions)
   const [index, setIndex] = useState(0)
   const [phase, setPhase] = useState<'answering' | 'revealed'>('answering')
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
   const [reveal, setReveal] = useState<QuizRevealData | null>(null)
   const [correctCount, setCorrectCount] = useState(0)
+  const [wrongCount, setWrongCount] = useState(0)
   const [finished, setFinished] = useState(false)
 
-  const q = questions[index]
-  const total = questions.length
+  const q = queue[index]
+  const total = queue.length
   const soundOn = settings.sound
+
+  // Пенальти: ошибка → +5 похожих вопросов (то же правило → та же тема → любые) в конец очереди
+  const appendSimilar = (wrongQ: QuizQuestion) => {
+    const pool = similarPool ?? []
+    if (pool.length === 0) return
+    const used = new Set(queue.map((x) => x.id))
+    const candidates = pool.filter((x) => !used.has(x.id))
+    const sameRule = wrongQ.ruleTag ? shuffleArr(candidates.filter((x) => x.ruleTag && x.ruleTag === wrongQ.ruleTag)) : []
+    const sameRuleIds = new Set(sameRule.map((x) => x.id))
+    const sameTopic = shuffleArr(candidates.filter((x) => !sameRuleIds.has(x.id) && x.topic === wrongQ.topic))
+    const sameTopicIds = new Set(sameTopic.map((x) => x.id))
+    const rest = shuffleArr(candidates.filter((x) => !sameRuleIds.has(x.id) && !sameTopicIds.has(x.id)))
+    const picked = [...sameRule, ...sameTopic, ...rest].slice(0, QUIZ_PENALTY_COUNT)
+    if (picked.length > 0) setQueue((prev) => [...prev, ...picked])
+  }
 
   const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluationWithRequirements | null = null) => {
     if (phase === 'revealed' || !q) return
@@ -831,7 +880,10 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
       setCorrectCount((c) => c + 1)
       clearMistake(q.id)
     } else {
+      setWrongCount((w) => w + 1)
       addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+      // Пенальти: в конец очереди добавляются похожие вопросы
+      appendSimilar(q)
     }
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
     stopQuestionAudio()
@@ -847,7 +899,7 @@ function LessonQuiz({ questions, intro, onFinish }: LessonQuizProps) {
   const next = () => {
     if (index + 1 >= total) {
       setFinished(true)
-      onFinish(correctCount + 0, total)
+      onFinish(correctCount + 0, total, wrongCount)
       if (soundOn) sfx.finish()
     } else {
       setIndex((i) => i + 1)
@@ -1012,23 +1064,8 @@ function QuizReveal({ reveal, nextLabel, onNext }: { reveal: QuizRevealData; nex
   )
 }
 
-function shuffleArr<T>(arr: T[]): T[] {
-  const a = [...arr]
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[a[i], a[j]] = [a[j], a[i]]
-  }
-  return a
-}
-
-// Русское склонение существительного после числа: 1 слово / 2 слова / 5 слов
-function pluralRu(n: number, one: string, few: string, many: string): string {
-  const mod10 = n % 10
-  const mod100 = n % 100
-  if (mod10 === 1 && mod100 !== 11) return one
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few
-  return many
-}
+// Русское склонение существительного после числа и перемешивание переехали
+// в '@/lib/vocab-quiz' — общий для теста слов и «работы над ошибками»
 
 /**
  * Составление раунда из пула:
@@ -1075,7 +1112,7 @@ interface AdaptiveQuizProps {
   intro?: string
   speechLang: string
   speechRate: number
-  onFinish: (correct: number, total: number) => void
+  onFinish: (correct: number, total: number, wrong: number) => void
 }
 
 function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish }: AdaptiveQuizProps) {
@@ -1150,7 +1187,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
     if (wrongTags.length === 0) {
       // Раунд без ошибок — проверка пройдена
       setPhase('finished')
-      onFinish(totalCorrect, totalAnswered)
+      onFinish(totalCorrect, totalAnswered, totalAnswered - totalCorrect)
       if (soundOn) sfx.finish()
     } else {
       const tags = new Set(wrongTags)
@@ -1339,12 +1376,10 @@ function loadProgress(unitId: string, signature: string, total: number): { compl
 
 // ─── Степпер урока ─────────────────────────────────────���──────────────────────
 
-// ─── Инлайн-редактор шага: правка ПРЯМО на странице урока (god-режим) ─────────
 // Тот же дизайн карточек, что в режиме урока, но текст/примеры/таблицы —
 // поля ввода. «Сохранить» пишет шаг целиком (PATCH /api/steps/[id]) и
 // вызывает onSaved — родитель перечитает юнит, и правка сразу видна в уроке.
-
-const editCardCls = 'rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5'
+// (смотрите новый оверлей-редактор ниже: StepOverlayEditor + EditorQuickPanel)
 
 // Список примеров «текст — перевод» (в режиме урока — тапабельные с озвучкой)
 function ExamplesEditor({
@@ -1399,19 +1434,242 @@ function ExamplesEditor({
   )
 }
 
-// Список строковых пунктов (цели обзора, применения, абзацы секций)
-function StringListEditor({
+// ─── Инлайн-редактор ПРЯМО ПОВЕРХ юнита (god-режим) ──────────────────────────
+// Режим правки не заменяет урок формой: страница выглядит как обычно, но у
+// каждого блока появляется ✏️, а «Панель редактора» держит быстрые форматки:
+// жирный/курсив/подчёркнутый/зачёркнутый, ссылка, цвет текста и заливка.
+// Правь заголовок, слова, подсказки, абзацы прямо на месте — сохранил и видно.
+
+const editCardCls = 'rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5'
+
+// Быстрые цвета форматирования (как в «Панели редактора» из концепта)
+const TEXT_COLORS = ['#111827', '#dc2626', '#16a34a', '#0d9488', '#7c3aed', '#ea580c']
+const FILL_COLORS = ['#fef08a', '#fdba74', '#bbf7d0', '#99f6e4', '#e9d5ff', '#fecdd3']
+
+// Событие «Сохранить» из панели редактора: активные contentEditable-блоки
+// коммитят текст в черновик шага, после чего шаг сохраняется целиком
+const INLINE_SAVE_EVENT = 'pobeg-inline-save'
+
+function execCmd(cmd: string, value?: string) {
+  try {
+    document.execCommand(cmd, false, value)
+  } catch {
+    // execCommanddeprecated в новых браузерах, но работает везде, где нам нужно
+  }
+}
+
+// **жирный** из старых текстов → <strong> для contentEditable-редактирования
+function mdToHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\n/g, '<br>')
+}
+
+// HTML без тегов → чистый текст (не тащим обёртку в данные)
+function htmlToPlainIfNoTags(html: string): string {
+  if (!html) return ''
+  if (/<[a-z][\s\S]*>/i.test(html)) return html
+  const d = document.createElement('div')
+  d.innerHTML = html
+  return (d.textContent ?? '').trim()
+}
+
+// Крошечная кнопка-карандаш: «править этот блок прямо здесь»
+function EditBtn({ onClick, label }: { onClick: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="shrink-0 rounded-full p-1 text-gray-300 transition hover:bg-teal-50 hover:text-teal-500"
+    >
+      <Pencil className="h-3.5 w-3.5" aria-hidden />
+    </button>
+  )
+}
+
+// Строка «Сохранить / Отменить» под редактируемым блоком
+function EditActions({ onSave, onCancel, saving }: { onSave: () => void; onCancel: () => void; saving?: boolean }) {
+  return (
+    <div className="mt-2 flex justify-end gap-1.5">
+      <Button type="button" size="sm" variant="outline" onClick={onCancel} className="h-8 rounded-full px-3 text-xs font-black">
+        <Undo2 className="mr-1 h-3.5 w-3.5" /> Отменить
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        onClick={onSave}
+        disabled={saving}
+        className="h-8 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
+      >
+        {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
+      </Button>
+    </div>
+  )
+}
+
+// ── Панель редактора: быстрые форматки поверх страницы ──
+// Кнопки действуют на выделение в активном contentEditable (как в Word).
+function EditorQuickPanel({ onSaveAll, onCollapse }: { onSaveAll: () => void; onCollapse: () => void }) {
+  const btnCls =
+    'grid h-8 w-8 place-items-center rounded-lg border border-teal-100 bg-white text-gray-700 transition hover:bg-teal-50 hover:text-teal-600'
+  const stop = (e: React.MouseEvent) => {
+    // preventDefault: кнопка не должна забирать выделение из contentEditable
+    e.preventDefault()
+  }
+  return (
+    <div className="fixed right-3 top-20 z-40 w-56 rounded-2xl border border-teal-200 bg-white shadow-[0_10px_40px_-10px_rgba(0,0,0,0.25)]">
+      <div className="flex items-center justify-between rounded-t-2xl bg-teal-700 px-3 py-2">
+        <span className="text-xs font-black text-white">Панель редактора</span>
+        <button
+          type="button"
+          onClick={onCollapse}
+          aria-label="Свернуть панель редактора"
+          className="text-white/80 transition hover:text-white"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="space-y-2 p-3">
+        <div className="grid grid-cols-5 gap-1">
+          <button type="button" className={btnCls} onMouseDown={stop} onClick={() => execCmd('bold')} aria-label="Жирный" title="Жирный (Ctrl+B)">
+            <Bold className="h-4 w-4" />
+          </button>
+          <button type="button" className={btnCls} onMouseDown={stop} onClick={() => execCmd('italic')} aria-label="Курсив" title="Курсив (Ctrl+I)">
+            <Italic className="h-4 w-4" />
+          </button>
+          <button type="button" className={btnCls} onMouseDown={stop} onClick={() => execCmd('underline')} aria-label="Подчёркнутый" title="Подчёркнутый">
+            <Underline className="h-4 w-4" />
+          </button>
+          <button type="button" className={btnCls} onMouseDown={stop} onClick={() => execCmd('strikeThrough')} aria-label="Зачёркнутый" title="Зачёркнутый">
+            <Strikethrough className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            className={btnCls}
+            onMouseDown={stop}
+            onClick={() => {
+              const url = window.prompt('Ссылка (URL):', 'https://')
+              if (url) execCmd('createLink', url)
+            }}
+            aria-label="Вставить ссылку"
+            title="Вставить ссылку"
+          >
+            <Link2 className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="text-[10px] font-black uppercase tracking-wide text-gray-400">Цвет текста</div>
+        <div className="flex flex-wrap gap-1">
+          {TEXT_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onMouseDown={stop}
+              onClick={() => execCmd('foreColor', c)}
+              aria-label={`Цвет текста ${c}`}
+              title="Цвет текста"
+              className="h-6 w-6 rounded-md border border-gray-200 transition hover:scale-110"
+              style={{ backgroundColor: c }}
+            />
+          ))}
+          <button type="button" className={btnCls} onMouseDown={stop} onClick={() => execCmd('removeFormat')} aria-label="Убрать форматирование" title="Убрать форматирование">
+            <Eraser className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="text-[10px] font-black uppercase tracking-wide text-gray-400">Заливка</div>
+        <div className="flex flex-wrap gap-1">
+          {FILL_COLORS.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onMouseDown={stop}
+              onClick={() => execCmd('hiliteColor', c)}
+              aria-label={`Заливка ${c}`}
+              title="Заливка фона"
+              className="h-6 w-6 rounded-md border border-gray-200 transition hover:scale-110"
+              style={{ backgroundColor: c }}
+            />
+          ))}
+        </div>
+        <Button
+          type="button"
+          onClick={onSaveAll}
+          className="h-9 w-full rounded-xl bg-teal-500 text-xs font-black text-white hover:bg-teal-600"
+        >
+          <Save className="mr-1 h-3.5 w-3.5" /> Сохранить
+        </Button>
+        <p className="text-[10px] leading-snug text-gray-400">
+          Выдели текст в блоке и жми кнопки. ✏️ у блока — правка прямо на месте.
+        </p>
+      </div>
+    </div>
+  )
+}
+
+// ── ContentEditable-блок: правка текста прямо на месте ──
+// На сохранении HTML санитизируется; текст без тегов кладётся как обычная строка.
+function RichInline({
+  initialText,
+  onCommit,
+  className,
+  placeholder,
+}: {
+  initialText: string
+  onCommit: (text: string) => void
+  className?: string
+  placeholder?: string
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (ref.current && !ref.current.innerHTML) ref.current.innerHTML = mdToHtml(initialText)
+  }, [])
+  // Автофокус при монтировании
+  useEffect(() => {
+    ref.current?.focus()
+  }, [])
+  const save = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    const clean = htmlToPlainIfNoTags(sanitizeRichHtml(el.innerHTML))
+    onCommit(clean.trim() ? clean : '')
+  }, [onCommit])
+  useEffect(() => {
+    const h = () => save()
+    document.addEventListener(INLINE_SAVE_EVENT, h)
+    return () => document.removeEventListener(INLINE_SAVE_EVENT, h)
+  }, [save])
+  return (
+    <div
+      ref={ref}
+      contentEditable
+      suppressContentEditableWarning
+      role="textbox"
+      aria-multiline="true"
+      aria-label={placeholder ?? 'Редактируемый текст'}
+      data-placeholder={placeholder}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') (e.target as HTMLElement).blur()
+      }}
+      className={`rich-inline min-h-[2.25rem] whitespace-pre-wrap rounded-xl border-2 border-teal-300 bg-white px-2.5 py-1.5 text-sm leading-relaxed text-gray-800 outline-none focus:border-teal-500 ${className ?? ''}`}
+    />
+  )
+}
+
+// Список строковых пунктов с правкой каждого прямо на месте (обзор, применения)
+function RichStringList({
   label,
   items,
   onChange,
   placeholder,
-  rows = 2,
 }: {
   label: string
   items: string[]
   onChange: (items: string[]) => void
   placeholder?: string
-  rows?: number
 }) {
   return (
     <div className="space-y-1.5">
@@ -1427,13 +1685,11 @@ function StringListEditor({
       </div>
       {items.map((it, i) => (
         <div key={i} className="flex gap-1.5">
-          <Textarea
-            value={it}
-            onChange={(e) => onChange(items.map((x, xi) => (xi === i ? e.target.value : x)))}
+          <RichInline
+            initialText={it}
+            className="min-w-0 flex-1"
             placeholder={placeholder}
-            rows={rows}
-            className="min-h-0 flex-1 rounded-xl border-orange-100"
-            aria-label={label}
+            onCommit={(text) => onChange(items.map((x, xi) => (xi === i ? text : x)))}
           />
           <button
             type="button"
@@ -1450,8 +1706,8 @@ function StringListEditor({
   )
 }
 
-// Редактор THEORY-секции: заголовок, абзацы (**жирный** через звёздочки),
-// пункты с lead-меткой, примеры, таблица (ячейки через «|»), врезка
+// Редактор THEORY-секции: заголовок, абзацы (правка прямо в тексте — жирный,
+// курсив, заливка), пункты с lead-меткой, примеры, таблица, врезка
 function SectionEditor({
   section,
   onChange,
@@ -1472,78 +1728,103 @@ function SectionEditor({
         className="h-10 rounded-2xl font-black text-teal-700"
       />
 
-      <StringListEditor
-        label="Абзацы (**жирный** — через звёздочки)"
-        items={section.paragraphs ?? []}
-        onChange={(paragraphs) => onChange({ ...section, paragraphs })}
-        placeholder="Текст абзаца; **важное** выделяется жирным"
-        rows={3}
-      />
-
-      {/* Пункты с lead-меткой (например, «am» / «is» / «are») */}
-      {(section.bullets ?? []).length > 0 && (
-        <div className="space-y-1.5">
-          <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Пункты с выделением</Label>
-          {(section.bullets ?? []).map((b, bi) => (
-            <div key={bi} className="space-y-2 rounded-2xl bg-orange-50/50 p-2.5">
-              <div className="flex gap-1.5">
-                <Input
-                  value={b.lead}
-                  onChange={(e) =>
-                    onChange({
-                      ...section,
-                      bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, lead: e.target.value } : x)),
-                    })
-                  }
-                  placeholder="am"
-                  aria-label="Выделенное начало пункта"
-                  className="h-9 w-24 shrink-0 rounded-xl text-center font-mono font-black"
-                />
-                <Input
-                  value={b.text}
-                  onChange={(e) =>
-                    onChange({
-                      ...section,
-                      bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, text: e.target.value } : x)),
-                    })
-                  }
-                  placeholder="Текст пункта"
-                  aria-label="Текст пункта"
-                  className="h-9 min-w-0 flex-1 rounded-xl"
-                />
-                <button
-                  type="button"
-                  onClick={() => onChange({ ...section, bullets: (section.bullets ?? []).filter((_, xi) => xi !== bi) })}
-                  aria-label="Удалить пункт"
-                  title="Удалить пункт"
-                  className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
-                >
-                  <Trash2 className="h-4 w-4" aria-hidden />
-                </button>
-              </div>
-              <ExamplesEditor
-                label="Примеры пункта"
-                items={b.examples ?? []}
-                onChange={(examples) =>
-                  onChange({
-                    ...section,
-                    bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, examples } : x)),
-                  })
-                }
-              />
-            </div>
-          ))}
+      {/* Абзацы: правка прямо в тексте (форматки — в «Панели редактора») */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Абзацы</Label>
           <button
             type="button"
-            onClick={() =>
-              onChange({ ...section, bullets: [...(section.bullets ?? []), { lead: '', text: '', examples: [] }] })
-            }
+            onClick={() => onChange({ ...section, paragraphs: [...(section.paragraphs ?? []), ''] })}
+            className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-[11px] font-black text-teal-600 transition hover:bg-teal-100"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden /> абзац
+          </button>
+        </div>
+        {(section.paragraphs ?? []).map((p, i) => (
+          <div key={i} className="flex gap-1.5">
+            <RichInline
+              initialText={p}
+              className="min-w-0 flex-1"
+              placeholder="Текст абзаца — выделяй и форматируй"
+              onCommit={(text) =>
+                onChange({ ...section, paragraphs: (section.paragraphs ?? []).map((x, xi) => (xi === i ? text : x)) })
+              }
+            />
+            <button
+              type="button"
+              onClick={() => onChange({ ...section, paragraphs: (section.paragraphs ?? []).filter((_, xi) => xi !== i) })}
+              aria-label="Удалить абзац"
+              title="Удалить абзац"
+              className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {/* Пункты с lead-меткой (например, «am» / «is» / «are») */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Пункты с выделением</Label>
+          <button
+            type="button"
+            onClick={() => onChange({ ...section, bullets: [...(section.bullets ?? []), { lead: '', text: '', examples: [] }] })}
             className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-[11px] font-black text-teal-600 transition hover:bg-teal-100"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden /> пункт списка
           </button>
         </div>
-      )}
+        {(section.bullets ?? []).map((b, bi) => (
+          <div key={bi} className="space-y-2 rounded-2xl bg-orange-50/50 p-2.5">
+            <div className="flex gap-1.5">
+              <Input
+                value={b.lead}
+                onChange={(e) =>
+                  onChange({
+                    ...section,
+                    bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, lead: e.target.value } : x)),
+                  })
+                }
+                placeholder="am"
+                aria-label="Выделенное начало пункта"
+                className="h-9 w-24 shrink-0 rounded-xl text-center font-mono font-black"
+              />
+              <Input
+                value={b.text}
+                onChange={(e) =>
+                  onChange({
+                    ...section,
+                    bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, text: e.target.value } : x)),
+                  })
+                }
+                placeholder="Текст пункта"
+                aria-label="Текст пункта"
+                className="h-9 min-w-0 flex-1 rounded-xl"
+              />
+              <button
+                type="button"
+                onClick={() => onChange({ ...section, bullets: (section.bullets ?? []).filter((_, xi) => xi !== bi) })}
+                aria-label="Удалить пункт"
+                title="Удалить пункт"
+                className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
+            <ExamplesEditor
+              label="Примеры пункта"
+              items={b.examples ?? []}
+              onChange={(examples) =>
+                onChange({
+                  ...section,
+                  bullets: (section.bullets ?? []).map((x, xi) => (xi === bi ? { ...x, examples } : x)),
+                })
+              }
+            />
+          </div>
+        ))}
+      </div>
 
       <ExamplesEditor
         label="Примеры секции"
@@ -1619,27 +1900,242 @@ function SectionEditor({
   )
 }
 
-// Главный редактор шага: шапка (название/подзаголовок) + поля по типу шага
-function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: () => void }) {
+// ─── Оверлей-редактор шага: страница урока остаётся собой, у блоков ✏️ ───────
+// Правки текста/абзацев сохраняются кнопкой «Сохранить» в блоке или в панели
+// (PATCH /api/steps/[id]); слова правятся своими API. onSaved — родитель
+// перечитает юнит, и правка сразу видна в уроке.
+
+// Правка слов юнита прямо в списке вокабуляра (✏️ → строка становится полями)
+function VocabularyOverlayEdit({ unit, onSaved }: { unit: UnitDetail; onSaved?: () => void }) {
   const { toast } = useToast()
+  const settings = usePlayer((s) => s.settings)
+  const [editId, setEditId] = useState<string | null>(null)
+  const [form, setForm] = useState({ term: '', translation: '', transcription: '', example: '' })
+  const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
+
+  const startEdit = (w: WordItem) => {
+    setEditId(w.id)
+    setForm({ term: w.term, translation: w.translation, transcription: w.transcription, example: w.example })
+  }
+
+  const saveWord = async () => {
+    if (!editId) return
+    if (!form.term.trim() || !form.translation.trim()) {
+      toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
+      return
+    }
+    setBusy(true)
+    try {
+      await api.updateWord(editId, {
+        term: form.term,
+        translation: form.translation,
+        transcription: form.transcription,
+        example: form.example,
+      })
+      toast({ title: 'Слово сохранено' })
+      setEditId(null)
+      onSaved?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить слово', variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const removeWord = async (id: string, term: string) => {
+    try {
+      await api.deleteWord(id)
+      toast({ title: `Слово «${term}» удалено` })
+      onSaved?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось удалить слово', variant: 'destructive' })
+    }
+  }
+
+  const addWord = async () => {
+    if (!form.term.trim() || !form.translation.trim()) {
+      toast({ title: 'Нужны слово и перевод', variant: 'destructive' })
+      return
+    }
+    setBusy(true)
+    try {
+      await api.addWords(unit.id, [
+        { term: form.term, translation: form.translation, transcription: form.transcription, example: form.example },
+      ])
+      toast({ title: 'Слово добавлено' })
+      setForm({ term: '', translation: '', transcription: '', example: '' })
+      setAdding(false)
+      onSaved?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось добавить слово', variant: 'destructive' })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      <div className="mb-3 flex items-center gap-3">
+        <span className="grid h-12 w-12 place-items-center rounded-2xl bg-orange-100 text-2xl" aria-hidden>
+          📖
+        </span>
+        <div>
+          <h2 className="text-lg font-black text-gray-900">Слова и фразы юнита ({unit.words.length})</h2>
+          <p className="text-xs text-gray-400">Правь слово прямо в строке: ✏️ — правка, корзина — удалить</p>
+        </div>
+      </div>
+
+      <div className="nice-scroll max-h-96 space-y-2 overflow-y-auto rounded-3xl bg-orange-50/30 p-3">
+        {unit.words.map((w) =>
+          editId === w.id ? (
+            <div key={w.id} className="space-y-1.5 rounded-2xl bg-white p-2.5 ring-2 ring-teal-300">
+              <div className="grid grid-cols-2 gap-1.5">
+                <Input
+                  value={form.term}
+                  onChange={(e) => setForm({ ...form, term: e.target.value })}
+                  placeholder="слово (to cook)"
+                  aria-label="Слово"
+                  className="h-9 rounded-xl"
+                />
+                <Input
+                  value={form.translation}
+                  onChange={(e) => setForm({ ...form, translation: e.target.value })}
+                  placeholder="перевод (варианты через |)"
+                  aria-label="Перевод"
+                  className="h-9 rounded-xl"
+                />
+                <Input
+                  value={form.transcription}
+                  onChange={(e) => setForm({ ...form, transcription: e.target.value })}
+                  placeholder="транскрипция"
+                  aria-label="Транскрипция"
+                  className="h-9 rounded-xl"
+                />
+                <Input
+                  value={form.example}
+                  onChange={(e) => setForm({ ...form, example: e.target.value })}
+                  placeholder="пример"
+                  aria-label="Пример"
+                  className="h-9 rounded-xl"
+                />
+              </div>
+              <EditActions onSave={() => void saveWord()} onCancel={() => setEditId(null)} saving={busy} />
+            </div>
+          ) : (
+            <div key={w.id} className="flex items-start gap-3 rounded-2xl bg-white p-2 transition hover:bg-orange-50/60">
+              <button
+                type="button"
+                onClick={() => playWordAudio(w, unit.course.speechLang, settings.speechRate)}
+                aria-label={`Прослушать ${w.term}`}
+                className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-teal-100 text-teal-600 transition hover:bg-teal-500 hover:text-white active:scale-95"
+              >
+                <Volume2 className="h-4 w-4" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="font-black text-gray-900">{w.term}</span>
+                  {w.audioUrl && (
+                    <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-600" title="Озвучено голосом автора курса">
+                      🎧 голос
+                    </span>
+                  )}
+                </div>
+                <div className="text-sm font-bold text-teal-700">{splitTranslations(w.translation).join(', ')}</div>
+                {w.example && <div className="mt-0.5 text-xs italic text-gray-400">{w.example}</div>}
+              </div>
+              <EditBtn onClick={() => startEdit(w)} label={`Править «${w.term}»`} />
+              <button
+                type="button"
+                onClick={() => void removeWord(w.id, w.term)}
+                aria-label={`Удалить «${w.term}»`}
+                title="Удалить слово"
+                className="shrink-0 rounded-full p-1 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden />
+              </button>
+            </div>
+          ),
+        )}
+        {unit.words.length === 0 && <p className="p-2 text-sm text-gray-400">В юните пока нет слов — добавьте первое ниже.</p>}
+      </div>
+
+      {/* Добавление слова прямо в списке */}
+      {adding ? (
+        <div className="mt-3 space-y-1.5 rounded-2xl bg-teal-50/50 p-2.5 ring-2 ring-teal-200">
+          <div className="grid grid-cols-2 gap-1.5">
+            <Input
+              value={form.term}
+              onChange={(e) => setForm({ ...form, term: e.target.value })}
+              placeholder="слово (to cook)"
+              aria-label="Новое слово"
+              className="h-9 rounded-xl"
+            />
+            <Input
+              value={form.translation}
+              onChange={(e) => setForm({ ...form, translation: e.target.value })}
+              placeholder="перевод (варианты через |)"
+              aria-label="Перевод нового слова"
+              className="h-9 rounded-xl"
+            />
+            <Input
+              value={form.transcription}
+              onChange={(e) => setForm({ ...form, transcription: e.target.value })}
+              placeholder="транскрипция"
+              aria-label="Транскрипция нового слова"
+              className="h-9 rounded-xl"
+            />
+            <Input
+              value={form.example}
+              onChange={(e) => setForm({ ...form, example: e.target.value })}
+              placeholder="пример"
+              aria-label="Пример нового слова"
+              className="h-9 rounded-xl"
+            />
+          </div>
+          <EditActions onSave={() => void addWord()} onCancel={() => setAdding(false)} saving={busy} />
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setAdding(true)}
+          className="mt-3 inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1.5 text-xs font-black text-teal-600 transition hover:bg-teal-100"
+        >
+          <Plus className="h-4 w-4" aria-hidden /> Добавить слово
+        </button>
+      )}
+    </div>
+  )
+}
+
+// Оверлей-редактор шага: правка ПРЯМО поверх страницы урока
+function StepOverlayEditor({ step, unit, onSaved }: { step: LessonStepItem; unit: UnitDetail; onSaved?: () => void }) {
+  const { toast } = useToast()
+  const [saving, setSaving] = useState(false)
   const [title, setTitle] = useState(step.title)
   const [subtitle, setSubtitle] = useState(step.subtitle)
   const [body, setBody] = useState<Record<string, unknown>>(
     () => JSON.parse(JSON.stringify(step.body ?? {})) as Record<string, unknown>,
   )
-  const [saving, setSaving] = useState(false)
+  const [panelOpen, setPanelOpen] = useState(true)
+  // ref — синхронный доступ к черновику: панель «Сохранить» сохраняет то,
+  // что только что закоммитили contentEditable-блоки в этом же событии
+  const bodyRef = useRef(body)
+  bodyRef.current = body
 
   const tb = body as unknown as TheoryBody
   const ib = body as unknown as IntroBody
-  const patch = (p: Record<string, unknown>) => setBody((cur) => ({ ...cur, ...p }))
-
-  const resetDraft = () => {
-    setTitle(step.title)
-    setSubtitle(step.subtitle)
-    setBody(JSON.parse(JSON.stringify(step.body ?? {})) as Record<string, unknown>)
+  const patch = (p: Record<string, unknown>) => {
+    bodyRef.current = { ...bodyRef.current, ...p }
+    setBody(bodyRef.current)
+  }
+  const resetBody = () => {
+    const fresh = JSON.parse(JSON.stringify(step.body ?? {})) as Record<string, unknown>
+    bodyRef.current = fresh
+    setBody(fresh)
   }
 
-  const save = async () => {
+  const saveStep = useCallback(async () => {
     if (saving) return
     setSaving(true)
     try {
@@ -1647,9 +2143,12 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
         title: title.trim() || step.title,
         subtitle: subtitle.trim(),
         kind: step.kind,
-        body,
+        body: bodyRef.current,
       })
-      toast({ title: 'Шаг сохранён', description: `«${title.trim() || step.title}» обновлён — правка уже видна в уроке.` })
+      toast({
+        title: 'Шаг сохранён',
+        description: `«${title.trim() || step.title}» обновлён — правка уже видна в уроке.`,
+      })
       onSaved?.()
     } catch (e) {
       toast({
@@ -1659,54 +2158,66 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
     } finally {
       setSaving(false)
     }
-  }
+  }, [onSaved, saving, step, subtitle, title, toast])
+
+  // «Сохранить» из панели редактора: contentEditable-блоки коммитят текст
+  // (их слушатели сработают раньше — дети монтируются раньше), затем шаг целиком
+  useEffect(() => {
+    const h = () => void saveStep()
+    document.addEventListener(INLINE_SAVE_EVENT, h)
+    return () => document.removeEventListener(INLINE_SAVE_EVENT, h)
+  }, [saveStep])
+
+  const saveActions = <EditActions onSave={() => void saveStep()} onCancel={resetBody} saving={saving} />
 
   return (
     <div className="space-y-4">
-      {/* Полоса правки: бейдж + кнопки сохранения/сброса */}
+      {panelOpen && (
+        <EditorQuickPanel
+          onSaveAll={() => document.dispatchEvent(new CustomEvent(INLINE_SAVE_EVENT))}
+          onCollapse={() => setPanelOpen(false)}
+        />
+      )}
+
+      {/* Полоса правки: бейдж + вернуть панель, если свернули */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-3xl border-2 border-dashed border-teal-300 bg-teal-50/50 px-4 py-2.5">
         <span className="inline-flex items-center gap-1.5 text-xs font-black text-teal-700">
           <Pencil className="h-4 w-4" aria-hidden />
-          Правка шага на странице — изменения применяются по кнопке «Сохранить»
+          Правка поверх юнита: ✏️ у блока — править на месте, панель справа — жирный/курсив/цвета
         </span>
-        <span className="flex gap-1.5">
+        {!panelOpen && (
           <Button
             type="button"
             size="sm"
-            variant="outline"
-            onClick={resetDraft}
-            title="Вернуть текст как был"
-            className="h-8 rounded-full px-3 text-xs font-black"
+            onClick={() => setPanelOpen(true)}
+            className="h-8 rounded-full bg-teal-500 px-3 text-xs font-black text-white hover:bg-teal-600"
           >
-            <Undo2 className="mr-1 h-3.5 w-3.5" /> Отменить
+            <Palette className="mr-1 h-3.5 w-3.5" /> Панель редактора
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => void save()}
-            disabled={saving}
-            className="h-8 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
-          >
-            {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
-          </Button>
-        </span>
+        )}
       </div>
 
       {/* Название и подзаголовок шага */}
       <div className={editCardCls}>
         <div className="space-y-2">
-          <div>
-            <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Название шага</Label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 h-11 rounded-2xl font-black text-gray-900" />
-          </div>
-          <div>
-            <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Подзаголовок</Label>
-            <Input value={subtitle} onChange={(e) => setSubtitle(e.target.value)} placeholder="можно пустым" className="mt-1 h-11 rounded-2xl" />
-          </div>
+          <Input
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="h-11 rounded-2xl font-black text-gray-900"
+            aria-label="Название шага"
+          />
+          <Input
+            value={subtitle}
+            onChange={(e) => setSubtitle(e.target.value)}
+            placeholder="подзаголовок (можно пустым)"
+            className="h-10 rounded-2xl"
+            aria-label="Подзаголовок шага"
+          />
+          {saveActions}
         </div>
       </div>
 
-      {/* ── Поля по типу шага ── */}
+      {/* ── Блоки по типу шага (выглядят как в уроке, но редактируются) ── */}
       {step.kind === 'THEORY' && (
         <>
           <div className={editCardCls}>
@@ -1719,6 +2230,7 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
               placeholder="Текст теории — как в документе Word…"
               minHeight={220}
             />
+            {saveActions}
           </div>
 
           <div className={editCardCls}>
@@ -1727,6 +2239,7 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
               items={tb.examples ?? []}
               onChange={(examples) => patch({ examples })}
             />
+            {saveActions}
           </div>
 
           {(tb.sections ?? []).map((section, si) => (
@@ -1756,43 +2269,77 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
           >
             <Plus className="h-4 w-4" aria-hidden /> добавить секцию
           </button>
+          <div className="flex items-center justify-between gap-2 rounded-3xl border border-orange-100 bg-white px-4 py-3 shadow-sm">
+            <span className="text-xs font-bold text-gray-400">
+              Шаг «{step.title}» · {STEP_KIND_META[step.kind].label}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void saveStep()}
+              disabled={saving}
+              className="h-9 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
+            >
+              {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить всё
+            </Button>
+          </div>
         </>
       )}
 
       {step.kind === 'INTRO' && (
         <div className={editCardCls}>
           <div className="space-y-4">
-            <StringListEditor
+            <RichStringList
               label="Чему вы научитесь"
               items={ib.objectives ?? []}
               onChange={(objectives) => patch({ objectives })}
               placeholder="Например: спрягать am / is / are"
             />
-            <StringListEditor
+            <RichStringList
               label="Где применить эти знания"
               items={ib.applications ?? []}
               onChange={(applications) => patch({ applications })}
               placeholder="Например: переписка с друзьями"
             />
+            {saveActions}
           </div>
         </div>
       )}
 
-      {(step.kind === 'VOCABULARY' || step.kind === 'VOCAB_TEST' || step.kind === 'QUIZ') && (
+      {step.kind === 'VOCABULARY' && (
+        <>
+          <div className={editCardCls}>
+            <Label className="mb-1.5 block text-xs font-black uppercase tracking-wide text-gray-400">Вступление шага</Label>
+            <Input
+              value={String((body as Record<string, unknown>).intro ?? '')}
+              onChange={(e) => patch({ intro: e.target.value })}
+              placeholder="Например: нажмите 🔊, чтобы прослушать"
+              className="h-11 rounded-2xl"
+              aria-label="Вступление шага"
+            />
+            {saveActions}
+          </div>
+          <VocabularyOverlayEdit unit={unit} onSaved={onSaved} />
+        </>
+      )}
+
+      {(step.kind === 'VOCAB_TEST' || step.kind === 'QUIZ') && (
         <div className={editCardCls}>
           <div className="space-y-2">
             <div>
-              <Label className="text-xs font-black uppercase tracking-wide text-gray-400">Вступление шага</Label>
+              <Label className="mb-1.5 block text-xs font-black uppercase tracking-wide text-gray-400">Вступление шага</Label>
               <Input
                 value={String((body as Record<string, unknown>).intro ?? '')}
                 onChange={(e) => patch({ intro: e.target.value })}
-                placeholder="Например: нажмите 🔊, чтобы прослушать"
-                className="mt-1 h-11 rounded-2xl"
+                placeholder="Например: пройдите проверку, чтобы завершить урок"
+                className="h-11 rounded-2xl"
+                aria-label="Вступление шага"
               />
             </div>
+            {saveActions}
             {step.kind === 'VOCAB_TEST' && (
               <p className="rounded-2xl bg-teal-50/70 p-3 text-xs font-semibold text-teal-800">
-                Слова этого шага — из списка слов юнита: правятся во вкладке «🛠 Редактор» → «Слова» (там же их можно добавить).
+                Слова теста — из списка слов юнита. Хочешь добавить/поправить слова — включи шаг «Вокабуляр» в этом же режиме: там правка слов прямо в списке.
               </p>
             )}
             {step.kind === 'QUIZ' && (
@@ -1800,40 +2347,22 @@ function StepInlineEditor({ step, onSaved }: { step: LessonStepItem; onSaved?: (
                 Вопросы проверки правятся во вкладке «🛠 Редактор» → «Вопросы»; состав вопросов шага — там же в разделе «Шаги».
               </p>
             )}
-            {step.kind === 'VOCABULARY' && (
-              <p className="rounded-2xl bg-teal-50/70 p-3 text-xs font-semibold text-teal-800">
-                Список слов шага — это слова юнита: правятся во вкладке «🛠 Редактор» → «Слова».
-              </p>
-            )}
           </div>
         </div>
       )}
-
-      {/* Нижняя панель сохранения (дубль верхней — чтобы не искать глазами) */}
-      <div className="flex items-center justify-between gap-2 rounded-3xl border border-orange-100 bg-white px-4 py-3 shadow-sm">
-        <span className="text-xs font-bold text-gray-400">
-          Шаг «{step.title}» · {STEP_KIND_META[step.kind].label}
-        </span>
-        <span className="flex gap-1.5">
-          <Button type="button" size="sm" variant="outline" onClick={resetDraft} className="h-9 rounded-full px-3 text-xs font-black">
-            <Undo2 className="mr-1 h-3.5 w-3.5" /> Отменить
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => void save()}
-            disabled={saving}
-            className="h-9 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600"
-          >
-            {saving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
-          </Button>
-        </span>
-      </div>
     </div>
   )
 }
 
-export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChanged }: LessonStepperProps) {
+export function LessonStepper({
+  unit,
+  onStartPractice,
+  edit = false,
+  onUnitChanged,
+  onBack,
+  onOpenUnit,
+  nextUnitId,
+}: LessonStepperProps) {
   const settings = usePlayer((s) => s.settings)
   const speechLang = unit.course.speechLang
   const speechRate = settings.speechRate
@@ -1870,6 +2399,8 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
 
   const finishLesson = useCallback(() => {
     const p = usePlayer.getState().profile
+    // Прогресс юнита: урок полностью пройден (для меню юнитов)
+    void api.saveUnitProgress({ playerId: p.id, unitId: unit.id, completed: true }).catch(() => undefined)
     const dayPayload = {
       playerId: p.id,
       unitId: unit.id,
@@ -1953,20 +2484,21 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [])
 
-  const restart = useCallback(() => {
-    setCompleted([])
-    setQuizResults({})
-    setStudyNote(null)
-    setBunAwarded(null)
-    setCurrent(0)
-    window.scrollTo({ top: 0, behavior: 'smooth' })
-  }, [])
-
   const finished = current >= steps.length
   const progressValue = steps.length ? (completed.length / steps.length) * 100 : 0
 
   // Вопросы для QUIZ-шага
   const questionsById = useMemo(() => new Map(unit.questions.map((q) => [q.id, q])), [unit.questions])
+
+  // Прогресс юнита: ошибки/освоенные слова тестов пишутся на сервер сразу после
+  // проверки/теста (меню юнитов покажет «ошибок N» и «слова 43/72»)
+  const recordProgress = useCallback(
+    (data: { errors?: number; correctWordIds?: string[] }) => {
+      const p = usePlayer.getState().profile
+      void api.saveUnitProgress({ playerId: p.id, unitId: unit.id, ...data }).catch(() => undefined)
+    },
+    [unit.id],
+  )
 
   const toQuizQuestion = useCallback(
     (q: QuestionItem): QuizQuestion => ({
@@ -1999,7 +2531,19 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
 
   const step = steps[Math.min(current, steps.length - 1)]
   const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
-  const quizQuestions = quizBody ? (quizBody.questionIds ?? []).map((id) => questionsById.get(id)).filter(Boolean).map((q) => toQuizQuestion(q!)) : []
+  // Вопросы QUIZ-шага: если у шага есть questionIds, но ВСЕ они «мёртвые»
+  // (вопросы удалялись/пересоздавались, а шаг остался со старыми ссылками),
+  // подхватываем пул вопросов юнита — урок не должен ломаться из-за рассинхрона
+  const quizQuestions = quizBody
+    ? (() => {
+        const resolved = (quizBody.questionIds ?? [])
+          .map((id) => questionsById.get(id))
+          .filter(Boolean)
+          .map((q) => toQuizQuestion(q!))
+        if (resolved.length > 0 || unit.questions.length === 0) return resolved
+        return shuffleArr(unit.questions.map(toQuizQuestion)).slice(0, 15)
+      })()
+    : []
   // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST) —
   // но в режиме правки шага ходим свободно (проверять свою же правку незачем)
   const stepBlocked = !edit && (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
@@ -2022,30 +2566,28 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
           {finished ? 'Урок пройден полностью.' : `Пройдено ${completed.length} из ${steps.length} шагов.`}
         </div>
 
-        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди */}
+        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди — любой можно выбрать сам (запрос игрока) */}
         <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
           {steps.map((s, i) => {
             const done = completed.includes(i)
             const isCurrent = i === current
-            const clickable = done || isCurrent
             return (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => {
-                  if (!clickable) return
                   setCurrent(i)
                   window.scrollTo({ top: 0, behavior: 'smooth' })
                 }}
                 aria-label={`${STEP_KIND_META[s.kind].label}: ${s.title}${done ? ' (пройден)' : ''}`}
                 aria-current={isCurrent ? 'step' : undefined}
-                className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
+                className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
                   isCurrent
                     ? 'bg-orange-500 text-white shadow-sm'
                     : done
                       ? 'bg-teal-100 text-teal-700 hover:bg-teal-200'
-                      : 'bg-gray-100 text-gray-400'
-                } ${clickable ? 'cursor-pointer' : 'cursor-default'}`}
+                      : 'bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600'
+                }`}
               >
                 {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
                 {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`}
@@ -2096,9 +2638,21 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
             >
               <Zap className="mr-1 h-5 w-5" /> Практика юнита
             </Button>
-            <Button onClick={restart} variant="outline" className="h-12 rounded-2xl px-6 font-black">
-              Пройти урок заново
-            </Button>
+            {/* К меню юнитов и следующий юнит — вместо «Пройти заново» (запрос игрока) */}
+            {onBack && (
+              <Button onClick={onBack} variant="outline" className="h-12 rounded-2xl px-6 font-black">
+                ← К меню юнитов
+              </Button>
+            )}
+            {nextUnitId && onOpenUnit && (
+              <Button
+                onClick={() => onOpenUnit(nextUnitId)}
+                variant="outline"
+                className="h-12 rounded-2xl border-2 border-teal-200 px-6 font-black text-teal-700 hover:bg-teal-50"
+              >
+                Следующий юнит <ChevronRight className="ml-1 h-5 w-5" />
+              </Button>
+            )}
           </div>
         </div>
       ) : (
@@ -2113,10 +2667,10 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
             </div>
           </header>
 
-          {/* ── Контент шага: в режиме правки — редактор прямо на странице,
+          {/* ── Контент шага: в режиме правки — оверлей-редактор поверх урока,
               иначе обычный вид (тот же, что всегда) ── */}
           {edit ? (
-            <StepInlineEditor key={step.id} step={step} onSaved={onUnitChanged} />
+            <StepOverlayEditor key={step.id} step={step} unit={unit} onSaved={onUnitChanged} />
           ) : (
             <>
               {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
@@ -2129,9 +2683,11 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
                   unit={unit}
                   speechLang={speechLang}
                   speechRate={speechRate}
-                  onFinish={(correct, total) => {
+                  onFinish={(correct, total, extra) => {
                     setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                     markCompleted(current)
+                    // Прогресс юнита: ошибки теста + освоенные слова (43/72 в меню юнитов)
+                    recordProgress({ errors: extra.wrongCount, correctWordIds: extra.correctWordIds })
                   }}
                 />
               )}
@@ -2145,9 +2701,10 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
                     intro={quizBody.intro}
                     speechLang={speechLang}
                     speechRate={speechRate}
-                    onFinish={(correct, total) => {
+                    onFinish={(correct, total, wrong) => {
                       setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                       markCompleted(current)
+                      recordProgress({ errors: wrong })
                     }}
                   />
                 ) : (
@@ -2155,9 +2712,12 @@ export function LessonStepper({ unit, onStartPractice, edit = false, onUnitChang
                     key={step.id}
                     questions={quizQuestions}
                     intro={quizBody?.intro}
-                    onFinish={(correct, total) => {
+                    // Пул похожих вопросов юнита — для пенальти «+5 похожих» за ошибку
+                    similarPool={unit.questions.map(toQuizQuestion)}
+                    onFinish={(correct, total, wrong) => {
                       setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                       markCompleted(current)
+                      recordProgress({ errors: wrong })
                     }}
                   />
                 ))}

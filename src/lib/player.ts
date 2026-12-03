@@ -98,6 +98,23 @@ export interface MistakeEntry {
   at: number
 }
 
+// Ошибённое СЛОВО из теста слов (Анки-механика): попадает в «Работу над ошибками»
+// сразу при ошибке и независимо от того, верно ли отвечен повтор. Слово уходит
+// из списка, когда игрок отвечает на него верно 3 раза подряд (в любом тесте).
+export interface WordMistakeEntry {
+  term: string // слово на изучаемом языке
+  translation: string // переводы через «|»
+  transcription: string
+  example: string
+  wrongCount: number // сколько раз ошиблись (всего)
+  streak: number // верных ответов подряд; 3 → слово покидает список
+  unitId?: string
+  updatedAt: number
+}
+
+// Сколько верных ответов подряд нужно, чтобы слово покинуло «работу над ошибками»
+export const WORD_MISTAKE_CLEAR_STREAK = 3
+
 // Итог сыгранной дуэли (история матчей в профиле)
 export interface MatchHistoryEntry {
   id: string
@@ -188,6 +205,7 @@ interface PlayerState {
   settings: Settings
   history: MatchHistoryEntry[]
   mistakes: MistakeEntry[]
+  wordMistakes: WordMistakeEntry[]
   updateProfile: (patch: Partial<Profile>) => void
   updateSettings: (patch: Partial<Settings>) => void
   resetProfileFresh: () => void
@@ -197,6 +215,9 @@ interface PlayerState {
   resetProgress: () => void
   addHistory: (entry: MatchHistoryEntry) => void
   addMistakes: (entries: MistakeEntry[]) => void
+  addWordMistake: (entry: { term: string; translation: string; transcription?: string; example?: string; unitId?: string }) => void
+  markWordCorrect: (term: string) => void
+  removeWordMistake: (term: string) => void
   clearMistake: (qid: string) => void
   clearHistory: () => void
 }
@@ -260,6 +281,7 @@ export const usePlayer = create<PlayerState>()(
       settings: { ...DEFAULT_SETTINGS },
       history: [],
       mistakes: [],
+      wordMistakes: [],
       updateProfile: (patch) => set((s) => ({ profile: { ...s.profile, ...patch } })),
       updateSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
       addXp: (n) => set((s) => ({ profile: { ...s.profile, xp: Math.max(0, s.profile.xp + n), totalXp: Math.max(0, s.profile.totalXp + n) } })),
@@ -301,6 +323,7 @@ export const usePlayer = create<PlayerState>()(
           profile: { ...DEFAULT_PROFILE, id: makeId() },
           history: [],
           mistakes: [],
+          wordMistakes: [],
           settings: s.settings,
         })),
       addHistory: (entry) =>
@@ -313,6 +336,60 @@ export const usePlayer = create<PlayerState>()(
           return { mistakes: list }
         }),
       clearMistake: (qid) => set((s) => ({ mistakes: s.mistakes.filter((m) => m.qid !== qid) })),
+      // Слово ошибено: создаём/освежаем запись «работы над ошибками» (стрик сбрасывается)
+      addWordMistake: (entry) =>
+        set((s) => {
+          const key = entry.term.trim().toLowerCase()
+          if (!key) return s
+          const list = [...s.wordMistakes]
+          const idx = list.findIndex((m) => m.term.trim().toLowerCase() === key)
+          if (idx >= 0) {
+            const old = list[idx]!
+            list[idx] = {
+              ...old,
+              wrongCount: old.wrongCount + 1,
+              streak: 0,
+              translation: entry.translation || old.translation,
+              transcription: entry.transcription ?? old.transcription,
+              example: entry.example ?? old.example,
+              unitId: entry.unitId ?? old.unitId,
+              updatedAt: Date.now(),
+            }
+          } else {
+            list.push({
+              term: entry.term.trim(),
+              translation: entry.translation,
+              transcription: entry.transcription ?? '',
+              example: entry.example ?? '',
+              wrongCount: 1,
+              streak: 0,
+              unitId: entry.unitId,
+              updatedAt: Date.now(),
+            })
+          }
+          list.sort((a, b) => b.updatedAt - a.updatedAt)
+          return { wordMistakes: list.slice(0, 300) }
+        }),
+      // Верный ответ на слово: стрик +1; 3 подряд — слово уходит из списка навсегда
+      markWordCorrect: (term) =>
+        set((s) => {
+          const key = term.trim().toLowerCase()
+          const idx = s.wordMistakes.findIndex((m) => m.term.trim().toLowerCase() === key)
+          if (idx < 0) return s
+          const old = s.wordMistakes[idx]!
+          const streak = old.streak + 1
+          if (streak >= WORD_MISTAKE_CLEAR_STREAK) {
+            return { wordMistakes: s.wordMistakes.filter((_, i) => i !== idx) }
+          }
+          const list = [...s.wordMistakes]
+          list[idx] = { ...old, streak, updatedAt: Date.now() }
+          return { wordMistakes: list }
+        }),
+      // Ручное удаление слова из «работы над ошибками» (крестик в списке)
+      removeWordMistake: (term) =>
+        set((s) => ({
+          wordMistakes: s.wordMistakes.filter((m) => m.term.trim().toLowerCase() !== term.trim().toLowerCase()),
+        })),
       clearHistory: () => set({ history: [] }),
     }),
     {
@@ -339,6 +416,7 @@ export const usePlayer = create<PlayerState>()(
         }
         merged.history = p?.history ?? []
         merged.mistakes = p?.mistakes ?? []
+        merged.wordMistakes = p?.wordMistakes ?? []
         return merged
       },
     },

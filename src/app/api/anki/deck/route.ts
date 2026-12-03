@@ -128,27 +128,49 @@ export async function POST(req: NextRequest) {
     const wordIds: string[] = Array.isArray(body.wordIds)
       ? body.wordIds.filter((x: unknown) => typeof x === 'string' && x).slice(0, 2000)
       : []
-    if (wordIds.length === 0) {
-      return NextResponse.json({ error: 'Не выбрано ни одного слова' }, { status: 400 })
-    }
 
-    // Слова выбранных id, сгруппированные по юнитам (юнит → подколода).
-    // PHRASE-карточки (фразы вокабуляра) тоже идут в колоду: у юнита 1 английского
-    // это все слова и именно на них висят аудиофайлы — колода без них теряла бы звук.
-    const words = await db.word.findMany({
-      where: { id: { in: wordIds } },
-      orderBy: [{ unit: { order: 'asc' } }, { order: 'asc' }],
-      select: {
-        term: true,
-        translation: true,
-        transcription: true,
-        example: true,
-        audioUrl: true,
-        unit: { select: { title: true, subtitle: true } },
-      },
-    })
+    // Произвольный список слов (мини-колода «Работа над ошибками»): клиент сам
+    // присылает строки { term, translation, transcription?, example?, audioUrl? }.
+    interface CustomWordRow {
+      term: string
+      translation: string
+      transcription: string
+      example: string
+      audioUrl: string
+      unit: { title: string; subtitle: string }
+    }
+    let words: CustomWordRow[] = []
+    if (Array.isArray(body.words)) {
+      words = (body.words as Record<string, unknown>[])
+        .map((w) => ({
+          term: String(w?.term ?? '').trim(),
+          translation: String(w?.translation ?? '').trim(),
+          transcription: String(w?.transcription ?? '').trim(),
+          example: String(w?.example ?? '').trim(),
+          audioUrl: String(w?.audioUrl ?? '').trim(),
+          unit: { title: String(w?.unitTitle ?? 'Ошибки').trim() || 'Ошибки', subtitle: '' },
+        }))
+        .filter((w) => w.term && w.translation)
+        .slice(0, 2000)
+    } else if (wordIds.length > 0) {
+      // Слова выбранных id, сгруппированные по юнитам (юнит → подколода).
+      // PHRASE-карточки (фразы вокабуляра) тоже идут в колоду: у юнита 1 английского
+      // это все слова и именно на них висят аудиофайлы — колода без них теряла бы звук.
+      words = await db.word.findMany({
+        where: { id: { in: wordIds } },
+        orderBy: [{ unit: { order: 'asc' } }, { order: 'asc' }],
+        select: {
+          term: true,
+          translation: true,
+          transcription: true,
+          example: true,
+          audioUrl: true,
+          unit: { select: { title: true, subtitle: true } },
+        },
+      })
+    }
     if (words.length === 0) {
-      return NextResponse.json({ error: 'Выбранные слова не найдены' }, { status: 404 })
+      return NextResponse.json({ error: 'Не выбрано ни одного слова' }, { status: 400 })
     }
 
     // Группировка по юнитам в порядке обхода

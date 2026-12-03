@@ -56,17 +56,39 @@ const parseOptions = (raw: string) =>
     .map((o) => o.trim())
     .filter(Boolean)
 
+// Крошечный карандаш: «править этот блок прямо здесь» (god-режим)
+function EditBtnUnit({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="Править название юнита"
+      title="Править название и подзаголовок юнита"
+      className="shrink-0 rounded-full p-1.5 text-gray-300 transition hover:bg-teal-50 hover:text-teal-500"
+    >
+      <Pencil className="h-4 w-4" aria-hidden />
+    </button>
+  )
+}
+
 interface UnitViewProps {
   unitId: string
   onBack: () => void
   onStartPractice: (courseId: string, unitId: string) => void
   onUnitDeleted: () => void
+  // Переход к другому юниту курса (кнопка «Следующий юнит» на экране завершения)
+  onNavigateUnit?: (unitId: string) => void
 }
 
-export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: UnitViewProps) {
+export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNavigateUnit }: UnitViewProps) {
   const [unit, setUnit] = useState<UnitDetail | null>(null)
   const [error, setError] = useState('')
   const { toast } = useToast()
+
+  // Правка заголовка/подзаголовка юнита прямо в шапке (god-режим, ✏️ рядом с названием)
+  const [metaEdit, setMetaEdit] = useState(false)
+  const [metaForm, setMetaForm] = useState({ title: '', subtitle: '' })
+  const [metaSaving, setMetaSaving] = useState(false)
 
   // God-режим: кнопка полного редактора юнита видна только владельцу (аккаунт Li)
   // при включённом переключателе — тот же паттерн, что в profile-view (godActive).
@@ -91,6 +113,24 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
   useEffect(() => {
     reload()
   }, [reload])
+
+  const saveUnitMeta = async () => {
+    if (!metaForm.title.trim()) {
+      toast({ title: 'Название юнита не может быть пустым', variant: 'destructive' })
+      return
+    }
+    setMetaSaving(true)
+    try {
+      await api.updateUnitMeta(unitId, { title: metaForm.title.trim(), subtitle: metaForm.subtitle.trim() })
+      toast({ title: 'Юнит сохранён' })
+      setMetaEdit(false)
+      reload()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить юнит', variant: 'destructive' })
+    } finally {
+      setMetaSaving(false)
+    }
+  }
 
   if (error) {
     return (
@@ -136,9 +176,46 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
             {unit.course.emoji}
           </span>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate text-xl font-black text-gray-900">{unit.title}</h1>
-            {unit.subtitle && <p className="truncate text-sm italic text-gray-400">{unit.subtitle}</p>}
+            {metaEdit ? (
+              <div className="space-y-1.5">
+                <Input
+                  value={metaForm.title}
+                  onChange={(e) => setMetaForm({ ...metaForm, title: e.target.value })}
+                  className="h-10 rounded-2xl font-black text-gray-900"
+                  aria-label="Название юнита"
+                />
+                <Input
+                  value={metaForm.subtitle}
+                  onChange={(e) => setMetaForm({ ...metaForm, subtitle: e.target.value })}
+                  placeholder="подзаголовок (на изучаемом языке)"
+                  className="h-9 rounded-2xl"
+                  aria-label="Подзаголовок юнита"
+                />
+                <div className="flex gap-1.5">
+                  <Button size="sm" onClick={() => void saveUnitMeta()} disabled={metaSaving} className="h-8 rounded-full bg-teal-500 px-3 text-xs font-black text-white hover:bg-teal-600">
+                    {metaSaving ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Save className="mr-1 h-3.5 w-3.5" />} Сохранить
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setMetaEdit(false)} className="h-8 rounded-full px-3 text-xs font-black">
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <h1 className="truncate text-xl font-black text-gray-900">{unit.title}</h1>
+                {unit.subtitle && <p className="truncate text-sm italic text-gray-400">{unit.subtitle}</p>}
+              </>
+            )}
           </div>
+          {/* God-режим: ✏️ у заголовка юнита — править название/подзаголовок на месте */}
+          {godActive && !metaEdit && (
+            <EditBtnUnit
+              onClick={() => {
+                setMetaForm({ title: unit.title, subtitle: unit.subtitle })
+                setMetaEdit(true)
+              }}
+            />
+          )}
           {/* God-режим: кнопка инлайн-правки шагов прямо на странице урока.
               Полный редактор — по вкладке «🛠 Редактор». */}
           {godActive && (
@@ -182,6 +259,9 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted }: Uni
             onStartPractice={onStartPractice}
             edit={godActive && inlineEdit}
             onUnitChanged={reload}
+            onBack={onBack}
+            nextUnitId={unit.nextUnitId ?? null}
+            onOpenUnit={onNavigateUnit}
           />
         </TabsContent>
 

@@ -100,6 +100,9 @@ export interface UnitDetail {
   grammar: GrammarItem[]
   questions: QuestionItem[]
   steps: LessonStepItem[]
+  /** Соседи юнита по курсу (для кнопки «Следующий юнит» на экране завершения) */
+  nextUnitId?: string | null
+  prevUnitId?: string | null
 }
 
 // ─── Шаги урока (пошаговое прохождение) ────────────────────────────────────
@@ -180,6 +183,8 @@ export interface VocabularyBody {
 // Стоит между теорией и заданиями: ученик сначала знакомится со словами,
 // затем проходит тест (раунды по 5 вопросов), чтобы слова в заданиях не были неожиданными.
 export interface VocabWord {
+  /** id слова в таблице Word (для учёта «освоено 43 из 72 слов»); у legacy-слов из body его нет */
+  id?: string
   term: string // слово на изучаемом языке
   translations: string[] // все равнозначные переводы («пол», «этаж» — засчитывается любой)
 }

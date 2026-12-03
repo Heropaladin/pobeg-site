@@ -26,15 +26,17 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { pluralRu } from '@/lib/player'
+import { usePlayer } from '@/lib/player'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { useAuthState } from '@/lib/account'
 import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
 import { WordsDeckDialog } from './words-deck-dialog'
+import { WordMistakesDialog } from './word-mistakes-dialog'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, BookOpen, GraduationCap, HelpCircle, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+import { AlertTriangle, BookMarked, BookOpen, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -68,6 +70,27 @@ interface StudyViewProps {
   onStartPractice: (courseId: string, unitId: string) => void
 }
 
+// Цветовые маркеры меню юнитов (запрос игрока): ошибки — 0 серый, много красный;
+// слова — частично жёлтый, все — зелёный
+export function errorsBadgeCls(n: number): string {
+  if (n <= 0) return 'bg-gray-100 text-gray-500'
+  if (n < 5) return 'bg-amber-50 text-amber-600'
+  if (n < 10) return 'bg-orange-100 text-orange-600'
+  return 'bg-red-100 text-red-600'
+}
+
+export function wordsBadgeCls(done: number, total: number): string {
+  if (total > 0 && done >= total) return 'bg-teal-100 text-teal-700'
+  if (done > 0) return 'bg-yellow-100 text-yellow-700'
+  return 'bg-gray-100 text-gray-500'
+}
+
+interface UnitProgressInfo {
+  completed: boolean
+  totalErrors: number
+  wordsDone: string[]
+}
+
 export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPractice }: StudyViewProps) {
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -86,6 +109,26 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const [courseWordsLoading, setCourseWordsLoading] = useState(false)
   const [wordsOpen, setWordsOpen] = useState(false)
   const { toast } = useToast()
+
+  // ── Прогресс по юнитам (пройден / ошибки / слова 43/72) + работа над ошибками ──
+  const playerId = usePlayer((s) => s.profile.id)
+  const wordMistakesCount = usePlayer((s) => s.wordMistakes.length)
+  const [unitProgress, setUnitProgress] = useState<Record<string, UnitProgressInfo>>({})
+  const [mistakesOpen, setMistakesOpen] = useState(false)
+
+  useEffect(() => {
+    if (!playerId) return
+    let alive = true
+    api
+      .getUnitProgress(playerId)
+      .then((res) => {
+        if (alive) setUnitProgress(res.progress)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [playerId, unitId]) // unitId: вернулись из юнита — освежаем бейджи
   // Правки контента (создание/редактирование/удаление курсов и юнитов) — только
   // владельцу (аккаунт Li). Сервер тоже закрывает правки god-проверкой: игроки
   // учатся как раньше, но кнопки «создать/удалить» им просто не показываются.
@@ -229,6 +272,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
       <UnitPageWrapper
         unitId={unitId}
         onBack={() => setUnitId(null)}
+        onNavigateUnit={(id) => setUnitId(id)}
         onStartPractice={(cid, uid) => onStartPractice(cid, uid)}
         onUnitDeleted={() => {
           setUnitId(null)
@@ -404,6 +448,38 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         loading={courseWordsLoading}
       />
 
+      {/* Работа над ошибками: слова, в которых были ошибки в тестах слов.
+          Можно потренировать или скачать колодой для Anki (запрос игрока). */}
+      <button
+        onClick={() => setMistakesOpen(true)}
+        className={`mb-4 flex w-full items-center gap-3 rounded-3xl border p-4 text-left shadow-sm transition ${
+          wordMistakesCount > 0
+            ? 'border-orange-200 bg-orange-50/60 hover:border-orange-300 hover:bg-orange-50'
+            : 'border-gray-100 bg-gray-50/60 opacity-80'
+        }`}
+        aria-label="Открыть работу над ошибками по словам"
+      >
+        <span
+          className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white ${
+            wordMistakesCount > 0 ? 'bg-orange-500' : 'bg-gray-300'
+          }`}
+          aria-hidden
+        >
+          <ListChecks className="h-5 w-5" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-black text-gray-900">
+            {wordMistakesCount > 0 ? `Работа над ошибками — ${wordMistakesCount} ${pluralRu(wordMistakesCount, ['слово', 'слова', 'слов'])}` : 'Работа над ошибками — пока пусто'}
+          </span>
+          <span className="block text-xs font-semibold text-gray-500">
+            {wordMistakesCount > 0
+              ? 'Потренируй слова, в которых ошибся, или скачай колоду для Anki'
+              : 'Ошибёшься в тесте слов — слово появится здесь, пока не ответишь верно 3 раза подряд'}
+          </span>
+        </span>
+      </button>
+      <WordMistakesDialog open={mistakesOpen} onOpenChange={setMistakesOpen} />
+
       <div className="space-y-3">
         {course.units.map((u, i) => (
           <div
@@ -427,6 +503,36 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                   <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-gray-500">
                     <HelpCircle className="h-3 w-3" /> {u.questionsCount}
                   </span>
+                  {/* Прогресс юнита: пройден + цветовые маркеры ошибок и слов */}
+                  {(() => {
+                    const prog = unitProgress[u.id]
+                    if (!prog) return null
+                    return (
+                      <>
+                        {prog.completed && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-teal-500 px-2 py-0.5 text-white">
+                            <CheckCircle2 className="h-3 w-3" /> Пройден
+                          </span>
+                        )}
+                        {prog.totalErrors > 0 && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${errorsBadgeCls(prog.totalErrors)}`}
+                            title="Суммарные ошибки за все прохождения урока"
+                          >
+                            <AlertTriangle className="h-3 w-3" /> ошибок {prog.totalErrors}
+                          </span>
+                        )}
+                        {u.wordsCount > 0 && (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${wordsBadgeCls(prog.wordsDone.length, u.wordsCount)}`}
+                            title="Слова юнита, отвеченные верно в тестах слов"
+                          >
+                            <BookOpen className="h-3 w-3" /> слова {prog.wordsDone.length}/{u.wordsCount}
+                          </span>
+                        )}
+                      </>
+                    )
+                  })()}
                 </div>
               </div>
               {isGod && (
@@ -627,13 +733,23 @@ function CourseDialog({
 function UnitPageWrapper({
   unitId,
   onBack,
+  onNavigateUnit,
   onStartPractice,
   onUnitDeleted,
 }: {
   unitId: string
   onBack: () => void
+  onNavigateUnit: (unitId: string) => void
   onStartPractice: (courseId: string, unitId: string) => void
   onUnitDeleted: () => void
 }) {
-  return <UnitView unitId={unitId} onBack={onBack} onStartPractice={onStartPractice} onUnitDeleted={onUnitDeleted} />
+  return (
+    <UnitView
+      unitId={unitId}
+      onBack={onBack}
+      onNavigateUnit={onNavigateUnit}
+      onStartPractice={onStartPractice}
+      onUnitDeleted={onUnitDeleted}
+    />
+  )
 }

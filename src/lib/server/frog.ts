@@ -413,6 +413,11 @@ interface LlmPairAnswer {
   ruExists: boolean
   enExists: boolean
   isPair: boolean
+  /** Оба слова — словарные начальные формы (инфинитив, им. падеж ед.ч., базовая форма) */
+  ruLemma: boolean
+  enLemma: boolean
+  /** Хотя бы одно из слов — имя собственное (Иван, Москва, John…) */
+  properNoun: boolean
 }
 
 // Сколько часов действует негативный вердикт кэша. LLM ошибается редко, но
@@ -449,20 +454,26 @@ function resetZai() {
 
 function buildLlmPrompt(ru: string, en: string, strictJson: boolean): string {
   return [
-    'You are a strict bilingual dictionary validator for an English-learning game.',
+    'You are a strict bilingual dictionary validator for a language-learning game.',
     'A player claims this vocabulary pair: RUSSIAN word/phrase -> ENGLISH word/phrase.',
     `RUSSIAN: "${ru}"`,
     `ENGLISH: "${en}"`,
     'The input is usually a single word, but it can also be a legitimate multi-word expression (e.g. collocations, set phrases like "морской котик" -> "seal", "временный комитет" -> "interim committee", "morning star"). Judge the expression as a whole, not word by word.',
-    'Any standard dictionary form counts: nouns (including plurals and inflected forms), verbs (including "have", "has", "went"), adjectives, short idioms.',
+    'STRICT RULES of this game:',
+    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы", "стола"), verbs in infinitive ("делать", NOT "делает", "делал", "делая"), adjectives in masculine singular ("красивый", NOT "красивая", "красивому"). English: verb base form ("go", NOT "goes", "going", "went"), noun singular ("cat", NOT "cats"), adjective base ("big", NOT "bigger").',
+    '- PROPER NOUNS are forbidden: first names (иван, анна, john), cities (москва, london), countries, months/days, brands, languages as names. Even if written in lowercase, recognize proper nouns and reject them. Common nouns (кот, city) are fine.',
+    '- Abbreviations, made-up strings and gibberish are forbidden.',
     'Decide:',
-    '1. ruExists: is this a real Russian word or set phrase (any dictionary form)? Slang and common-noun phrases are allowed. Made-up strings are not.',
-    '2. enExists: is this a real English word or set phrase (any dictionary form)?',
+    '1. ruExists: is this a real Russian word or set phrase? Slang and common-noun phrases are allowed; made-up strings are not.',
+    '2. enExists: is this a real English word or set phrase?',
     '3. isPair: is the English entry a correct translation of the Russian entry in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.',
+    '4. ruLemma: is the RUSSIAN entry in dictionary base form (see STRICT RULES)?',
+    '5. enLemma: is the ENGLISH entry in dictionary base form?',
+    '6. properNoun: is either entry a proper noun?',
     'Never reveal or suggest the correct translation — the player must recall it themselves.',
     strictJson
-      ? 'Reply with ONLY a JSON object and nothing else: {"ruExists":boolean,"enExists":boolean,"isPair":boolean}'
-      : 'Answer with a tiny JSON object: {"ruExists":boolean,"enExists":boolean,"isPair":boolean} — no prose, no markdown fences.',
+      ? 'Reply with ONLY a JSON object and nothing else: {"ruExists":boolean,"enExists":boolean,"isPair":boolean,"ruLemma":boolean,"enLemma":boolean,"properNoun":boolean}'
+      : 'Answer with a tiny JSON object: {"ruExists":boolean,"enExists":boolean,"isPair":boolean,"ruLemma":boolean,"enLemma":boolean,"properNoun":boolean} — no prose, no markdown fences.',
   ].join('\n')
 }
 
@@ -476,6 +487,11 @@ function parseLlmJson(text: string): LlmPairAnswer | null {
       ruExists: bool(raw.ruExists),
       enExists: bool(raw.enExists),
       isPair: bool(raw.isPair),
+      // Поля строгих правил: старые ответы LLM без них считаем «мягкими»
+      // (начальная форма ок, имя собственное не обнаружено)
+      ruLemma: raw.ruLemma === undefined ? true : bool(raw.ruLemma),
+      enLemma: raw.enLemma === undefined ? true : bool(raw.enLemma),
+      properNoun: bool(raw.properNoun),
     }
   } catch {
     return null
@@ -516,20 +532,81 @@ async function askLlm(ru: string, en: string): Promise<LlmPairAnswer | null> {
   }
 }
 
-// Проверка пары: кэш → LLM → кэширование результата
+// ─── Офлайн-проверка без LLM (Wiktionary) ─────────────────────────────────────
+// Нужна на хостингах, где Z.ai-SDK недоступен (Render и любой другой VPS):
+// LLM-валидация там падала с «Проверка слов недоступна», и лягушка умирала.
+// Фолбэк: проверяем существование слов через открытые API Викисловаря
+// (ru.wiktionary.org для русского, en.wiktionary.org для английского).
+// Это лучшая проверка «слово существует», но строгие правила (начальная форма,
+// запрет имён собственных) в офлайне не определить — это делает LLM, когда доступен.
+
+const WIKTIONARY_TIMEOUT_MS = 6_000
+
+async function wiktionaryHasPage(host: string, title: string): Promise<boolean | null> {
+  try {
+    const url = `https://${host}/w/api.php?action=query&format=json&redirects=1&titles=${encodeURIComponent(title)}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
+      // Wikimedia требует описательный User-Agent с контактами — без него 403
+      headers: {
+        'User-Agent': 'PobegFrogGame/1.0 (https://github.com/Heropaladin/pobeg-site; frog-word-validator)',
+      },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { query?: { pages?: Record<string, { missing?: string; pageid?: number }> } }
+    const pages = Object.values(data.query?.pages ?? {})
+    if (pages.length === 0) return null
+    return pages.every((p) => !p.missing && (p.pageid ?? 0) > 0)
+  } catch {
+    return null
+  }
+}
+
+// Слово или устойчивое словосочетание: сначала ищем страницу целиком, для
+// словосочетаний — если её нет, требуем существования каждого слова.
+async function wiktionaryHasWord(host: string, text: string): Promise<boolean | null> {
+  const whole = await wiktionaryHasPage(host, text)
+  if (whole !== null && whole) return true
+  if (whole === null) return null
+  const parts = text.split(/[ -]+/).filter((w) => w.length > 1)
+  if (parts.length <= 1) return whole
+  const checks = await Promise.all(parts.map((p) => wiktionaryHasPage(host, p)))
+  if (checks.some((c) => c === null)) return null
+  return checks.every(Boolean)
+}
+
+async function offlineValidatePair(ru: string, en: string): Promise<PairVerdict | null> {
+  const [ruOk, enOk] = await Promise.all([
+    wiktionaryHasWord('ru.wiktionary.org', ru),
+    wiktionaryHasWord('en.wiktionary.org', en),
+  ])
+  if (ruOk === null || enOk === null) return null // сеть тоже недоступна
+  if (ruOk && enOk) {
+    await db.frogWordPair.create({ data: { ru, en, valid: true, note: 'офлайн-проверка' } }).catch(() => undefined)
+    return { verdict: 'valid' }
+  }
+  await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'слово не найдено (офлайн)' } }).catch(() => undefined)
+  return { verdict: 'not_word', message: 'Такого слова не существует!' }
+}
+
+// Проверка пары: кэш → LLM → офлайн-фолбэк (Wiktionary) → кэширование результата
 export async function validatePair(ru: string, en: string): Promise<PairVerdict> {
   const cached = await db.frogWordPair.findUnique({
     where: { ru_en: { ru, en } },
   }).catch(() => null)
   if (cached) {
     if (cached.valid) return { verdict: 'valid' }
-    // Негативный вердикт не вечный: через сутки перепроверяем у LLM.
+    // Негативный вердикт не вечный: через сутки перепроверяем.
     const age = Date.now() - cached.createdAt.getTime()
     if (age > NEGATIVE_CACHE_TTL_MS) {
       await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
     } else if (cached.note.includes('перевод')) {
       // Подсказывать перевод нельзя — игрок должен вспомнить его сам
       return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+    } else if (cached.note.includes('имя собственное')) {
+      return { verdict: 'not_word', message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!' }
+    } else if (cached.note.includes('начальная форма')) {
+      return { verdict: 'not_word', message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!' }
     } else {
       return { verdict: 'not_word', message: 'Такого слова не существует!' }
     }
@@ -541,18 +618,37 @@ export async function validatePair(ru: string, en: string): Promise<PairVerdict>
   } catch {
     answer = null
   }
-  if (!answer) {
-    return {
-      verdict: 'down',
-      message: 'Проверка слов недоступна. Лягушка подождёт — попробуй скормить слово чуть позже.',
-    }
-  }
 
-  if (answer.ruExists && answer.enExists && answer.isPair) {
+  // Строгие правила: имя собственное или не начальная форма — отказ с понятной причиной
+  if (answer && answer.ruExists && answer.enExists && answer.isPair) {
+    if (answer.properNoun) {
+      await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'имя собственное' } }).catch(() => undefined)
+      return {
+        verdict: 'not_word',
+        message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!',
+      }
+    }
+    if (!answer.ruLemma || !answer.enLemma) {
+      await db.frogWordPair.create({ data: { ru, en, valid: false, note: 'не начальная форма' } }).catch(() => undefined)
+      return {
+        verdict: 'not_word',
+        message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!',
+      }
+    }
     await db.frogWordPair
       .create({ data: { ru, en, valid: true, note: '' } })
       .catch(() => undefined)
     return { verdict: 'valid' }
+  }
+
+  // LLM недоступен (нет конфига/сети/таймауты) — офлайн-проверка через Викисловарь
+  if (!answer) {
+    const offline = await offlineValidatePair(ru, en).catch(() => null)
+    if (offline) return offline
+    return {
+      verdict: 'down',
+      message: 'Проверка слов недоступна. Лягушка подождёт — попробуй скормить слово чуть позже.',
+    }
   }
 
   const verdict: PairVerdict =

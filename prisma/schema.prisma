@@ -104,6 +104,23 @@ model Question {
   @@index([unitId])
 }
 
+// Прогресс игрока по юниту (для меню юнитов): пройден ли урок, сколько ошибок
+// накоплено и какие слова юнита уже отвечены верно (освоено 43 из 72 слов).
+// Ошибки копятся за все прохождения, слова — объединение по всем тестам слов.
+model UnitProgress {
+  id             String   @id @default(cuid())
+  playerId       String
+  unitId         String
+  completed      Boolean  @default(false) // урок полностью пройден
+  totalErrors    Int      @default(0)     // суммарные ошибки за все прохождения
+  correctWordIds Json     @default("[]")  // string[] — id слов, отвеченных верно в тестах слов
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([playerId, unitId])
+  @@index([unitId])
+}
+
 // Пользовательский список слов для мини-игры «БРОкколи диета от Галлины».
 // Отдельно от юнитов: игрок сам набирает слова или фразовые глаголы под игру.
 model BroccoliList {

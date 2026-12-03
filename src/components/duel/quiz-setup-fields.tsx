@@ -204,12 +204,11 @@ export function QuizSetupFields({
         )}
       </div>
 
-      {/* Раскладка по темам */}
+      {/* Раскладка по темам: одно число в поле «Равномерно» подставляется во все темы сразу */}
       <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-          <Label className="font-bold text-gray-700">Вопросов по темам (0 = равномерно)</Label>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <div className="flex items-center gap-1.5">
-            <span className="text-xs font-bold text-gray-400">равномерно по</span>
+            <span className="text-xs font-bold text-gray-400">Равномерно</span>
             <Input
               type="number"
               min={0}
@@ -219,18 +218,11 @@ export function QuizSetupFields({
                 const v = Math.max(0, Math.min(30, Math.floor(Number(e.target.value) || 0)))
                 setEvenCount(v)
               }}
-              placeholder="0"
+              placeholder="N"
               className="h-9 w-16 rounded-xl border-orange-100 text-center font-black"
               aria-label="Одинаковое количество вопросов на каждую тему"
             />
-            <span className="text-xs font-bold text-gray-400">темам</span>
-            <button
-              type="button"
-              onClick={() => onDistributionChange({})}
-              className="ml-1 text-xs font-bold text-teal-600 hover:underline"
-            >
-              Равномерно
-            </button>
+            <span className="text-xs font-bold text-gray-400">вопросов на каждую тему</span>
           </div>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -255,7 +247,7 @@ export function QuizSetupFields({
           ))}
         </div>
         <p className="text-xs text-gray-400">
-          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Введите число в поле «равномерно по темам» — во все четыре поля автоматически подставится одинаковое значение. Нули = темы распределятся равномерно автоматически. Чтобы взять все вопросы юнита (лексика, грамматика и аудирование вместе), нажмите кнопку «Все N» выше.
+          Например: 5 лексики + 5 грамматики + 5 аудирования — вопросы перемешаются. Введите число в поле «Равномерно» — во все четыре темы подставится одинаковое значение. Нули или пустое поле = темы распределятся равномерно автоматически. Чтобы взять все вопросы юнита (лексика, грамматика и аудирование вместе), нажмите кнопку «Все N» выше.
         </p>
       </div>
     </div>

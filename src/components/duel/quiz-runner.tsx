@@ -15,10 +15,15 @@ import { X } from 'lucide-react'
 import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, normalizeAnswer, textRequirementsOf } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 import { useEnterAction } from '@/hooks/use-enter-action'
+import { api } from '@/lib/api'
 
 // Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
 // (регистр, пунктуация, краткие/полные формы, порядок строк).
 export { isTextAnswerCorrect }
+
+// МЕХАНИКА ПЕНАЛЬТИ: за ошибку в конец очереди добавляются до 5 похожих
+// вопросов (то же правило/тема, но другие) — подбираются на сервере.
+const SIMILAR_COUNT = 5
 
 interface QuizRunnerProps {
   title: string
@@ -202,6 +207,8 @@ export function QuizRunner({
   onExit,
   onRestart,
 }: QuizRunnerProps) {
+  // Очередь — state: за ошибку в неё дописываются похожие вопросы (пенальти)
+  const [queue, setQueue] = useState<QuizQuestion[]>(questions)
   const [index, setIndex] = useState(0)
   const [score, setScore] = useState(0)
   const [correctCount, setCorrectCount] = useState(0)
@@ -212,6 +219,7 @@ export function QuizRunner({
   const topicStatsRef = useRef<Partial<Record<QuestionTopic, { correct: number; total: number }>>>({})
   const mistakesRef = useRef<{ prompt: string; answer: string }[]>([])
   const registeredRef = useRef(false)
+  const askedRef = useRef<Set<string>>(new Set())
 
   const registerSolo = usePlayer((s) => s.registerSolo)
   const addMistakes = usePlayer((s) => s.addMistakes)
@@ -219,13 +227,14 @@ export function QuizRunner({
   const settingsSound = usePlayer((s) => s.settings.sound)
   const playSound = soundOn && settingsSound
 
-  const q = questions[index]
-  const total = questions.length
+  const q = queue[index]
+  const total = queue.length
 
   const handleSettled = useCallback(
     ({ correct, gained, answer }: { correct: boolean; gained: number; answer: string }) => {
       scoreRef.current += gained
       if (correct) correctRef.current += 1
+      askedRef.current.add(q.id)
       const st = topicStatsRef.current[q.topic] ?? { correct: 0, total: 0 }
       topicStatsRef.current[q.topic] = { correct: st.correct + (correct ? 1 : 0), total: st.total + 1 }
       if (!correct) {
@@ -241,6 +250,21 @@ export function QuizRunner({
             at: Date.now(),
           },
         ])
+        // Пенальти: ошибка → до 5 похожих вопросов (то же правило/тема) в конец очереди.
+        // Ошибка сети не роняет тренировку — просто идём дальше без добавки.
+        void api
+          .getSimilarQuestions({
+            questionId: q.id,
+            excludeIds: [...askedRef.current, ...queue.map((x) => x.id)],
+            count: SIMILAR_COUNT,
+          })
+          .then((res) => {
+            if (res.questions.length > 0) {
+              const speechLang = q.speechLang
+              setQueue((prev) => [...prev, ...res.questions.map((x) => ({ ...x, speechLang }))])
+            }
+          })
+          .catch(() => undefined)
       } else {
         // Верный ответ убирает вопрос из списка ошибок
         clearMistake(q.id)
@@ -248,7 +272,7 @@ export function QuizRunner({
       setScore(scoreRef.current)
       setCorrectCount(correctRef.current)
     },
-    [q, addMistakes, clearMistake],
+    [q, addMistakes, clearMistake, queue],
   )
 
   const finish = useCallback(() => {
@@ -261,7 +285,7 @@ export function QuizRunner({
     if (playSound) sfx.finish()
     if (!registeredRef.current) {
       registeredRef.current = true
-      registerSolo(correctRef.current, total)
+      registerSolo(correctRef.current, queue.length)
       // XP на серверный кошелёк: +10 за каждый верный ответ. Гарантированная
       // доставка: при сбое сети событие уходит в очередь и повторяется движком
       // раз в секунду, пока сервер не подтвердит; статы применяются только
@@ -274,7 +298,7 @@ export function QuizRunner({
         source: 'solo',
       })
     }
-  }, [playSound, registerSolo, total])
+  }, [playSound, registerSolo, queue.length])
 
   const next = useCallback(() => {
     if (index + 1 >= total) finish()

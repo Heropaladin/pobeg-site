@@ -247,7 +247,12 @@ export const api = {
 
   // Скачать колоду Anki (.apkg) из выбранных слов: сервер собирает zip
   // (collection.anki2 + media), клиент сохраняет файл через <a download>.
-  downloadAnkiDeck: async (data: { courseName: string; wordIds: string[] }): Promise<void> => {
+  // words — произвольный список (мини-колода «Работа над ошибками»), иначе wordIds.
+  downloadAnkiDeck: async (data: {
+    courseName: string
+    wordIds?: string[]
+    words?: { term: string; translation: string; transcription?: string; example?: string; audioUrl?: string }[]
+  }): Promise<void> => {
     const res = await fetch('/api/anki/deck', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -273,6 +278,37 @@ export const api = {
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+
+  // ─── Прогресс по юнитам (меню юнитов: пройден / ошибки / слова 43/72) ────
+
+  getUnitProgress: (playerId: string) =>
+    json<{
+      progress: Record<string, { completed: boolean; totalErrors: number; wordsDone: string[] }>
+    }>(`/api/player/unit-progress?playerId=${encodeURIComponent(playerId)}`),
+
+  saveUnitProgress: (data: {
+    playerId: string
+    unitId: string
+    errors?: number
+    correctWordIds?: string[]
+    completed?: boolean
+  }) =>
+    json<{ ok: boolean; progress: { completed: boolean; totalErrors: number; wordsDone: string[] } }>(
+      '/api/player/unit-progress',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
+  // ─── Похожие вопросы для пенальти (ошибка → +5 похожих) ──────────────────
+
+  getSimilarQuestions: (data: { questionId: string; excludeIds?: string[]; count?: number }) =>
+    json<{ questions: QuestionItem[] }>('/api/questions/similar', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Правка заголовка/подзаголовка юнита прямо со страницы урока (god-режим)
+  updateUnitMeta: (id: string, data: { title: string; subtitle?: string }) =>
+    json<{ ok: boolean }>(`/api/units/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   // --- игроки, лиги, магазин ---------------------------------------------
 
