@@ -74,3 +74,4 @@ tool-results/
 # pid-файл дев-сервера
 .zscripts/dev.pid
 .pull-*.tmp
+/db/remote-backups/
