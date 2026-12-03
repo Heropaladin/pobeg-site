@@ -56,15 +56,29 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, status: updated.status, note: updated.note })
     }
 
-    // Пара существует: докармливаем лягушку тем же применятелем, что и воркер
-    const applied = await applyCheckedWord({
-      id: check.id,
-      frogId: check.frogId,
-      playerId: check.playerId,
-      ru: check.ru,
-      word: check.word,
-      lang: check.lang,
-    }).catch(() => ({ status: 'INVALID' as const, note: 'Не удалось применить слово' }))
+    // Пара существует: докармливаем лягушку тем же применятелем, что и воркер.
+    // expectStatus: 'DOWN' — затвор идемпотентности (owned=false значит, что
+    // строку уже решил другой применитель; забег не трогаем — там уже всё
+    // засчитано или отклонено).
+    const applied = await applyCheckedWord(
+      {
+        id: check.id,
+        frogId: check.frogId,
+        playerId: check.playerId,
+        ru: check.ru,
+        word: check.word,
+        lang: check.lang,
+      },
+      { expectStatus: 'DOWN' },
+    ).catch(() => ({ status: 'INVALID' as const, note: 'Не удалось применить слово', owned: true }))
+    if (!applied.owned) {
+      const fresh = await db.frogWordCheck.findUnique({ where: { id: check.id } })
+      return NextResponse.json({
+        ok: true,
+        status: fresh?.status ?? applied.status,
+        note: fresh?.note ?? applied.note,
+      })
+    }
     const updated = await db.frogWordCheck.update({
       where: { id: check.id },
       data: { status: applied.status, note: applied.note, checkedAt: new Date() },

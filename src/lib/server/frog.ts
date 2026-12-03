@@ -881,15 +881,28 @@ function llmAnswerVerdict(answer: LlmPairAnswer, item: { ru: string; word: strin
   return verdictFromAnswer(answer, item)
 }
 
-// ─── Офлайн-проверка без LLM (Wiktionary) ─────────────────────────────────────
+// ─── Офлайн-проверка без LLM (Wikidata + Викисловарь) ─────────────────────────
 // Нужна на хостингах, где Z.ai-SDK недоступен (Render и любой другой VPS):
 // LLM-валидация там падала с «Проверка слов недоступна», и лягушка умирала.
-// Фолбэк: проверяем существование слов через открытые API Викисловаря —
-// ru.wiktionary.org для русского и <lang>.wiktionary.org для изучаемого языка.
-// Это лучшая проверка «слово существует», но строгие правила (начальная форма,
-// запрет имён собственных) в офлайне не определить — это делает LLM, когда доступен.
+//
+// Первая версия проверяла только СУЩЕСТВОВАНИЕ обоих слов в Викисловаре — и
+// пропускала неверные переводы («небоскреб - perro» принималось, ведь оба
+// слова существуют). Теперь три ступени:
+//   1. Существование обоих слов (ru.wiktionary.org + <lang>.wiktionary.org).
+//   2. ПЕРЕВОД: у пары есть общая сущность в Wikidata (один Q-id за обоими
+//      словами — «кошка» и «gato» означают одно и то же). Это настоящая
+//      проверка перевода без LLM, работает и для каны (ねこ → Q146).
+//   3. Фолбэк перевода: «Перевод»-блок страницы русского слова в Викисловаре
+//      содержит слово изучаемого языка в секции нужного языка.
+// Если пара существует, но перевод не подтвердился ни разу — bad_pair
+// («Перевод не подходит»). Фразы без собственной страницы (стр. нет, но каждое
+// слово есть) переводную проверку не проходят технически — принимаем по п.1,
+// чтобы не душить «идти пешком - walk».
 
 const WIKTIONARY_TIMEOUT_MS = 6_000
+const WIKIDATA_TIMEOUT_MS = 6_000
+const FROG_UA =
+  'PobegFrogGame/1.0 (https://github.com/Heropaladin/pobeg-site; frog-word-validator)'
 
 async function wiktionaryHasPage(host: string, title: string): Promise<boolean | null> {
   try {
@@ -897,9 +910,7 @@ async function wiktionaryHasPage(host: string, title: string): Promise<boolean |
     const res = await fetch(url, {
       signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
       // Wikimedia требует описательный User-Agent с контактами — без него 403
-      headers: {
-        'User-Agent': 'PobegFrogGame/1.0 (https://github.com/Heropaladin/pobeg-site; frog-word-validator)',
-      },
+      headers: { 'User-Agent': FROG_UA },
     })
     if (!res.ok) return null
     const data = (await res.json()) as { query?: { pages?: Record<string, { missing?: string; pageid?: number }> } }
@@ -924,26 +935,163 @@ async function wiktionaryHasWord(host: string, text: string): Promise<boolean | 
   return checks.every(Boolean)
 }
 
-// Офлайн-проверка пары через Викисловарь (без LLM). Экспортируется и для
-// воркера: когда LLM недоступен, он проверяет весь батч ПАРАЛЛЕЛЬНО здесь.
+// Wikidata: какие Q-сущности стоят за словом в данном языке (метки + алиасы).
+// Пара — перевод, если у обоих слов нашлась ОБЩАЯ сущность.
+async function wikidataQIds(term: string, lang: string): Promise<string[]> {
+  try {
+    const url =
+      'https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json' +
+      `&language=${encodeURIComponent(lang)}&uselang=${encodeURIComponent(lang)}` +
+      `&limit=20&search=${encodeURIComponent(term)}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKIDATA_TIMEOUT_MS),
+      headers: { 'User-Agent': FROG_UA },
+    })
+    if (!res.ok) return []
+    const data = (await res.json()) as { search?: { id?: string }[] }
+    return (data.search ?? [])
+      .map((s) => s.id)
+      .filter((id): id is string => typeof id === 'string')
+  } catch {
+    return []
+  }
+}
+
+// Нормализация для словарного сравнения: нижний регистр, ё→е
+function dictNorm(s: string): string {
+  return s.toLowerCase().replaceAll('ё', 'е').trim()
+}
+
+// Секции «Перевод» страницы русского слова: сырые куски вики-текста каждого
+// блока (у омонимов блоков несколько — перевод годится из любого).
+// null — сеть не ответила (воркер повторит тик); [] — страница есть, но секции
+// для этого языка нет (проверить перевод нечем).
+async function ruWiktionaryTranslationSections(ru: string, lang: string): Promise<string[] | null> {
+  try {
+    const url =
+      'https://ru.wiktionary.org/w/api.php?action=parse&format=json&prop=wikitext' +
+      `&redirects=1&page=${encodeURIComponent(ru)}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
+      headers: { 'User-Agent': FROG_UA },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { parse?: { wikitext?: { '*': string } } }
+    const wikitext = data.parse?.wikitext?.['*'] ?? ''
+    if (!wikitext) return null // страницы нет (редиректы не помогли)
+    const chunks = wikitext.split(/=\s*Перевод\s*=/).slice(1)
+    const sections: string[] = []
+    const langRe = new RegExp(`^\\|\\s*${lang}\\s*=(.*)$`)
+    for (const chunk of chunks) {
+      const endMatch = chunk.search(/\n=[^=\n]+=+/) // следующий заголовок того же уровня
+      const block = endMatch >= 0 ? chunk.slice(0, endMatch) : chunk
+      // построчно: значение секции — вся строка после «|es=» (внутри бывают
+      // шаблоны {{t|en|beautiful}} со своими пайпами — их нельзя обрезать)
+      for (const line of block.split('\n')) {
+        const m = line.match(langRe)
+        if (m?.[1]) sections.push(m[1])
+      }
+    }
+    return sections
+  } catch {
+    return null // сеть не ответила
+  }
+}
+
+// Слова из куска вики-разметки: [[слово]], [[слово#Язык|алиас]], {{t|en|слово}}
+function extractWikiWords(segment: string): string[] {
+  const out: string[] = []
+  for (const m of segment.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
+    const target = m[1].split('#')[0].trim()
+    if (target) out.push(target)
+  }
+  for (const m of segment.matchAll(/\{\{\s*t\+?\s*\|[^|}]+\|([^|}\s]+)/gi)) {
+    const w = m[1].trim()
+    if (w) out.push(w)
+  }
+  return out
+}
+
+// Проверка перевода по «Перевод»-блоку русского слова:
+//   true      — слово найдено в секции языка (перевод подтверждён)
+//   false     — секция есть, слова в ней нет (перевод НЕ подтверждён)
+//   'nodata'  — секции для языка нет вовсе (проверить нечем)
+//   null      — сеть не ответила (воркер повторит тик)
+async function wiktionaryTranslationHasWord(
+  ru: string,
+  word: string,
+  lang: string,
+): Promise<boolean | 'nodata' | null> {
+  const sections = await ruWiktionaryTranslationSections(ru, lang)
+  if (sections === null) return null // сеть не ответила
+  if (sections.length === 0) return 'nodata'
+  const targets = new Set<string>()
+  for (const raw of extractWikiWords(sections.join(' '))) {
+    const norm = dictNorm(raw)
+    targets.add(norm)
+    targets.add(norm.replace(/[\s-]+/g, ''))
+  }
+  const wordNorm = dictNorm(word)
+  const hit = targets.has(wordNorm) || targets.has(wordNorm.replace(/[\s-]+/g, ''))
+  return hit ? true : false
+}
+
+// Офлайн-проверка пары (без LLM). Экспортируется и для воркера: когда LLM
+// недоступен, он проверяет весь батч ПАРАЛЛЕЛЬНО здесь.
 export async function offlineValidatePair(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
-  const [ruOk, wordOk] = await Promise.all([
+  const [ruWhole, ruOk, wordOk] = await Promise.all([
+    wiktionaryHasPage('ru.wiktionary.org', ru),
     wiktionaryHasWord('ru.wiktionary.org', ru),
     wiktionaryHasWord(`${lang}.wiktionary.org`, word),
   ])
   if (ruOk === null || wordOk === null) return null // сеть тоже недоступна
-  if (ruOk && wordOk) {
+  if (!ruOk || !wordOk) {
+    void cachePair({ ru, word, lang }, false, 'слово не найдено (офлайн)')
+    return { verdict: 'not_word', message: 'Такого слова не существует!' }
+  }
+
+  // Перевод №1: общая сущность Wikidata («кошка» и «gato» = Q146)
+  const [ruIds, wordIds] = await Promise.all([wikidataQIds(ru, 'ru'), wikidataQIds(word, lang)])
+  if (ruIds.length > 0 && wordIds.length > 0 && ruIds.some((id) => wordIds.includes(id))) {
     void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
     return { verdict: 'valid' }
   }
-  void cachePair({ ru, word, lang }, false, 'слово не найдено (офлайн)')
-  return { verdict: 'not_word', message: 'Такого слова не существует!' }
+
+  // Перевод №2: слово стоит в «Перевод»-блоке русского слова (только для слов
+  // с собственной страницей; у фраз проверяемой страницы нет)
+  if (ruWhole) {
+    const hasWord = await wiktionaryTranslationHasWord(ru, word, lang)
+    if (hasWord === true) {
+      void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
+      return { verdict: 'valid' }
+    }
+    if (hasWord === false) {
+      // Оба слова существуют, но перевод не подтвердился: «небоскреб - perro»
+      void cachePair({ ru, word, lang }, false, 'перевод не подходит')
+      return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+    }
+    if (hasWord === null) {
+      // Сеть не ответила посреди проверки — вердикта нет, воркер повторит тик
+      return null
+    }
+    // 'nodata' — секции перевода для языка нет: проверять нечем
+  }
+
+  // Страницы перевода нет (фраза без страницы, редкий язык секции) —
+  // доверяем существованию обоих слов
+  void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
+  return { verdict: 'valid' }
 }
 
-// Кэш пары (мягкие сбои записи не роняют проверку)
+// Кэш пары (мягкие сбои записи не роняют проверку). Upsert: свежий вердикт
+// обновляет кэш — повторная подача той же пары не тратит запросы.
 async function cachePair(item: { ru: string; word: string; lang: string }, valid: boolean, note: string): Promise<void> {
   await db.frogWordPair
-    .create({ data: { lang: item.lang, ru: item.ru, word: item.word, valid, note } })
+    .upsert({
+      where: { lang_ru_word: { lang: item.lang, ru: item.ru, word: item.word } },
+      create: { lang: item.lang, ru: item.ru, word: item.word, valid, note },
+      update: { valid, note },
+    })
     .catch(() => undefined)
 }
 
@@ -1179,50 +1327,99 @@ export async function pollFrogFeed(params: {
 // ─── Применение проверенного слова к забегу (вызывает воркер) ────────────────
 // Возвращает финальный статус строки очереди и пояснение.
 
-export async function applyCheckedWord(check: {
-  id: string
-  frogId: string
-  playerId: string
-  ru: string
-  word: string
-  lang: string
-}): Promise<{ status: FrogCheckDto['status']; note: string }> {
+export async function applyCheckedWord(
+  check: {
+    id: string
+    frogId: string
+    playerId: string
+    ru: string
+    word: string
+    lang: string
+  },
+  opts?: { expectStatus?: 'CHECKING' | 'DOWN' },
+): Promise<{ status: FrogCheckDto['status']; note: string; owned: boolean }> {
+  // Идемпотентный затвор: ровно один применитель переводит строку очереди из
+  // исходного статуса в APPLYING. Второй воркер (оверлап деплоя Render, второй
+  // инстанс, песочница+прод на одной базе) получает count=0 и НЕ трогает забег.
+  // Без затвора два воркера успевали докормить одно и то же слово: двойной фид
+  // и двойной XP (поймано вживую: fedToday=3 при двух словах, +6 XP).
+  const gate = await db.frogWordCheck.updateMany({
+    where: { id: check.id, status: opts?.expectStatus ?? 'CHECKING' },
+    data: { status: 'APPLYING' },
+  })
+  if (gate.count === 0) {
+    // Слово уже применил другой воркер — он сам поставит финальный статус.
+    return { status: 'VALID', note: '', owned: false }
+  }
+
   const row = await db.frogEscape.findUnique({ where: { id: check.frogId } })
   if (!row || row.playerId !== check.playerId) {
-    return { status: 'INVALID', note: 'Лягушка не найдена — слово не засчитано.' }
+    return { status: 'INVALID', note: 'Лягушка не найдена — слово не засчитано.', owned: true }
   }
   const { row: current } = await resolveDay(row, Date.now())
   if (!current.alive) {
-    return { status: 'INVALID', note: 'Лягушка погибла до проверки — слово не засчитано.' }
-  }
-  const eaten = fedWordsOf(current)
-  const ruKey = squashKey(check.ru)
-  const wordKey = squashKey(check.word)
-  if (eaten.some((w) => squashKey(w.ru) === ruKey || squashKey(w.en) === wordKey)) {
-    return { status: 'DUPLICATE', note: 'Лягушка сыта по горло этим словом! Предложи другое.' }
-  }
-  if (!current.godUnlocked && current.fedToday >= current.dailyNorm) {
-    return { status: 'INVALID', note: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.' }
+    return { status: 'INVALID', note: 'Лягушка погибла до проверки — слово не засчитано.', owned: true }
   }
 
-  // Слово принято: пишем в забег и начисляем XP
-  const nextFed: Prisma.InputJsonValue[] = [
-    ...eaten.map((w): Prisma.InputJsonObject => ({ ru: w.ru, en: w.en, day: w.day })),
-    { ru: check.ru, en: check.word, day: current.dayNumber },
-  ]
-  let updated = await db.frogEscape.update({
-    where: { id: current.id },
-    data: {
-      fedToday: { increment: 1 },
-      totalWords: { increment: 1 },
-      fedWords: nextFed,
-    },
-  })
+  const ruKey = squashKey(check.ru)
+  const wordKey = squashKey(check.word)
+
+  // Оптимистичная запись забега: сравниваем fedWords/fedToday/totalWords с
+  // прочитанными — конкурентный применитель (другая строка очереди, параллельный
+  // воркер) обновит те же поля, и наш updateMany не пройдёт: перечитываем свежее
+  // состояние и пробуем снова. Без этого два параллельных применения теряли
+  // слово из fedWords (read-modify-write по Json-колонке).
+  let updated: { godUnlocked: boolean; fedToday: number; dailyNorm: number; dayNumber: number; id: string } | null =
+    null
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const fresh = await db.frogEscape.findUnique({ where: { id: current.id } })
+    if (!fresh || !fresh.alive) {
+      return { status: 'INVALID', note: 'Лягушка погибла до проверки — слово не засчитано.', owned: true }
+    }
+    const { row: freshDay } = await resolveDay(fresh, Date.now())
+    const eatenNow = fedWordsOf(freshDay)
+    if (eatenNow.some((w) => squashKey(w.ru) === ruKey || squashKey(w.en) === wordKey)) {
+      return { status: 'DUPLICATE', note: 'Лягушка сыта по горло этим словом! Предложи другое.', owned: true }
+    }
+    if (!freshDay.godUnlocked && freshDay.fedToday >= freshDay.dailyNorm) {
+      return { status: 'INVALID', note: 'Дневной рацион выполнен! Лягушка ждёт прихода Оли.', owned: true }
+    }
+    const nextFed: Prisma.InputJsonValue[] = [
+      ...eatenNow.map((w): Prisma.InputJsonObject => ({ ru: w.ru, en: w.en, day: w.day })),
+      { ru: check.ru, en: check.word, day: freshDay.dayNumber },
+    ]
+    const ok = await db.frogEscape.updateMany({
+      where: {
+        id: freshDay.id,
+        fedToday: freshDay.fedToday,
+        totalWords: freshDay.totalWords,
+        fedWords: { equals: (freshDay.fedWords ?? []) as Prisma.InputJsonValue },
+      },
+      data: {
+        fedToday: { increment: 1 },
+        totalWords: { increment: 1 },
+        fedWords: nextFed,
+      },
+    })
+    if (ok.count > 0) {
+      updated = {
+        id: freshDay.id,
+        godUnlocked: freshDay.godUnlocked,
+        fedToday: freshDay.fedToday + 1,
+        dailyNorm: freshDay.dailyNorm,
+        dayNumber: freshDay.dayNumber,
+      }
+      break
+    }
+  }
+  if (!updated) {
+    return { status: 'INVALID', note: 'Не удалось применить слово — попробуй ещё раз.', owned: true }
+  }
 
   // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу
   if (updated.godUnlocked && updated.fedToday >= updated.dailyNorm) {
     const nextNorm = frogNormForDay(updated.dayNumber + 1)
-    updated = await db.frogEscape.update({
+    await db.frogEscape.update({
       where: { id: updated.id },
       data: {
         dayNumber: { increment: 1 },
@@ -1241,7 +1438,7 @@ export async function applyCheckedWord(check: {
     },
   }).catch(() => undefined)
 
-  return { status: 'VALID', note: '' }
+  return { status: 'VALID', note: '', owned: true }
 }
 
 // ─── Обряд воскрешения ──────────────────────────────────────────────────────────────

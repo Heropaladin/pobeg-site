@@ -53,10 +53,10 @@ async function tick(): Promise<void> {
       }).catch(() => undefined)
     }
 
-    // Зависшие CHECKING (падение процесса посреди проверки) — обратно в очередь
+    // Зависшие CHECKING/APPLYING (падение процесса посреди проверки) — обратно в очередь
     await db.frogWordCheck.updateMany({
-      where: { status: 'CHECKING', claimedAt: { lt: new Date(Date.now() - STALE_CLAIM_MS) } },
-      data: { status: 'PENDING' },
+      where: { status: { in: ['CHECKING', 'APPLYING'] }, claimedAt: { lt: new Date(Date.now() - STALE_CLAIM_MS) } },
+      data: { status: 'PENDING', claimedAt: null },
     }).catch(() => undefined)
 
     // Забираем пачку старейших PENDING
@@ -134,7 +134,10 @@ async function tick(): Promise<void> {
         continue
       }
       if (verdict.verdict === 'valid') {
-        // Пара принята: докармливаем лягушку (повторы/рацион проверит применятель)
+        // Пара принята: докармливаем лягушку (повторы/рацион проверит применятель).
+        // applyCheckedWord идемпотентен: затвор APPLYING защищает от двойного
+        // фида/XP при гонке двух воркеров; owned=false — слово уже применил другой,
+        // его строку не трогаем (не затираем чужой VALID).
         const applied = await applyCheckedWord({
           id: row.id,
           frogId: row.frogId,
@@ -142,11 +145,13 @@ async function tick(): Promise<void> {
           ru: row.ru,
           word: row.word,
           lang: row.lang,
-        }).catch(() => ({ status: 'DOWN' as const, note: 'Не удалось применить слово' }))
-        await db.frogWordCheck.update({
-          where: { id: row.id },
-          data: { status: applied.status, note: applied.note, checkedAt: new Date() },
-        }).catch(() => undefined)
+        }).catch(() => ({ status: 'DOWN' as const, note: 'Не удалось применить слово', owned: true }))
+        if (applied.owned) {
+          await db.frogWordCheck.update({
+            where: { id: row.id },
+            data: { status: applied.status, note: applied.note, checkedAt: new Date() },
+          }).catch(() => undefined)
+        }
       } else {
         // Отказ с понятной причиной: слово не существует / перевод не подходит
         await db.frogWordCheck.update({

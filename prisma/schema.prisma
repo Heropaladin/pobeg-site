@@ -464,7 +464,7 @@ model FrogWordCheck {
   lang      String    @default("en") // язык изучения (для промпта и офлайн-проверки)
   ru        String    // нормализованное русское слово
   word      String    // нормализованное слово на изучаемом языке
-  status    String    @default("PENDING") // PENDING | CHECKING | VALID | DUPLICATE | INVALID | BAD_PAIR | JUNK | DOWN
+  status    String    @default("PENDING") // PENDING | CHECKING | APPLYING | VALID | DUPLICATE | INVALID | BAD_PAIR | JUNK | DOWN
   note      String    @default("") // человекочитаемое пояснение (для ошибок)
   attempts  Int       @default(0) // сколько раз воркер брался проверять (после 3 неудач — DOWN)
   claimedAt DateTime? // когда воркер взял пару в CHECKING (зависшие CHECKING старше 2 мин возвращаются в очередь)
