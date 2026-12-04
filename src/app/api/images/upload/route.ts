@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
 import { requireContentGod } from '@/lib/server/god'
+import { saveUpload, supabaseStorageConfigured } from '@/lib/server/storage'
 
 // POST /api/images/upload — приём картинки (multipart/form-data, поле file).
-// Сохраняем в public/images/ и отдаём публичный путь для поля imageUrl
-// (карточки слов в блочном редакторе и т.п.). Только god.
+// Файл уезжает в Supabase Storage (если заданы SUPABASE_URL и
+// SUPABASE_SERVICE_ROLE_KEY) и возвращает ПРЯМОЙ публичный URL — переживает
+// редеплои на Render. Без ключей — фолбэк на public/images/ (локальная работа).
+// Отдаём публичный путь для поля imageUrl (карточки слов в блочном редакторе).
+// Только god.
 
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.svg'])
 const MAX_BYTES = 5 * 1024 * 1024 // 5 МБ — картинки карточек компактные
@@ -37,13 +40,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Нужна картинка: jpg, png, webp, gif, svg' }, { status: 400 })
     }
 
-    const dir = path.join(process.cwd(), 'public', 'images')
-    await mkdir(dir, { recursive: true })
-    const filename = `${Date.now()}-${sanitizeName(path.basename(file.name, ext))}${ext}`
     const bytes = Buffer.from(await file.arrayBuffer())
-    await writeFile(path.join(dir, filename), bytes)
+    const { url, where } = await saveUpload({
+      buffer: bytes,
+      filename: `${sanitizeName(path.basename(file.name, ext))}${ext}`,
+      contentType: file.type || 'image/*',
+      folder: 'images',
+    })
 
-    return NextResponse.json({ url: `/images/${filename}` })
+    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || supabaseStorageConfigured() })
   } catch {
     return NextResponse.json({ error: 'Не удалось загрузить картинку' }, { status: 500 })
   }

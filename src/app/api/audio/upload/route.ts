@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
 import { requireContentGod } from '@/lib/server/god'
+import { saveUpload, supabaseStorageConfigured } from '@/lib/server/storage'
 
 // POST /api/audio/upload — приём аудиофайла (multipart/form-data, поле file).
-// Сохраняем в public/audio/ и отдаём публичный путь для поля audioUrl
-// (у слов и вопросов — «свой звук вместо синтеза речи»). Только god.
+// Файл уезжает в Supabase Storage (если заданы SUPABASE_URL и
+// SUPABASE_SERVICE_ROLE_KEY) и возвращает ПРЯМОЙ публичный URL — переживает
+// редеплои на Render. Без ключей — фолбэк на public/audio/ (локальная работа).
+// Отдаём публичный путь для поля audioUrl (у слов, вопросов и блоков примеров —
+// «свой звук вместо синтеза речи»). Только god.
 
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac', '.webm', '.flac'])
 const MAX_BYTES = 15 * 1024 * 1024 // 15 МБ — с запасом для длинных предложений
@@ -37,13 +40,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Нужен аудиофайл: mp3, wav, ogg, m4a, aac, webm' }, { status: 400 })
     }
 
-    const dir = path.join(process.cwd(), 'public', 'audio')
-    await mkdir(dir, { recursive: true })
-    const filename = `${Date.now()}-${sanitizeName(path.basename(file.name, ext))}${ext}`
     const bytes = Buffer.from(await file.arrayBuffer())
-    await writeFile(path.join(dir, filename), bytes)
+    const { url, where } = await saveUpload({
+      buffer: bytes,
+      filename: `${sanitizeName(path.basename(file.name, ext))}${ext}`,
+      contentType: file.type || 'audio/*',
+      folder: 'audio',
+    })
 
-    return NextResponse.json({ url: `/audio/${filename}` })
+    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || supabaseStorageConfigured() })
   } catch {
     return NextResponse.json({ error: 'Не удалось загрузить аудио' }, { status: 500 })
   }

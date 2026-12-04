@@ -53,6 +53,7 @@ import type {
   TheoryBody,
   UnitDetail,
 } from '@/lib/types'
+import { QuestionBankEditor } from './question-bank-editor'
 import {
   ArrowLeft,
   Check,
@@ -127,6 +128,7 @@ interface DraftWord {
 
 const PAGE_GRAMMAR = 'page:grammar'
 const PAGE_WORDS = 'page:words'
+const PAGE_QUESTIONS = 'page:questions'
 
 // Всплывающие панели: если под кнопкой мало места (дно экрана, нижняя навигация) —
 // открываем меню ВВЕРХ, иначе оно упирается под панель задач и становится недоступным.
@@ -974,11 +976,13 @@ function BlockCanvas({
                   const idx = blocks.findIndex((b) => b.id === block.id)
                   const clone = jsonClone(block)
                   clone.id = newBlockId()
-                  if (clone.type === 'quiz') {
-                    clone.options = clone.options.map((o) => ({ ...o, id: newOptionId() }))
+                  if (block.type === 'quiz' && clone.type === 'quiz') {
+                    // Дубликат теста: новые id вариантов + перенос отметок «правильный»
+                    const quizClone = clone as QuizBlock
+                    quizClone.options = quizClone.options.map((o) => ({ ...o, id: newOptionId() }))
                     const map = new Map<string, string>()
-                    block.options.forEach((o, i) => map.set(o.id, clone.options[i]?.id ?? newOptionId()))
-                    clone.correctIds = clone.correctIds.map((cid) => map.get(cid) ?? cid).filter((cid) => clone.options.some((o) => o.id === cid))
+                    block.options.forEach((o, i) => map.set(o.id, quizClone.options[i]?.id ?? newOptionId()))
+                    quizClone.correctIds = block.correctIds.map((cid) => map.get(cid) ?? cid).filter((cid) => quizClone.options.some((o) => o.id === cid))
                   }
                   const next = [...blocks]
                   next.splice(idx + 1, 0, clone)
@@ -1234,6 +1238,7 @@ function StructureSidebar({
   steps,
   grammarCount,
   wordsCount,
+  questionsCount,
   selectedId,
   onSelect,
   onReorder,
@@ -1242,6 +1247,7 @@ function StructureSidebar({
   steps: DraftStep[]
   grammarCount: number
   wordsCount: number
+  questionsCount: number
   selectedId: string | null
   onSelect: (id: string) => void
   onReorder: (from: number, to: number) => void
@@ -1400,6 +1406,7 @@ function StructureSidebar({
         [
           { id: PAGE_GRAMMAR, icon: '🧩', label: 'Грамматика', sub: `${grammarCount} прав.` },
           { id: PAGE_WORDS, icon: '🗂', label: 'Слова юнита', sub: `${wordsCount} слов` },
+          { id: PAGE_QUESTIONS, icon: '❓', label: 'Вопросы', sub: `${questionsCount} для практики` },
         ]
       ).map((p) => {
         const selected = selectedId === p.id
@@ -1496,7 +1503,7 @@ export function UnitBlockEditor({ unitId, onExit }: { unitId: string; onExit: ()
       )
       setDeletedStepIds([])
       setSelectedId((prev) => {
-        if (prev && (prev === PAGE_GRAMMAR || prev === PAGE_WORDS || u.steps.some((s) => s.id === prev))) return prev
+        if (prev && (prev === PAGE_GRAMMAR || prev === PAGE_WORDS || prev === PAGE_QUESTIONS || u.steps.some((s) => s.id === prev))) return prev
         return u.steps[0]?.id ?? PAGE_GRAMMAR
       })
       setDirty(false)
@@ -1512,6 +1519,17 @@ export function UnitBlockEditor({ unitId, onExit }: { unitId: string; onExit: ()
   useEffect(() => {
     void load()
   }, [load])
+
+  // Обновляет ТОЛЬКО список вопросов (страница «Вопросы» сохраняет их на сервер
+  // сразу): черновики шагов/слов/грамматики не трогаем
+  const reloadQuestions = useCallback(async () => {
+    try {
+      const res = await api.getUnit(unitId)
+      setUnit(res.unit)
+    } catch {
+      /* тихо: список вопросов обновится при следующем успешном запросе */
+    }
+  }, [unitId])
 
   // ── Правки шагов ──
   const patchStep = useCallback(
@@ -1816,6 +1834,7 @@ export function UnitBlockEditor({ unitId, onExit }: { unitId: string; onExit: ()
             steps={steps}
             grammarCount={grammar.filter((g) => !g.deleted).length}
             wordsCount={words.filter((w) => !w.deleted).length}
+            questionsCount={unit.questions.length}
             selectedId={selectedId}
             onSelect={(id) => setSelectedId(id)}
             onReorder={reorderStepsLocal}
@@ -1886,6 +1905,8 @@ export function UnitBlockEditor({ unitId, onExit }: { unitId: string; onExit: ()
             <GrammarPage items={grammar} onPatch={patchGrammar} onDelete={(id) => patchGrammar(id, { deleted: true })} onAdd={addGrammarLocal} />
           ) : selectedId === PAGE_WORDS ? (
             <WordsPage items={words} onPatch={patchWord} onDelete={(id) => patchWord(id, { deleted: true })} onAdd={addWordLocal} />
+          ) : selectedId === PAGE_QUESTIONS ? (
+            <QuestionBankEditor unitId={unitId} questions={unit.questions} speechLang={unit.course.speechLang} onChanged={() => void reloadQuestions()} />
           ) : (
             <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/40 px-4 py-10 text-center text-sm font-bold text-gray-400">
               Выберите шаг слева или добавьте новый
