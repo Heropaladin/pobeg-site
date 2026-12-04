@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
 import { recordUnitTombstone } from '@/lib/server/content-tombstone'
+import { contentToStepItems, normalizeUnitContent } from '@/lib/lesson-content'
 import type { GrammarRule, Question, Unit, Word } from '@prisma/client'
 import type { LessonStepBody, LessonStepItem, LessonStepKind } from '@/lib/types'
 
@@ -132,14 +133,25 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   })
   if (!unit) return NextResponse.json({ error: 'Юнит не найден' }, { status: 404 })
 
+  // Блочный контент юнита (JSONB Unit.content, Notion-стиль) имеет приоритет:
+  // редактор сохраняет урок целиком сюда, страница урока рендерит шаги-блоки отсюда.
+  // Используем его, если хотя бы один шаг содержит блоки (иначе — legacy-шаги).
+  const content = normalizeUnitContent(unit.content)
+  const contentUsable = content.steps.some((s) => s.blocks.length > 0)
   const [steps, neighbors] = await Promise.all([
-    Promise.resolve(unit.steps.length > 0 ? unit.steps.map(toStepItem) : composeFallbackSteps(unit)),
+    Promise.resolve(
+      contentUsable
+        ? contentToStepItems(content)
+        : unit.steps.length > 0
+          ? unit.steps.map(toStepItem)
+          : composeFallbackSteps(unit),
+    ),
     unitNeighbors(id, unit.courseId),
   ])
   // stepsAreFallback: шаги собраны автоматически из контента, в базе их нет.
   // Редактор по этому флагу материализует их при первом открытии — иначе создание
   // первого шага «прятало» бы весь авто-урок (в базе появился бы 1 шаг вместо 7).
-  const stepsAreFallback = unit.steps.length === 0
+  const stepsAreFallback = !contentUsable && unit.steps.length === 0
   return NextResponse.json({ unit: { ...unit, steps, ...neighbors }, stepsAreFallback })
 }
 

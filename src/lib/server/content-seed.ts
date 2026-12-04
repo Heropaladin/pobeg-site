@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@prisma/client'
+import { Prisma, type PrismaClient } from '@prisma/client'
 import type { CourseSeed, QuestionSeed, UnitSeed } from '../../../prisma/english-units'
 import { englishUnits1to3 } from '../../../prisma/english-units-1-3'
 import { englishUnit4 } from '../../../prisma/english-unit4'

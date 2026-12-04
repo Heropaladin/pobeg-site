@@ -100,6 +100,13 @@ export interface UnitDetail {
   grammar: GrammarItem[]
   questions: QuestionItem[]
   steps: LessonStepItem[]
+  /**
+   * Блочный контент юнита целиком (JSONB Unit.content, Notion-стиль):
+   * { steps: [{ id, label, title, subtitle, completed, blocks }] }.
+   * Модель блоков — src/lib/lesson-content.ts. unknown без кругового импорта:
+   * читают через normalizeUnitContent().
+   */
+  content?: unknown
   /** Соседи юнита по курсу (для кнопки «Следующий юнит» на экране завершения) */
   nextUnitId?: string | null
   prevUnitId?: string | null
@@ -205,7 +212,17 @@ export interface BlocksBody {
   blocks: import('./blocks').ContentBlock[]
 }
 
-export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody | VocabTestBody | BlocksBody
+/**
+ * Шаг из блочного контента юнита целиком («эталон Gemini», Unit.content JSONB):
+ * блоки новой модели (text | badge_rule | vocabulary | quiz | table | media) —
+ * см. src/lib/lesson-content.ts. Рендер — LessonContentView (blocks-view.tsx).
+ */
+export interface ContentStepsBody {
+  blocks: import('./lesson-content').LessonBlock[]
+  format: 'gemini'
+}
+
+export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody | VocabTestBody | BlocksBody | ContentStepsBody
 
 export interface LessonStepItem {
   id: string
@@ -214,6 +231,8 @@ export interface LessonStepItem {
   title: string
   subtitle: string
   body: LessonStepBody
+  /** Короткая плашка шага из блочного контента («Шаг 1») — для чипсов урока */
+  label?: string
 }
 
 // Вопрос в практике/дуэли (для дуэли correctAnswer приходит только после ответа)

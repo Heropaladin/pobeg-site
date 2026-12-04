@@ -28,6 +28,12 @@ model Unit {
   title     String // напр. "Юнит 1: Приветствия"
   subtitle  String       @default("") // напр. "Saludos y presentaciones"
   order     Int          @default(0)
+  // Блочный контент юнита целиком в одном JSONB (Notion-стиль редактор):
+  // { steps: [{ id, label, title, subtitle, completed, blocks: [...] }] }
+  // Типы блоков: text | badge_rule | vocabulary | quiz | table | media
+  // (модель — src/lib/lesson-content.ts). Когда заполнен — урок и редактор
+  // читают шаги отсюда; пусто — работают обычные шаги LessonStep (legacy).
+  content   Json?
   createdAt DateTime     @default(now())
   words     Word[]
   grammar   GrammarRule[]

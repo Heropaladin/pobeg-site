@@ -323,6 +323,14 @@ export const api = {
   updateUnitMeta: (id: string, data: { title: string; subtitle?: string }) =>
     json<{ ok: boolean }>(`/api/units/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
+  // Блочный контент юнита целиком (шаги + блоки) → JSONB Unit.content (god-режим).
+  // Одной кнопкой «Сохранить» из блочного редактора (unit-content-editor.tsx).
+  saveUnitContent: (id: string, content: { steps: unknown[] }) =>
+    json<{ ok: boolean; content: unknown }>(`/api/units/${id}/content`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    }),
+
   // --- игроки, лиги, магазин ---------------------------------------------
 
   // Загружаем состояние профиля. Серверная база — единственная правда о данных:

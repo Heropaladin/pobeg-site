@@ -26,7 +26,7 @@ import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import { sanitizeRichHtml } from '@/lib/rich-text'
 import { hasQuizBlocks } from '@/lib/blocks'
-import { BlocksView } from './blocks-view'
+import { StepBlocksView } from './blocks-view'
 import { useEnterAction } from '@/hooks/use-enter-action'
 import type {
   IntroBody,
@@ -2735,7 +2735,7 @@ export function LessonStepper({
       <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
         <div className="mb-2 flex items-baseline justify-between gap-2">
           <span className="text-sm font-black text-gray-800">
-            {finished ? '🎉 Урок пройден' : step.kind === 'INTRO' ? '🎯 Обзор' : `Шаг ${current} из ${steps.length - 1}`}
+            {finished ? '🎉 Урок пройден' : step.kind === 'INTRO' ? '🎯 Обзор' : step.label ? `${step.label} из ${steps.length}` : `Шаг ${current} из ${steps.length - 1}`}
           </span>
           <span className="text-xs font-bold text-teal-600">
             {Math.round(progressValue)}% · {completed.length}/{steps.length} шагов
@@ -2770,7 +2770,7 @@ export function LessonStepper({
                 }`}
               >
                 {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
-                {s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`}
+                {s.label ?? (s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`)}
               </button>
             )
           })}
@@ -2856,7 +2856,7 @@ export function LessonStepper({
               {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
               {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
               {step.kind === 'BLOCKS' && (
-                <BlocksView
+                <StepBlocksView
                   key={step.id}
                   body={step.body}
                   speechLang={speechLang}

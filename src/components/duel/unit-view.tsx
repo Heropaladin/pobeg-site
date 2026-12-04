@@ -10,7 +10,7 @@ import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import type { UnitDetail } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
-import { UnitBlockEditor } from './block-editor'
+import { UnitContentEditor } from './unit-content-editor'
 import { Loader2, Pencil, Save } from 'lucide-react'
 
 // Крошечный карандаш: «править этот блок прямо здесь» (god-режим)
@@ -103,10 +103,11 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
     )
   }
 
-  // Полноэкранная замена контента юнита: блочный редактор для учителя (god-режим)
+  // Полноэкранная замена контента юнита: блочный редактор «эталон Gemini» для
+  // учителя (god-режим) — один экран, шаги+блоки инлайн, @dnd-kit, Supabase Storage
   if (editorOpen) {
     return (
-      <UnitBlockEditor
+      <UnitContentEditor
         unitId={unitId}
         onExit={() => {
           setEditorOpen(false)

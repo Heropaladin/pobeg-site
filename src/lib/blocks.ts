@@ -1,7 +1,9 @@
-// ─── Блочная модель урока (Notion-стиль) ───────────────────────────────────────
+// ─── Блочная модель урока (Notion-стиль, legacy) ────────────────────────────────
 // Контент шага урока (kind = 'BLOCKS') — упорядоченный массив блоков.
 // Хранится в LessonStep.body как { blocks: ContentBlock[] } (см. prisma/schema.prisma).
-// Редактор: src/components/duel/block-editor.tsx; рендер в уроке: blocks-view.tsx.
+// Новый редактор юнита целиком (шаги+блоки в Unit.content JSONB, «эталон Gemini»)
+// — src/lib/lesson-content.ts + src/components/duel/unit-content-editor.tsx;
+// рендер в уроке: blocks-view.tsx (StepBlocksView роутит legacy/новый формат).
 
 import type { QuestionItem, TheoryBody, IntroBody, QuizBody, LessonExample } from './types'
 
@@ -270,8 +272,23 @@ export function blocksOfBody(body: unknown): ContentBlock[] {
   return []
 }
 
-/** Есть ли в шаге вопрос-блоки (для блокировки «Дальше» в уроке) */
+/** Есть ли в шаге вопрос-блоки (для блокировки «Дальше» в уроке).
+ *  Понимает оба формата: legacy-блоки (correctIds) и «эталон Gemini»
+ *  (Unit.content, format:'gemini', правильный ответ — correctOptionId). */
 export function hasQuizBlocks(body: unknown): boolean {
+  if (body && typeof body === 'object' && (body as { format?: string }).format === 'gemini') {
+    const blocks = ((body as { blocks?: unknown[] }).blocks ?? []) as {
+      type?: string
+      options?: { text?: string }[]
+      correctOptionId?: string
+    }[]
+    return blocks.some(
+      (b) =>
+        b.type === 'quiz' &&
+        (b.options ?? []).some((o) => String(o.text ?? '').trim()) &&
+        Boolean(b.correctOptionId),
+    )
+  }
   return blocksOfBody(body).some((b) => b.type === 'quiz')
 }
 

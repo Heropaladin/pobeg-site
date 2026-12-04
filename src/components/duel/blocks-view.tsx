@@ -390,3 +390,414 @@ export function BlocksView({
     </div>
   )
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ── Рендер блочного контента «эталона Gemini» (Unit.content JSONB) ───────────
+// Шаги нового блочного редактора (unit-content-editor.tsx) сохраняются целиком
+// в Unit.content; их блоки (text | badge_rule | vocabulary | quiz | table |
+// media) рендерятся ниже: спойлеры переводов, подсказка-спойлер у теста,
+// картинки и mp3 из Supabase Storage.
+// ═════════════════════════════════════════════════════════════════════════════
+
+import {
+  normalizeLessonBlock,
+  type BadgeRuleBlock,
+  type LessonBlock,
+  type MediaLessonBlock,
+  type QuizLessonBlock,
+  type TableLessonBlock,
+  type TextLessonBlock,
+  type VocabularyBlock,
+} from '@/lib/lesson-content'
+
+/** Тап-спойлер: текст скрыт плашкой, открывается кликом (перевод/подсказка) */
+function SpoilerText({ text, title }: { text: string; title?: string }) {
+  const [shown, setShown] = useState(false)
+  if (!text.trim()) return null
+  if (shown) {
+    return (
+      <button
+        type="button"
+        onClick={() => setShown(false)}
+        title={title ? 'Скрыть' : undefined}
+        className="cursor-pointer rounded-lg bg-transparent text-left font-semibold text-gray-700"
+      >
+        {text}
+      </button>
+    )
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => setShown(true)}
+      title={title || 'Нажмите, чтобы показать'}
+      className="cursor-pointer select-none rounded-lg bg-gray-200/80 px-2 py-0.5 text-transparent transition hover:bg-gray-300"
+    >
+      {text}
+    </button>
+  )
+}
+
+function ContentTextView({ block, lang, rate }: { block: TextLessonBlock; lang: string; rate: number }) {
+  if (block.variant === 'callout') {
+    return (
+      <div className="flex items-start gap-3 rounded-2xl border-l-4 border-orange-400 bg-orange-50 px-4 py-3">
+        <div className="min-w-0 flex-1 space-y-1">
+          {block.calloutTitle.trim() && <div className="font-black text-orange-600">{block.calloutTitle}</div>}
+          <p className="whitespace-pre-wrap text-[15px] font-medium leading-relaxed text-gray-700" dangerouslySetInnerHTML={{ __html: block.html }} />
+        </div>
+        {(block.audioText.trim() || block.audioUrl) && (
+          <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
+        )}
+      </div>
+    )
+  }
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="space-y-2 text-[15.5px] leading-relaxed text-gray-800" dangerouslySetInnerHTML={{ __html: block.html }} />
+      {(block.audioText.trim() || block.audioUrl) && (
+        <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
+      )}
+    </div>
+  )
+}
+
+function ContentBadgeView({ block, lang, rate }: { block: BadgeRuleBlock; lang: string; rate: number }) {
+  return (
+    <div className="space-y-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      {block.items.map((item) => (
+        <div key={item.id} className="space-y-2.5 rounded-2xl bg-orange-50/60 p-4">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center justify-center rounded-full bg-teal-500 px-3.5 py-1 text-sm font-black text-white shadow-sm">
+              {item.badge}
+            </span>
+            <span className="text-[15px] font-semibold text-gray-800">{item.description}</span>
+          </div>
+          <div className="space-y-1.5">
+            {item.examples
+              .filter((ex) => ex.en.trim())
+              .map((ex) => (
+                <div key={ex.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <AudioChip audioUrl={ex.audioUrl} text={ex.en} lang={lang} rate={rate} />
+                    <span className="font-black text-gray-900">{ex.en}</span>
+                    <span className="text-gray-300">—</span>
+                    <SpoilerText text={ex.ru} title="Нажмите, чтобы показать перевод" />
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function ContentVocabularyView({ block, lang, rate }: { block: VocabularyBlock; lang: string; rate: number }) {
+  return (
+    <div className="space-y-3.5 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      {block.title.trim() && (
+        <div className="flex items-center gap-2 font-black text-gray-800">
+          <span aria-hidden>📖</span>
+          <h3>{block.title}</h3>
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+        {block.words.map((w) => (
+          <div key={w.id} className="flex flex-col justify-between overflow-hidden rounded-2xl border border-orange-100 bg-orange-50/40 hover:border-teal-300">
+            {w.imageUrl?.trim() && (
+              // Картинка — прямая ссылка Supabase Storage (публичный URL)
+              <img src={w.imageUrl} alt={w.word || 'Слово'} className="h-32 w-full border-b border-orange-100 object-cover" />
+            )}
+            <div className="flex flex-1 flex-col justify-between gap-2.5 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-lg font-black leading-tight text-gray-900">{w.word}</div>
+                  {w.transcription.trim() && <div className="font-mono text-xs text-gray-400">[{w.transcription}]</div>}
+                </div>
+                {(w.word.trim() || w.audioUrl) && (
+                  <AudioChip audioUrl={w.audioUrl} text={w.word} lang={lang} rate={rate} />
+                )}
+              </div>
+              {w.example.trim() && <p className="text-xs font-medium italic text-gray-500">{w.example}</p>}
+              <SpoilerText text={w.translation} title="Нажмите, чтобы показать перевод" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function ContentQuizView({
+  block,
+  lang,
+  rate,
+  solved,
+  onSolved,
+  onWrong,
+}: {
+  block: QuizLessonBlock
+  lang: string
+  rate: number
+  solved: boolean
+  onSolved: () => void
+  onWrong: () => void
+}) {
+  const [selected, setSelected] = useState<string | null>(null)
+  const [hintShown, setHintShown] = useState(false)
+  const answered = solved || selected !== null
+  const correctPicked = selected === block.correctOptionId
+  const options = block.options.filter((o) => o.text.trim())
+  const answerable = options.length > 0 && Boolean(block.correctOptionId)
+
+  const pick = (id: string) => {
+    if (answered) return
+    setSelected(id)
+    if (id === block.correctOptionId) onSolved()
+    else onWrong()
+  }
+
+  const done = solved || (answered && correctPicked)
+
+  return (
+    <div className={`space-y-3 rounded-3xl border-2 p-4 shadow-sm transition ${done ? 'border-teal-300 bg-teal-50/40' : answered ? 'border-red-200 bg-red-50/30' : 'border-orange-100 bg-white'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-amber-800">
+            <span aria-hidden>✨</span> Мини-проверка
+          </span>
+          <h3 className="pt-0.5 font-black leading-snug text-gray-900">
+            <RichSpan text={block.question} />
+          </h3>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {(block.audioText.trim() || block.audioUrl) && (
+            <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
+          )}
+          {block.hint.trim() && (
+            <button
+              type="button"
+              onClick={() => setHintShown(!hintShown)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-black transition ${
+                hintShown ? 'border-amber-300 bg-amber-100 text-amber-900' : 'border-orange-100 bg-orange-50 text-gray-600 hover:text-amber-700'
+              }`}
+            >
+              <span aria-hidden>💡</span> {hintShown ? 'Скрыть подсказку' : 'Подсказка'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {hintShown && block.hint.trim() && (
+        <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
+          <span aria-hidden className="mt-0.5">💡</span>
+          <div>{block.hint}</div>
+        </div>
+      )}
+
+      {block.imageUrl?.trim() && (
+        // Картинка вопроса — прямая ссылка Supabase Storage (публичный URL)
+        <img src={block.imageUrl} alt="Иллюстрация вопроса" className="max-h-56 w-full rounded-2xl border border-orange-100 object-cover" />
+      )}
+
+      {answerable && (
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Варианты ответа">
+          {options.map((opt) => {
+            const isPicked = selected === opt.id
+            const isRight = opt.id === block.correctOptionId
+            let style = 'border-orange-100 bg-orange-50/60 text-gray-800 hover:border-teal-300 hover:bg-teal-50'
+            if (answered) {
+              if (isRight) style = 'border-teal-300 bg-teal-50 font-black text-teal-900'
+              else if (isPicked) style = 'border-red-300 bg-red-50 text-red-900'
+              else style = 'border-gray-100 bg-gray-50 text-gray-400 opacity-70'
+            }
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={isPicked}
+                disabled={answered}
+                onClick={() => pick(opt.id)}
+                className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border-2 p-3.5 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
+              >
+                <span>{opt.text}</span>
+                {answered && isRight && <span aria-hidden className="shrink-0 text-teal-500">✓</span>}
+                {answered && isPicked && !isRight && <span aria-hidden className="shrink-0 text-red-400">✕</span>}
+              </button>
+            )
+          })}
+        </div>
+      )}
+
+      {answered && block.explanation.trim() && (
+        <div className={`flex items-start justify-between gap-3 rounded-2xl border p-4 ${correctPicked || done ? 'border-teal-200 bg-teal-50/60 text-teal-950' : 'border-orange-200 bg-orange-50 text-orange-950'}`}>
+          <div className="text-sm leading-relaxed">
+            <span className="mb-0.5 block font-black">{correctPicked || done ? '🎉 Верно!' : '💡 Почти! Посмотрите объяснение:'}</span>
+            <RichSpan text={block.explanation} />
+          </div>
+          {!done && (
+            <button
+              type="button"
+              onClick={() => setSelected(null)}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white"
+            >
+              ↺ Заново
+            </button>
+          )}
+        </div>
+      )}
+      {!answered && (
+        <p className="text-xs font-semibold text-gray-400">Выберите вариант — проверка произойдёт сразу</p>
+      )}
+    </div>
+  )
+}
+
+function ContentTableView({ block }: { block: TableLessonBlock }) {
+  if (!block.headers.length && !block.rows.length) return null
+  return (
+    <div className="overflow-x-auto rounded-3xl border border-orange-100 bg-white shadow-sm">
+      <table className="w-full text-left text-sm">
+        <thead>
+          <tr className="bg-teal-50 text-xs font-black uppercase tracking-wider text-teal-700">
+            {block.headers.map((h, i) => (
+              <th key={i} className="px-4 py-3">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-orange-100">
+          {block.rows.map((row, ri) => (
+            <tr key={ri} className="transition hover:bg-orange-50/50">
+              {row.map((cell, ci) => (
+                <td key={ci} className={`px-4 py-3 ${ci === 0 ? 'font-black text-gray-900' : 'font-semibold text-gray-700'}`}>
+                  <RichSpan text={cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ContentMediaView({ block, lang, rate }: { block: MediaLessonBlock; lang: string; rate: number }) {
+  return (
+    <div className="space-y-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm sm:p-5">
+      {block.imageUrl?.trim() && (
+        // Картинка — прямая ссылка Supabase Storage (публичный URL)
+        <img src={block.imageUrl} alt={block.caption || 'Иллюстрация урока'} className="max-h-80 w-full rounded-2xl border border-orange-100 object-cover" />
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm font-bold text-gray-700">{block.caption}</div>
+        {(block.audioText.trim() || block.audioUrl) && (
+          <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} big />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Рендер массива блоков «эталона Gemini» + блокировка «Дальше» по тест-блокам */
+export function LessonContentView({
+  blocks,
+  speechLang,
+  speechRate,
+  onComplete,
+  onWrong,
+}: {
+  blocks: LessonBlock[]
+  speechLang: string
+  speechRate: number
+  onComplete?: () => void
+  onWrong?: () => void
+}) {
+  const [solved, setSolved] = useState<Record<string, boolean>>({})
+  const reportedRef = useRef(false)
+
+  const quizzes = useMemo(() => blocks.filter((b) => b.type === 'quiz' && Boolean(b.correctOptionId)) as QuizLessonBlock[], [blocks])
+  const allDone = quizzes.length > 0 && quizzes.every((q) => solved[q.id])
+
+  useEffect(() => {
+    if (allDone && !reportedRef.current) {
+      reportedRef.current = true
+      onComplete?.()
+    }
+  }, [allDone, onComplete])
+
+  if (!blocks.length) {
+    return (
+      <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+        Этот шаг пока пуст — учитель ещё готовит его.
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      {blocks.map((block) => {
+        switch (block.type) {
+          case 'quiz':
+            return (
+              <ContentQuizView
+                key={block.id}
+                block={block as QuizLessonBlock}
+                lang={speechLang}
+                rate={speechRate}
+                solved={Boolean(solved[block.id])}
+                onSolved={() => setSolved((prev) => ({ ...prev, [block.id]: true }))}
+                onWrong={() => onWrong?.()}
+              />
+            )
+          case 'text':
+            return <ContentTextView key={block.id} block={block as TextLessonBlock} lang={speechLang} rate={speechRate} />
+          case 'badge_rule':
+            return <ContentBadgeView key={block.id} block={block as BadgeRuleBlock} lang={speechLang} rate={speechRate} />
+          case 'vocabulary':
+            return <ContentVocabularyView key={block.id} block={block as VocabularyBlock} lang={speechLang} rate={speechRate} />
+          case 'table':
+            return <ContentTableView key={block.id} block={block as TableLessonBlock} />
+          case 'media':
+            return <ContentMediaView key={block.id} block={block as MediaLessonBlock} lang={speechLang} rate={speechRate} />
+          default:
+            return null
+        }
+      })}
+    </div>
+  )
+}
+
+/**
+ * Роутер вида блочного шага: если body помечен format:'gemini' (контент нового
+ * редактора в Unit.content) — рендерим LessonContentView, иначе legacy BlocksView.
+ */
+export function StepBlocksView(props: {
+  body: unknown
+  speechLang: string
+  speechRate: number
+  onComplete?: () => void
+  onWrong?: () => void
+}) {
+  const isGemini =
+    Boolean(props.body) &&
+    typeof props.body === 'object' &&
+    (props.body as { format?: string }).format === 'gemini'
+
+  if (isGemini) {
+    const blocks = normalizeLessonBlocks(props.body)
+    return <LessonContentView blocks={blocks} speechLang={props.speechLang} speechRate={props.speechRate} onComplete={props.onComplete} onWrong={props.onWrong} />
+  }
+  return <BlocksView body={props.body} speechLang={props.speechLang} speechRate={props.speechRate} onComplete={props.onComplete} onWrong={props.onWrong} />
+}
+
+/** Достаёт и санитизирует массив блоков «эталона Gemini» из body шага */
+function normalizeLessonBlocks(body: unknown): LessonBlock[] {
+  const blocks = (body as { blocks?: unknown[] } | null)?.blocks ?? []
+  return blocks
+    .map((b) => normalizeLessonBlock(b))
+    .filter((b): b is LessonBlock => Boolean(b))
+}
