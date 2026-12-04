@@ -95,17 +95,32 @@ function pickName(): string {
 // Когда сервер не смог проверить пару (LLM без токена + Викисловарь с сервера
 // недоступен), строка очереди получает статус DOWN. Тогда БРАУЗЕР сам достаёт
 // до открытого API Викисловаря (origin=*) и присылает вердикт на сервер.
+// Как и на сервере: варианты регистра/ё (страницы «monday» нет, «Monday» есть).
 const CLIENT_WIKI_TIMEOUT_MS = 8_000
 
 async function browserWikiHasPage(host: string, title: string): Promise<boolean | null> {
   try {
-    const url = `https://${host}/w/api.php?action=query&format=json&origin=*&redirects=1&titles=${encodeURIComponent(title)}`
-    const res = await fetch(url, { signal: AbortSignal.timeout(CLIENT_WIKI_TIMEOUT_MS) })
-    if (!res.ok) return null
-    const data = (await res.json()) as { query?: { pages?: Record<string, { missing?: string; pageid?: number }> } }
-    const pages = Object.values(data.query?.pages ?? {})
-    if (pages.length === 0) return null
-    return pages.every((p) => !p.missing && (p.pageid ?? 0) > 0)
+    const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
+    const variants = new Set<string>([title, cap(title)])
+    if (title.includes('е')) variants.add(cap(title.replaceAll('е', 'ё')))
+    const results = await Promise.all(
+      [...variants].slice(0, 4).map(async (v) => {
+        try {
+          const url = `https://${host}/w/api.php?action=query&format=json&origin=*&redirects=1&titles=${encodeURIComponent(v)}`
+          const res = await fetch(url, { signal: AbortSignal.timeout(CLIENT_WIKI_TIMEOUT_MS) })
+          if (!res.ok) return null
+          const data = (await res.json()) as { query?: { pages?: Record<string, { missing?: string; pageid?: number }> } }
+          const pages = Object.values(data.query?.pages ?? {})
+          if (pages.length === 0) return null
+          return pages.every((p) => !p.missing && (p.pageid ?? 0) > 0)
+        } catch {
+          return null
+        }
+      }),
+    )
+    if (results.some((r) => r === true)) return true
+    if (results.some((r) => r === null)) return null
+    return false
   } catch {
     return null
   }
@@ -627,10 +642,20 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
       setChecks((cur) => {
         // Оптимистичные строки (tmp-…) живут до ответа сервера: если сервер
         // уже знает эту пару — временная строка больше не нужна, иначе
-        // дублируем показ до ближайшего полла
+        // дублируем показ до ближайшего полла.
+        // ФИНАЛЬНЫЕ строки (ошибки) живут до крестика/повтора, а не до конца
+        // 60-секундного окна полла: раньше сервер переставал их возвращать,
+        // и ошибка «пропадала» у игрока под нос, не успев быть прочитанной.
         const serverKeys = new Set(incoming.map(pairKeyOf))
         const temps = cur.filter((c) => c.id.startsWith('tmp-') && !serverKeys.has(pairKeyOf(c)))
-        return [...temps, ...incoming.filter((c) => !hiddenCheckIdsRef.current.has(c.id))]
+        const byId = new Map<string, FrogCheckDto>()
+        for (const c of cur) {
+          if (!c.id.startsWith('tmp-')) byId.set(c.id, c) // локальные живут до крестика
+        }
+        for (const c of incoming) byId.set(c.id, c) // серверная правда поверх
+        const merged = [...temps, ...byId.values()].filter((c) => !hiddenCheckIdsRef.current.has(c.id))
+        // Список не разрастается: держим последние 12 строк
+        return merged.slice(-12)
       })
     },
     [pairKeyOf],
@@ -726,9 +751,11 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           if (res.rejected.length > 0) {
             sfx.wrong()
             setBubble({ text: res.rejected[0].message, tone: 'warn' })
-          } else if (res.queued.length > 0) {
-            setBubble({ text: res.message, tone: 'info' })
           }
+          // Реплику «В очереди N пар…» НЕ показываем: счётчик очереди теперь
+          // живой (баннер считается из статусов и исчезает сам, когда очередь
+          // проверена). Раньше липкая реплика висела, когда очередь уже пуста —
+          // «в очереди что-то есть, но не показывает ничего».
         } catch (e) {
           if (!mountedRef.current) return
           // Сдача не долетела до сервера — временные строки убираем
@@ -1619,6 +1646,20 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
 
         <div className={`w-full max-w-2xl rounded-2xl border-slate-400/30 p-3 ${PANEL}`}>
+          {/* Живой счётчик очереди: считается из статусов и исчезает сам,
+              когда все пары проверены (реплика больше не «липнет» навечно) */}
+          {pendingCount > 0 && (
+            <div
+              className="mb-2 flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-xs font-bold text-amber-200"
+              role="status"
+              aria-live="polite"
+            >
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+              <span>
+                В очереди {pendingCount} {pluralRu(pendingCount, ['пара', 'пары', 'пар'])} — проверяем, лягушка скоро попробует.
+              </span>
+            </div>
+          )}
           {/* Очередь проверки слов: ждуны + ошибки (появляются сразу после отправки) */}
           {checks.length > 0 && (
             <div className="nice-scroll mb-2.5 max-h-36 overflow-y-auto rounded-xl border border-slate-500/30 bg-slate-900/60 p-1.5" aria-live="polite" aria-label="Очередь проверки слов">

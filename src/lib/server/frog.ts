@@ -570,9 +570,9 @@ interface LlmPairAnswer {
 
 // Сколько часов действует негативный вердикт кэша. LLM ошибается редко, но
 // метко: однажды признанная «несуществующей» пара (например, редкое, но
-// реальное словосочетание) блокировалась навсегда. Даём слову шанс быть
-// перепроверенным через сутки.
-const NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+// реальное словосочетание) блокировалась навсегда. 6 часов: за это время игрок
+// обычно и наиграется, и забудет пару — а отравленная запись не висит сутки.
+const NEGATIVE_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 
 const LLM_TIMEOUT_MS = 12_000
 const LLM_RETRY_TIMEOUT_MS = 10_000
@@ -633,15 +633,15 @@ function buildLlmPrompt(ru: string, word: string, lang: string, strictJson: bool
     `${target.name.toUpperCase()}: "${word}"`,
     'The input is usually a single word, but it can also be a legitimate multi-word expression (e.g. collocations, set phrases). Judge the expression as a whole, not word by word.',
     'STRICT RULES of this game:',
-    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы", "стола"), verbs in infinitive ("делать", NOT "делает", "делал", "делая"), adjectives in masculine singular ("красивый", NOT "красивая"). Target language: base dictionary form (infinitive for verbs, singular for nouns, base form for adjectives) — e.g. English "go" NOT "goes/going/went", "cat" NOT "cats".',
+    '- Noun PLURAL forms are ACCEPTABLE as dictionary forms in both languages («ботинки», «штаны», «ножницы», "shoes", "jeans", "scissors") — treat them as base forms (ruLemma/wordLemma = true). Still reject grammatical case/verb inflections: Russian «столом», «делает», «красивую»; English "goes/going/went".',
     '- PROPER NOUNS are forbidden: first names (иван, анна, john), cities (москва, london), countries, months/days, brands, languages as names. Even if written in lowercase, recognize proper nouns and reject them. Common nouns (кот, city) are fine.',
     '- Abbreviations, made-up strings and gibberish are forbidden.',
     'Decide:',
     '1. ruExists: is this a real Russian word or set phrase? Slang and common-noun phrases are allowed; made-up strings are not.',
     `2. wordExists: is this a real ${target.name} word or set phrase?`,
     `3. isPair: is the ${target.name} entry a correct translation of the Russian entry in at least one common meaning? Synonyms and close equivalents are OK; unrelated words are not.`,
-    '4. ruLemma: is the RUSSIAN entry in dictionary base form (see STRICT RULES)?',
-    '5. wordLemma: is the TARGET entry in dictionary base form?',
+    '4. ruLemma: is the RUSSIAN entry a dictionary base form — noun in singular OR PLURAL (ботинки are fine), verb infinitive, adjective masculine singular? «столом»/«делает» are NOT.',
+    '5. wordLemma: is the TARGET entry a dictionary base form — noun singular OR PLURAL ("shoes" is fine), verb infinitive, base adjective? "goes"/"went" are NOT.',
     '6. properNoun: is either entry a proper noun?',
     'Never reveal or suggest the correct translation — the player must recall it themselves.',
     strictJson
@@ -658,10 +658,10 @@ function buildLlmBatchPrompt(items: { ru: string; word: string; lang: string }[]
     `You will check ${items.length} vocabulary pairs. Each pair: a RUSSIAN word -> a word in the TARGET language given per line.`,
     'The input is usually a single word, but it can also be a legitimate multi-word expression (collocations, set phrases). Judge the expression as a whole, not word by word.',
     'STRICT RULES of this game:',
-    '- Only DICTIONARY BASE FORMS are accepted. Russian: nouns in singular nominative ("стол", NOT "столом", "столы"), verbs in infinitive ("делать", NOT "делает", "делал"), adjectives in masculine singular ("красивый"). Target language: base dictionary form (infinitive for verbs, singular for nouns, base form for adjectives) — e.g. English "go" NOT "goes/going/went", "cat" NOT "cats".',
+    '- Noun PLURAL forms are ACCEPTABLE as dictionary forms in both languages («ботинки», "shoes", "jeans") — treat them as base forms (ruLemma/wordLemma = true). Still reject grammatical case/verb inflections («столом», «делает", "goes/going/went").',
     '- PROPER NOUNS are forbidden: first names (иван, анна, john), cities (москва, london), countries, months/days, brands, languages as names. Even if written in lowercase, recognize proper nouns and reject them. Common nouns are fine.',
     '- Abbreviations, made-up strings and gibberish are forbidden.',
-    'For EACH pair decide: ruExists (real Russian word/phrase?), wordExists (real word/phrase in the target language?), isPair (correct translation in at least one common meaning; synonyms OK), ruLemma (Russian entry in base form?), wordLemma (target entry in base form?), properNoun (either entry a proper noun?).',
+    'For EACH pair decide: ruExists (real Russian word/phrase?), wordExists (real word/phrase in the target language?), isPair (correct translation in at least one common meaning; synonyms OK), ruLemma (Russian entry a base noun form — singular or PLURAL — verb infinitive, base adjective?), wordLemma (target entry likewise: plural nouns OK), properNoun (either entry a proper noun?).',
     'Never reveal or suggest correct translations.',
     `Reply with ONLY a JSON array of ${items.length} objects — one per pair, field "i" is the 1-based pair number, nothing else:`,
     '[{"i":1,"ruExists":boolean,"wordExists":boolean,"isPair":boolean,"ruLemma":boolean,"wordLemma":boolean,"properNoun":boolean},...]',
@@ -767,14 +767,15 @@ function verdictFromAnswer(answer: LlmPairAnswer, item: { ru: string; word: stri
     : { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
 }
 
-// Компактная пометка кэша из вердикта (нужна для воспроизведения вердикта из кэша)
+// Компактная пометка кэша из вердикта (нужна для воспроизведения вердикта из кэша).
+// Негативные — с версией алгоритма (см. NEG_CACHE_VERSION).
 function noteOfVerdict(v: PairVerdict): string {
   if (v.verdict === 'valid') return ''
-  if (v.verdict === 'bad_pair') return 'перевод не подходит'
+  if (v.verdict === 'bad_pair') return negNote('bad_pair')
   if (v.verdict === 'down') return 'проверка недоступна'
-  if (v.message.includes('собственные')) return 'имя собственное'
-  if (v.message.includes('начальной форме')) return 'не начальная форма'
-  return 'слово не найдено'
+  if (v.message.includes('собственные')) return negNote('proper')
+  if (v.message.includes('начальной форме')) return negNote('lemma')
+  return negNote('not_word')
 }
 
 // Финализация вердикта с «вторым мнением»: модель нестабильна и иногда помечает
@@ -801,8 +802,37 @@ async function finalizeVerdict(answer: LlmPairAnswer, item: { ru: string; word: 
   return first
 }
 
+// ─── Версионирование негативного кэша ────────────────────────────────────────
+// Правила проверки меняются (регистр/ё, множественные формы, Wikidata-родство,
+// Википедия-langlink). Старые негативные вердикты сняты СТАРОЙ логикой — после
+// деплоя они обязаны перепроверяться, а не душить нормальные пары сутки подряд.
+// Поэтому негативная запись несёт версию алгоритма: не совпала — запись
+// выбрасывается и пара проверяется заново. Положительные не версионированы:
+// принятая пара не портится от улучшений проверки.
+const NEG_CACHE_VERSION = 'v3'
+type NegCode = 'not_word' | 'bad_pair' | 'proper' | 'lemma'
+
+function negNote(code: NegCode): string {
+  return `${NEG_CACHE_VERSION}|${code}`
+}
+
+const NEG_MESSAGES: Record<NegCode, { verdict: 'not_word' | 'bad_pair'; message: string }> = {
+  not_word: { verdict: 'not_word', message: 'Такого слова не существует!' },
+  // Подсказывать перевод нельзя — игрок должен вспомнить его сам
+  bad_pair: { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' },
+  proper: {
+    verdict: 'not_word',
+    message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!',
+  },
+  lemma: {
+    verdict: 'not_word',
+    message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!',
+  },
+}
+
 // Вердикт из кэша пар (или null — кэша нет/устарел). Негативный вердикт не вечный:
-// через сутки перепроверяем заново.
+// через несколько часов перепроверяем заново. Записи чужой версии выбрасываются
+// сразу — правила проверки стали строже/умнее, старым отказам веры нет.
 async function cachedVerdictOf(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
   const cached = await db.frogWordPair
     .findUnique({ where: { lang_ru_word: { lang, ru, word } } })
@@ -814,17 +844,14 @@ async function cachedVerdictOf(ru: string, word: string, lang: string): Promise<
     await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
     return null
   }
-  if (cached.note.includes('перевод')) {
-    // Подсказывать перевод нельзя — игрок должен вспомнить его сам
-    return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+  if (!cached.note.startsWith(`${NEG_CACHE_VERSION}|`)) {
+    // Легаси-отказ (снятый старыми правилами) — выкидываем и перепроверяем
+    await db.frogWordPair.delete({ where: { id: cached.id } }).catch(() => undefined)
+    return null
   }
-  if (cached.note.includes('имя собственное')) {
-    return { verdict: 'not_word', message: 'Имена собственные не подходят: лягушка ест нарицательные слова (кот, а не Иван)!' }
-  }
-  if (cached.note.includes('начальная форма')) {
-    return { verdict: 'not_word', message: 'Лягушка ест слова только в начальной форме: делать, а не «делает»; стол, а не «столом»!' }
-  }
-  return { verdict: 'not_word', message: 'Такого слова не существует!' }
+  const code = cached.note.slice(NEG_CACHE_VERSION.length + 1) as NegCode
+  const msg = NEG_MESSAGES[code] ?? NEG_MESSAGES.not_word
+  return { verdict: msg.verdict, message: msg.message }
 }
 
 // ─── Батч-валидация: N пар одним LLM-запросом ────────────────────────────────
@@ -970,17 +997,58 @@ async function wiktionaryHasPage(host: string, title: string): Promise<boolean |
   }
 }
 
+// Варианты написания слова для проверки существования. Викисловари (en/de/fr…)
+// ЧУВСТВИТЕЛЬНЫ К РЕГИСТРУ ПЕРВОЙ БУКВЫ: страницы «monday» нет, а «Monday» есть
+// ($wgCapitalLinks=false), у немецких существительных заглавная обязательна
+// («hund» → «Hund»). Для кириллицы добавляем ё-варианты: игроки пишут «небоскреб»,
+// а страница называется «небоскрёб».
+function titleVariants(title: string): string[] {
+  const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
+  const out = new Set<string>([title, cap(title)])
+  if (/[а-яё]/i.test(title) && (title.includes('е') || title.includes('ё'))) {
+    const toYo = title.replaceAll('е', 'ё')
+    const toYe = title.replaceAll('ё', 'е')
+    out.add(cap(toYo))
+    out.add(cap(toYe))
+  }
+  return [...out]
+}
+
+// Проверка существования по ЛЮБОМУ из вариантов написания. Сеть важнее «мисс»:
+// если хоть один запрос упал, но явного «страницы нет» по всем нет — возвращаем
+// null (воркер повторит тик), чтобы не убивать реальные слова из-за таймаута.
+async function wiktionaryHasPageLoose(host: string, title: string): Promise<boolean | null> {
+  const variants = titleVariants(title).slice(0, 4)
+  const results = await Promise.all(variants.map((v) => wiktionaryHasPage(host, v)))
+  if (results.some((r) => r === true)) return true
+  if (results.some((r) => r === null)) return null
+  return false
+}
+
 // Слово или устойчивое словосочетание: сначала ищем страницу целиком, для
 // словосочетаний — если её нет, требуем существования каждого слова.
+// Варианты регистра/ё проверяются на каждом уровне (см. titleVariants).
 async function wiktionaryHasWord(host: string, text: string): Promise<boolean | null> {
-  const whole = await wiktionaryHasPage(host, text)
+  const whole = await wiktionaryHasPageLoose(host, text)
   if (whole !== null && whole) return true
   if (whole === null) return null
   const parts = text.split(/[ -]+/).filter((w) => w.length > 1)
   if (parts.length <= 1) return whole
-  const checks = await Promise.all(parts.map((p) => wiktionaryHasPage(host, p)))
+  const checks = await Promise.all(parts.map((p) => wiktionaryHasPageLoose(host, p)))
   if (checks.some((c) => c === null)) return null
   return checks.every(Boolean)
+}
+
+// Английские (и не только) множественные формы → базовая форма для сравнения
+// со словарными переводами: «shoes» → «shoe», «boots» → «boot», «classes» → «class».
+// Викисловарь в Перевод-блоке перечисляет ТОЛЬКО базовые формы, а игроки пишут
+// «ботинки — shoes» постоянно: без толерантности пара отлетала с «Перевод не подходит».
+function deplural(word: string): string {
+  if (word.length <= 3) return word
+  if (word.endsWith('ies')) return word.slice(0, -3) + 'y'
+  if (/(ss|sh|ch|x|z)es$/.test(word)) return word.slice(0, -2)
+  if (/[^s]s$/.test(word)) return word.slice(0, -1)
+  return word
 }
 
 // Wikidata: какие Q-сущности стоят за словом в данном языке (метки + алиасы).
@@ -1005,6 +1073,40 @@ async function wikidataQIds(term: string, lang: string): Promise<string[]> {
   }
 }
 
+// Родители сущности (P279 «подкласс» + P31 «частный случай») из Wikidata:
+// «обувь» и «shoes» — разные сущности (Q161928 footwear vs Q22676 shoe), но
+// shoe ЯВЛЯЕТСЯ ПОДВИДОМ footwear — прямое пересечение их не ловит.
+// Ограничение: один хоп, чтобы не склеивать всё со всем (красный/оранжевый
+// оба «цвета», но ни один не подвид другого — такая пара останется отклонённой).
+async function wikidataParents(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return []
+  try {
+    const url =
+      'https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims' +
+      `&languages=en&ids=${encodeURIComponent(ids.slice(0, 6).join('|'))}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKIDATA_TIMEOUT_MS),
+      headers: { 'User-Agent': FROG_UA },
+    })
+    if (!res.ok) return []
+    const data = (await res.json()) as {
+      entities?: Record<string, { claims?: Record<string, { mainsnak?: { datavalue?: { value?: { id?: string } } } }[]> }>
+    }
+    const out = new Set<string>()
+    for (const ent of Object.values(data.entities ?? {})) {
+      for (const prop of ['P279', 'P31']) {
+        for (const claim of ent.claims?.[prop] ?? []) {
+          const id = claim.mainsnak?.datavalue?.value?.id
+          if (typeof id === 'string') out.add(id)
+        }
+      }
+    }
+    return [...out]
+  } catch {
+    return []
+  }
+}
+
 // Нормализация для словарного сравнения: нижний регистр, ё→е
 function dictNorm(s: string): string {
   return s.toLowerCase().replaceAll('ё', 'е').trim()
@@ -1014,33 +1116,46 @@ function dictNorm(s: string): string {
 // блока (у омонимов блоков несколько — перевод годится из любого).
 // null — сеть не ответила (воркер повторит тик); [] — страница есть, но секции
 // для этого языка нет (проверить перевод нечем).
+// Страница ищется с ё-вариантом: игрок пишет «небоскреб», а в Викисловаре
+// статья называется «небоскрёб» (action=parse сам redirects не перебирает ё).
 async function ruWiktionaryTranslationSections(ru: string, lang: string): Promise<string[] | null> {
   try {
-    const url =
-      'https://ru.wiktionary.org/w/api.php?action=parse&format=json&prop=wikitext' +
-      `&redirects=1&page=${encodeURIComponent(ru)}`
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
-      headers: { 'User-Agent': FROG_UA },
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as { parse?: { wikitext?: { '*': string } } }
-    const wikitext = data.parse?.wikitext?.['*'] ?? ''
-    if (!wikitext) return null // страницы нет (редиректы не помогли)
-    const chunks = wikitext.split(/=\s*Перевод\s*=/).slice(1)
-    const sections: string[] = []
-    const langRe = new RegExp(`^\\|\\s*${lang}\\s*=(.*)$`)
-    for (const chunk of chunks) {
-      const endMatch = chunk.search(/\n=[^=\n]+=+/) // следующий заголовок того же уровня
-      const block = endMatch >= 0 ? chunk.slice(0, endMatch) : chunk
-      // построчно: значение секции — вся строка после «|es=» (внутри бывают
-      // шаблоны {{t|en|beautiful}} со своими пайпами — их нельзя обрезать)
-      for (const line of block.split('\n')) {
-        const m = line.match(langRe)
-        if (m?.[1]) sections.push(m[1])
+    const fetchSections = async (title: string): Promise<string[] | null | 'miss'> => {
+      const url =
+        'https://ru.wiktionary.org/w/api.php?action=parse&format=json&prop=wikitext' +
+        `&redirects=1&page=${encodeURIComponent(title)}`
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
+        headers: { 'User-Agent': FROG_UA },
+      })
+      if (!res.ok) return null
+      const data = (await res.json()) as { parse?: { wikitext?: { '*': string } } }
+      const wikitext = data.parse?.wikitext?.['*'] ?? ''
+      if (!wikitext) return 'miss' // страницы нет (редиректы не помогли)
+      const chunks = wikitext.split(/=\s*Перевод\s*=/).slice(1)
+      const sections: string[] = []
+      const langRe = new RegExp(`^\\|\\s*${lang}\\s*=(.*)$`)
+      for (const chunk of chunks) {
+        const endMatch = chunk.search(/\n=[^=\n]+=+/) // следующий заголовок того же уровня
+        const block = endMatch >= 0 ? chunk.slice(0, endMatch) : chunk
+        // построчно: значение секции — вся строка после «|es=» (внутри бывают
+        // шаблоны {{t|en|beautiful}} со своими пайпами — их нельзя обрезать)
+        for (const line of block.split('\n')) {
+          const m = line.match(langRe)
+          if (m?.[1]) sections.push(m[1])
+        }
       }
+      return sections
     }
-    return sections
+    const titles = ru.includes('е') ? [ru, ru.replaceAll('е', 'ё')] : [ru]
+    let last: string[] | null | 'miss' = null
+    for (const title of titles) {
+      last = await fetchSections(title)
+      if (last !== null && last !== 'miss') return last // секторы найдены
+      if (last === null) return null // сеть не ответила — не теряем пару
+      // 'miss' — пробуем следующий вариант написания (ё)
+    }
+    return last === 'miss' ? null : last // «страницы нет вообще» трактуем как сбой сети
   } catch {
     return null // сеть не ответила
   }
@@ -1060,7 +1175,8 @@ function extractWikiWords(segment: string): string[] {
   return out
 }
 
-// Проверка перевода по «Перевод»-блоку русского слова:
+// Проверка перевода по «Перевод»-блоку русского слова (с плюральной
+// толерантностью: «shoes» сравнивается и с «shoe»):
 //   true      — слово найдено в секции языка (перевод подтверждён)
 //   false     — секция есть, слова в ней нет (перевод НЕ подтверждён)
 //   'nodata'  — секции для языка нет вовсе (проверить нечем)
@@ -1078,29 +1194,135 @@ async function wiktionaryTranslationHasWord(
     const norm = dictNorm(raw)
     targets.add(norm)
     targets.add(norm.replace(/[\s-]+/g, ''))
+    targets.add(deplural(norm))
   }
   const wordNorm = dictNorm(word)
-  const hit = targets.has(wordNorm) || targets.has(wordNorm.replace(/[\s-]+/g, ''))
+  const candidates = new Set<string>([wordNorm, wordNorm.replace(/[\s-]+/g, ''), deplural(wordNorm)])
+  candidates.add(deplural(wordNorm).replace(/[\s-]+/g, ''))
+  const hit = [...candidates].some((c) => targets.has(c))
   return hit ? true : false
+}
+
+// ─── Википедия: межъязыковая ссылка как последний аргумент перевода ──────────
+// Викисловарь в Перевод-блоке перечисляет НЕ ВСЕ синонимы: у «обувь» секция en
+// содержит только «footwear», а игрок сдал «shoes». Википедия связывает понятия:
+// ru-статья «Обувь» имеет en-langlink «Footwear», а «shoes» на en.wikipedia
+// редиректится в «Shoe» — сравниваем канонические названия статей.
+//   true      — оба слова ведут в одну статью (перевод подтверждён)
+//   false     — обе статьи найдены, но это разные понятия (перевод отвергнут)
+//   null      — статьи/языка нет, сеть не ответила — судить нечем
+const WIKIPEDIA_TIMEOUT_MS = 6_000
+
+async function ruWikipediaLanglink(ru: string, lang: string): Promise<string | null> {
+  try {
+    const fetchOne = async (title: string): Promise<string | null | 'miss'> => {
+      const url =
+        'https://ru.wikipedia.org/w/api.php?action=query&prop=langlinks&format=json&redirects=1' +
+        `&lllimit=500&lllang=${encodeURIComponent(lang)}&titles=${encodeURIComponent(title)}`
+      const res = await fetch(url, {
+        signal: AbortSignal.timeout(WIKIPEDIA_TIMEOUT_MS),
+        headers: { 'User-Agent': FROG_UA },
+      })
+      if (!res.ok) return null
+      const data = (await res.json()) as {
+        query?: { pages?: Record<string, { missing?: string; langlinks?: ({ lang: string; title?: string; '*': string })[] }> }
+      }
+      const pages = Object.values(data.query?.pages ?? {})
+      if (pages.length === 0) return 'miss'
+      if (pages.some((p) => p.missing)) return 'miss'
+      for (const p of pages) {
+        for (const ll of p.langlinks ?? []) {
+          const t = ll.title ?? ll['*']
+          if (t) return t
+        }
+      }
+      return 'miss' // статьи нет (или межъязыковой ссылки нет)
+    }
+    const titles = ru.includes('е') ? [ru, ru.replaceAll('е', 'ё')] : [ru]
+    for (const title of titles) {
+      const r = await fetchOne(title)
+      if (typeof r === 'string') return r
+      if (r === null) return null // сеть не ответила
+      // 'miss' — пробуем следующий вариант
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+// Каноническое название статьи <lang>.wikipedia.org для слова (редиректы
+// разворачиваются: «shoes» → «Shoe»); null — статьи нет или сеть не ответила
+async function wikipediaResolvedTitle(lang: string, term: string): Promise<string | null> {
+  try {
+    const url =
+      `https://${lang}.wikipedia.org/w/api.php?action=query&format=json&redirects=1` +
+      `&titles=${encodeURIComponent(term)}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKIPEDIA_TIMEOUT_MS),
+      headers: { 'User-Agent': FROG_UA },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as {
+      query?: { pages?: Record<string, { missing?: string; title?: string }> }
+    }
+    const pages = Object.values(data.query?.pages ?? {})
+    if (pages.length === 0) return null
+    for (const p of pages) {
+      if (!p.missing && p.title) return p.title
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function wikipediaLanglinkConfirm(ru: string, word: string, lang: string): Promise<boolean | null> {
+  const [link, title] = await Promise.all([ruWikipediaLanglink(ru, lang), wikipediaResolvedTitle(lang, word)])
+  if (link === null || title === null) return null
+  return dictNorm(link) === dictNorm(title)
 }
 
 // Офлайн-проверка пары (без LLM). Экспортируется и для воркера: когда LLM
 // недоступен, он проверяет весь батч ПАРАЛЛЕЛЬНО здесь.
+//
+// Ступени (первая же подтвердившая — вердикт):
+//   0. Существование обоих слов (Викисловарь, регистр/ё-варианты).
+//   1. Wikidata: ОБЩАЯ сущность («кошка» и «gato» = Q146) ИЛИ родство в один
+//      хоп (shoe Q22676 — подвид footwear Q161928 «обувь»; ботинки Q3203538 →
+//      shoe Q22676). Это ловит синонимы, которых нет в Перевод-блоке.
+//   2. Перевод-блок русского слова (с плюральной толерантностью «shoes»≈«shoe»).
+//   3. Википедия-langlink: ru-статья слова и статья слова на языке лягушки
+//      ведут в одно название (редиректы разворачиваются).
+//   4. Блок есть, но слово не подтвердил никто (и Википедия молчит) — bad_pair;
+//      секции перевода нет вовсе / фразы без страниц — принимаем по существованию.
 export async function offlineValidatePair(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
   const [ruWhole, ruOk, wordOk] = await Promise.all([
-    wiktionaryHasPage('ru.wiktionary.org', ru),
+    wiktionaryHasPageLoose('ru.wiktionary.org', ru),
     wiktionaryHasWord('ru.wiktionary.org', ru),
     wiktionaryHasWord(`${lang}.wiktionary.org`, word),
   ])
   if (ruOk === null || wordOk === null) return null // сеть тоже недоступна
   if (!ruOk || !wordOk) {
-    void cachePair({ ru, word, lang }, false, 'слово не найдено (офлайн)')
+    void cachePair({ ru, word, lang }, false, negNote('not_word'))
     return { verdict: 'not_word', message: 'Такого слова не существует!' }
   }
 
-  // Перевод №1: общая сущность Wikidata («кошка» и «gato» = Q146)
+  // Перевод №1: Wikidata — общая сущность или подвид/частный случай в один хоп
   const [ruIds, wordIds] = await Promise.all([wikidataQIds(ru, 'ru'), wikidataQIds(word, lang)])
-  if (ruIds.length > 0 && wordIds.length > 0 && ruIds.some((id) => wordIds.includes(id))) {
+  const ruIdSet = new Set(ruIds)
+  const wordIdSet = new Set(wordIds)
+  const direct = ruIds.some((id) => wordIdSet.has(id))
+  if (!direct && ruIds.length > 0 && wordIds.length > 0) {
+    const [ruParents, wordParents] = await Promise.all([wikidataParents(ruIds), wikidataParents(wordIds)])
+    const related =
+      ruParents.some((p) => wordIdSet.has(p)) || wordParents.some((p) => ruIdSet.has(p))
+    if (related) {
+      void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
+      return { verdict: 'valid' }
+    }
+  }
+  if (direct) {
     void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
     return { verdict: 'valid' }
   }
@@ -1113,16 +1335,27 @@ export async function offlineValidatePair(ru: string, word: string, lang: string
       void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
       return { verdict: 'valid' }
     }
-    if (hasWord === false) {
-      // Оба слова существуют, но перевод не подтвердился: «небоскреб - perro»
-      void cachePair({ ru, word, lang }, false, 'перевод не подходит')
-      return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+    if (hasWord === false || hasWord === 'nodata') {
+      // Блок перевода не подтвердил: пробуем Википедию (связывает синонимы:
+      // «обувь» → en-langlink «Footwear», «shoes» → редирект «Shoe»)
+      const wiki = await wikipediaLanglinkConfirm(ru, word, lang)
+      if (wiki === true) {
+        void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
+        return { verdict: 'valid' }
+      }
+      if (wiki === false || hasWord === false) {
+        // Оба слова существуют, но перевод не подтвердился никем:
+        // «небоскреб — perro» (обе статьи есть — и это разные понятия)
+        void cachePair({ ru, word, lang }, false, negNote('bad_pair'))
+        return { verdict: 'bad_pair', message: 'Перевод не подходит. Исправь пару и попробуй снова.' }
+      }
+      // wiki === null и секции перевода для языка нет вовсе: судить нечем —
+      // доверяем существованию обоих слов (старое поведение для 'nodata')
     }
     if (hasWord === null) {
       // Сеть не ответила посреди проверки — вердикта нет, воркер повторит тик
       return null
     }
-    // 'nodata' — секции перевода для языка нет: проверять нечем
   }
 
   // Страницы перевода нет (фраза без страницы, редкий язык секции) —
