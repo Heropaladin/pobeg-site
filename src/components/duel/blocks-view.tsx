@@ -10,6 +10,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import {
+  inlineQuestionAnswerable,
+  quizAcceptedAnswers,
+  quizInputIsCorrect,
+  type InlineQuizQuestion,
+} from '@/lib/lesson-content'
+import {
   blockBgClass,
   blocksOfBody,
   type CalloutBlock,
@@ -529,15 +535,21 @@ function ContentVocabularyView({ block, lang, rate }: { block: VocabularyBlock; 
   )
 }
 
-function ContentQuizView({
-  block,
+// ── Карточка вопроса инлайн-теста: «Выбор варианта» или «Ввод текста» ──────────
+// Вопросы хранятся прямо в JSONB блока quiz (questions[]) — без банка вопросов.
+function ContentQuizQuestionCard({
+  question,
+  index,
+  total,
   lang,
   rate,
   solved,
   onSolved,
   onWrong,
 }: {
-  block: QuizLessonBlock
+  question: InlineQuizQuestion
+  index: number
+  total: number
   lang: string
   rate: number
   solved: boolean
@@ -545,37 +557,54 @@ function ContentQuizView({
   onWrong: () => void
 }) {
   const [selected, setSelected] = useState<string | null>(null)
+  const [typed, setTyped] = useState('')
+  const [wrongFlash, setWrongFlash] = useState(false)
   const [hintShown, setHintShown] = useState(false)
-  const answered = solved || selected !== null
-  const correctPicked = selected === block.correctOptionId
-  const options = block.options.filter((o) => o.text.trim())
-  const answerable = options.length > 0 && Boolean(block.correctOptionId)
 
-  const pick = (id: string) => {
-    if (answered) return
-    setSelected(id)
-    if (id === block.correctOptionId) onSolved()
-    else onWrong()
+  // Варианты без пустых (учитель ещё не заполнил) — вопрос решается сразу при клике
+  const options = question.options.filter((o) => o.trim())
+  const done = solved
+
+  const pickMc = (opt: string) => {
+    if (done) return
+    setSelected(opt)
+    if (opt === question.correctAnswer.trim()) onSolved()
+    else {
+      setWrongFlash(true)
+      onWrong()
+    }
   }
 
-  const done = solved || (answered && correctPicked)
+  const checkInput = () => {
+    if (done || !typed.trim()) return
+    if (quizInputIsCorrect(question, typed)) {
+      setWrongFlash(false)
+      onSolved()
+    } else {
+      setWrongFlash(true)
+      onWrong()
+    }
+  }
+
+  const answered = done || (question.type === 'multiple_choice' && selected !== null) || (question.type === 'input' && done)
 
   return (
-    <div className={`space-y-3 rounded-3xl border-2 p-4 shadow-sm transition ${done ? 'border-teal-300 bg-teal-50/40' : answered ? 'border-red-200 bg-red-50/30' : 'border-orange-100 bg-white'}`}>
+    <div className={`space-y-3 rounded-3xl border-2 p-4 shadow-sm transition ${done ? 'border-teal-300 bg-teal-50/40' : wrongFlash ? 'border-red-200 bg-red-50/30' : 'border-orange-100 bg-white'}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
           <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-amber-800">
             <span aria-hidden>✨</span> Мини-проверка
+            {total > 1 && <span className="text-amber-600">· вопрос {index + 1} из {total}</span>}
           </span>
           <h3 className="pt-0.5 font-black leading-snug text-gray-900">
-            <RichSpan text={block.question} />
+            <RichSpan text={question.text} />
           </h3>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {(block.audioText.trim() || block.audioUrl) && (
-            <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
+          {(question.audioText.trim() || question.audioUrl) && (
+            <AudioChip audioUrl={question.audioUrl} text={question.audioText} lang={lang} rate={rate} />
           )}
-          {block.hint.trim() && (
+          {question.hint.trim() && (
             <button
               type="button"
               onClick={() => setHintShown(!hintShown)}
@@ -589,58 +618,99 @@ function ContentQuizView({
         </div>
       </div>
 
-      {hintShown && block.hint.trim() && (
+      {hintShown && question.hint.trim() && (
         <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900">
           <span aria-hidden className="mt-0.5">💡</span>
-          <div>{block.hint}</div>
+          <div>{question.hint}</div>
         </div>
       )}
 
-      {block.imageUrl?.trim() && (
+      {question.imageUrl?.trim() && (
         // Картинка вопроса — прямая ссылка Supabase Storage (публичный URL)
-        <img src={block.imageUrl} alt="Иллюстрация вопроса" className="max-h-56 w-full rounded-2xl border border-orange-100 object-cover" />
+        <img src={question.imageUrl} alt="Иллюстрация вопроса" className="max-h-56 w-full rounded-2xl border border-orange-100 object-cover" />
       )}
 
-      {answerable && (
+      {/* Тип «Выбор варианта»: радиокнопки, проверка сразу при клике */}
+      {question.type === 'multiple_choice' && options.length > 0 && (
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Варианты ответа">
           {options.map((opt) => {
-            const isPicked = selected === opt.id
-            const isRight = opt.id === block.correctOptionId
+            const isPicked = selected === opt
+            const isRight = opt === question.correctAnswer.trim()
             let style = 'border-orange-100 bg-orange-50/60 text-gray-800 hover:border-teal-300 hover:bg-teal-50'
-            if (answered) {
+            if (answered || done) {
               if (isRight) style = 'border-teal-300 bg-teal-50 font-black text-teal-900'
               else if (isPicked) style = 'border-red-300 bg-red-50 text-red-900'
               else style = 'border-gray-100 bg-gray-50 text-gray-400 opacity-70'
             }
             return (
               <button
-                key={opt.id}
+                key={opt}
                 type="button"
                 role="radio"
                 aria-checked={isPicked}
                 disabled={answered}
-                onClick={() => pick(opt.id)}
+                onClick={() => pickMc(opt)}
                 className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border-2 p-3.5 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
               >
-                <span>{opt.text}</span>
-                {answered && isRight && <span aria-hidden className="shrink-0 text-teal-500">✓</span>}
-                {answered && isPicked && !isRight && <span aria-hidden className="shrink-0 text-red-400">✕</span>}
+                <span>{opt}</span>
+                {(answered || done) && isRight && <span aria-hidden className="shrink-0 text-teal-500">✓</span>}
+                {(answered || done) && isPicked && !isRight && <span aria-hidden className="shrink-0 text-red-400">✕</span>}
               </button>
             )
           })}
         </div>
       )}
 
-      {answered && block.explanation.trim() && (
-        <div className={`flex items-start justify-between gap-3 rounded-2xl border p-4 ${correctPicked || done ? 'border-teal-200 bg-teal-50/60 text-teal-950' : 'border-orange-200 bg-orange-50 text-orange-950'}`}>
+      {/* Тип «Ввод текста»: поле перевода + кнопка «Проверить» */}
+      {question.type === 'input' && !done && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            value={typed}
+            onChange={(e) => {
+              setTyped(e.target.value)
+              setWrongFlash(false)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') checkInput()
+            }}
+            placeholder="Введите перевод…"
+            aria-label="Ответ"
+            className="h-12 flex-1 rounded-2xl border-2 border-orange-100 bg-white px-4 text-[15px] font-bold text-gray-800 outline-none transition focus:border-teal-300"
+          />
+          <button
+            type="button"
+            onClick={checkInput}
+            disabled={!typed.trim()}
+            className="h-12 shrink-0 cursor-pointer rounded-2xl bg-teal-500 px-6 text-sm font-black text-white transition hover:bg-teal-600 disabled:opacity-40"
+          >
+            Проверить
+          </button>
+        </div>
+      )}
+
+      {/* Верно: показываем введённый ответ зелёным */}
+      {done && question.type === 'input' && (
+        <div className="flex items-center gap-2 rounded-2xl border border-teal-200 bg-teal-50/60 px-4 py-3 text-sm font-black text-teal-900">
+          <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{typed.trim() || question.correctAnswer}</span>
+        </div>
+      )}
+
+      {(done || answered) && question.explanation.trim() && (
+        <div className={`flex items-start justify-between gap-3 rounded-2xl border p-4 ${done ? 'border-teal-200 bg-teal-50/60 text-teal-950' : 'border-orange-200 bg-orange-50 text-orange-950'}`}>
           <div className="text-sm leading-relaxed">
-            <span className="mb-0.5 block font-black">{correctPicked || done ? '🎉 Верно!' : '💡 Почти! Посмотрите объяснение:'}</span>
-            <RichSpan text={block.explanation} />
+            <span className="mb-0.5 block font-black">{done ? '🎉 Верно!' : '💡 Почти! Посмотрите объяснение:'}</span>
+            <RichSpan text={question.explanation} />
           </div>
           {!done && (
             <button
               type="button"
-              onClick={() => setSelected(null)}
+              onClick={() => {
+                setSelected(null)
+                setTyped('')
+                setWrongFlash(false)
+              }}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white"
             >
               ↺ Заново
@@ -648,10 +718,69 @@ function ContentQuizView({
           )}
         </div>
       )}
-      {!answered && (
+
+      {wrongFlash && !question.explanation.trim() && !done && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-bold text-orange-950">
+          <span>Пока не то — попробуй ещё раз!</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelected(null)
+              setTyped('')
+              setWrongFlash(false)
+            }}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white"
+          >
+            ↺ Заново
+          </button>
+        </div>
+      )}
+
+      {!answered && !done && question.type === 'multiple_choice' && (
         <p className="text-xs font-semibold text-gray-400">Выберите вариант — проверка произойдёт сразу</p>
       )}
+      {!done && question.type === 'input' && (
+        <p className="text-xs font-semibold text-gray-400">Регистр и пунктуация не важны{quizAcceptedAnswers(question).length > 1 ? ' — примется любой из вариантов учителя' : ''}</p>
+      )}
     </div>
+  )
+}
+
+// ── Блок «Тест»: стопка вопросов из JSONB блока (без банка вопросов) ──────────
+function ContentQuizView({
+  block,
+  lang,
+  rate,
+  solvedIds,
+  onQuestionSolved,
+  onWrong,
+}: {
+  block: QuizLessonBlock
+  lang: string
+  rate: number
+  solvedIds: Set<string>
+  onQuestionSolved: (qId: string) => void
+  onWrong: () => void
+}) {
+  // Незаполненные вопросы (учитель ещё не готовил) ученику не показываем
+  const answerable = block.questions.filter(inlineQuestionAnswerable)
+  if (answerable.length === 0) return null
+  return (
+    <>
+      {answerable.map((q, i) => (
+        <ContentQuizQuestionCard
+          key={q.id}
+          question={q}
+          index={i}
+          total={answerable.length}
+          lang={lang}
+          rate={rate}
+          solved={solvedIds.has(q.id)}
+          onSolved={() => onQuestionSolved(q.id)}
+          onWrong={onWrong}
+        />
+      ))}
+    </>
   )
 }
 
@@ -719,8 +848,16 @@ export function LessonContentView({
   const [solved, setSolved] = useState<Record<string, boolean>>({})
   const reportedRef = useRef(false)
 
-  const quizzes = useMemo(() => blocks.filter((b) => b.type === 'quiz' && Boolean(b.correctOptionId)) as QuizLessonBlock[], [blocks])
-  const allDone = quizzes.length > 0 && quizzes.every((q) => solved[q.id])
+  // Отвечаемые вопросы всех тест-блоков шага (ключ «Дальше» — решены ВСЕ):
+  // вопросы хранятся прямо в JSONB блока quiz — банк вопросов для уроков не нужен
+  const answerableQuizIds = useMemo(
+    () =>
+      blocks.flatMap((b) =>
+        b.type === 'quiz' ? b.questions.filter(inlineQuestionAnswerable).map((q) => q.id) : [],
+      ),
+    [blocks],
+  )
+  const allDone = answerableQuizIds.length > 0 && answerableQuizIds.every((id) => solved[id])
 
   useEffect(() => {
     if (allDone && !reportedRef.current) {
@@ -748,8 +885,8 @@ export function LessonContentView({
                 block={block as QuizLessonBlock}
                 lang={speechLang}
                 rate={speechRate}
-                solved={Boolean(solved[block.id])}
-                onSolved={() => setSolved((prev) => ({ ...prev, [block.id]: true }))}
+                solvedIds={new Set((block as QuizLessonBlock).questions.filter((q) => solved[q.id]).map((q) => q.id))}
+                onQuestionSolved={(qId) => setSolved((prev) => ({ ...prev, [qId]: true }))}
                 onWrong={() => onWrong?.()}
               />
             )

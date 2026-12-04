@@ -11,6 +11,7 @@ import type { UnitDetail } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
 import { UnitContentEditor } from './unit-content-editor'
+import { QuestionBankEditor } from './question-bank-editor'
 import { Loader2, Pencil, Save } from 'lucide-react'
 
 // Крошечный карандаш: «править этот блок прямо здесь» (god-режим)
@@ -55,6 +56,10 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
   const isGodAccountUser = isGodAccount(auth?.username)
   const godActive = godEnabled && isGodAccountUser
   const [editorOpen, setEditorOpen] = useState(false)
+  // Вкладка страницы юнита: «Урок» / «Вопросы» (банк для практики/дуэлей —
+  // настоящая страница, не модалка); «Редактор» открывает полноэкранный блочный
+  // редактор, заменяя страницу целиком
+  const [tab, setTab] = useState('lesson')
 
   const reload = useCallback(() => {
     api
@@ -171,10 +176,17 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
         </div>
       </div>
 
-      {/* Вкладка «🛠 Редактор» открывает полноэкранный блочный редактор (Notion-стиль):
-          вкладка сама не переключается — редактор заменяет страницу юнита целиком */}
-      <Tabs value="lesson" onValueChange={(v) => { if (v === 'editor') setEditorOpen(true) }}>
-        <TabsList className={`mb-4 grid h-12 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-2' : 'grid-cols-1'}`}>
+      {/* Вкладки юнита: «🛠 Редактор» открывает полноэкранный блочный редактор
+          (Notion-стиль) и сам не переключается; «❓ Вопросы» — банк для
+          практики/дуэлей отдельной страницей (без модалок в редакторе урока) */}
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          if (v === 'editor') setEditorOpen(true)
+          else setTab(v)
+        }}
+      >
+        <TabsList className={`mb-4 grid h-12 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-3' : 'grid-cols-1'}`}>
           <TabsTrigger value="lesson" className="rounded-xl font-black data-[state=active]:bg-white">
             📘 Урок
           </TabsTrigger>
@@ -182,6 +194,11 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
           {isGodAccountUser && (
             <TabsTrigger value="editor" className="rounded-xl font-black data-[state=active]:bg-white">
               🛠 Редактор
+            </TabsTrigger>
+          )}
+          {isGodAccountUser && (
+            <TabsTrigger value="questions" className="rounded-xl font-black data-[state=active]:bg-white">
+              ❓ Вопросы
             </TabsTrigger>
           )}
         </TabsList>
@@ -197,6 +214,18 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
             nextUnitId={unit.nextUnitId ?? null}
             onOpenUnit={onNavigateUnit}
           />
+        </TabsContent>
+
+        {/* ═══ БАНК ВОПРОСОВ (практика/дуэли): отдельная вкладка, правки сразу ═══ */}
+        <TabsContent value="questions">
+          <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+            <QuestionBankEditor
+              unitId={unit.id}
+              questions={unit.questions}
+              speechLang={unit.course.speechLang ?? 'en-US'}
+              onChanged={reload}
+            />
+          </div>
         </TabsContent>
       </Tabs>
     </div>

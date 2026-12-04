@@ -277,17 +277,32 @@ export function blocksOfBody(body: unknown): ContentBlock[] {
  *  (Unit.content, format:'gemini', правильный ответ — correctOptionId). */
 export function hasQuizBlocks(body: unknown): boolean {
   if (body && typeof body === 'object' && (body as { format?: string }).format === 'gemini') {
+    // Новый формат (вопросы в блоке) и легаси (один вопрос полями блока):
+    // тест-блок блокирует «Дальше», если в нём есть заполненный вопрос
     const blocks = ((body as { blocks?: unknown[] }).blocks ?? []) as {
       type?: string
+      questions?: { text?: string; type?: string; correctAnswer?: string; options?: unknown[] }[]
       options?: { text?: string }[]
       correctOptionId?: string
     }[]
-    return blocks.some(
-      (b) =>
-        b.type === 'quiz' &&
-        (b.options ?? []).some((o) => String(o.text ?? '').trim()) &&
-        Boolean(b.correctOptionId),
-    )
+    return blocks.some((b) => {
+      if (b.type !== 'quiz') return false
+      // новый формат: вопрос с правильным ответом (MC с ≥2 вариантами или input)
+      const questions = Array.isArray(b.questions) ? b.questions : []
+      for (const q of questions) {
+        const correct = String(q.correctAnswer ?? '').trim()
+        if (!correct) continue
+        if (q.type === 'input') return true
+        const opts = (Array.isArray(q.options) ? q.options : [])
+          .map((o) => String(o ?? '').trim())
+          .filter(Boolean)
+        if (opts.length >= 2 && opts.includes(correct)) return true
+      }
+      // легаси: один вопрос полями блока
+      return (
+        (b.options ?? []).some((o) => String(o.text ?? '').trim()) && Boolean(b.correctOptionId)
+      )
+    })
   }
   return blocksOfBody(body).some((b) => b.type === 'quiz')
 }

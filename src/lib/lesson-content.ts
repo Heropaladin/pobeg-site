@@ -39,9 +39,95 @@ export interface VocabularyWord {
   audioUrl: string
 }
 
-export interface QuizOption {
+// ── Вопрос инлайн-теста (хранится ПРЯМО в JSONB блока, не в банке вопросов) ──────
+// Банк вопросов остаётся только для практики/дуэлей; урок целиком самодостаточен.
+export type QuizQuestionType = 'multiple_choice' | 'input'
+
+export interface InlineQuizQuestion {
   id: string
+  /** «Выбор варианта» (радио-кружок) или «Ввод текста» (перевод) */
+  type: QuizQuestionType
+  /** Текст вопроса: «Выберите правильный вариант», «Переведи: Я дома» */
   text: string
+  /** Варианты ответа (только для multiple_choice), правильный = correctAnswer */
+  options: string[]
+  /**
+   * Правильный ответ. Для multiple_choice — текст одного из вариантов;
+   * для input — принятые ответы через «|» или «,» (засчитывается любой).
+   */
+  correctAnswer: string
+  /** Подсказка-спойлер для ученика */
+  hint: string
+  /** Объяснение после ответа */
+  explanation: string
+  /** Картинка вопроса — прямая публичная ссылка Supabase Storage */
+  imageUrl: string
+  /** Озвучка: mp3 автора (audioUrl) или текст для синтеза речи (audioText) */
+  audioText: string
+  audioUrl: string
+}
+
+// Фабрика пустого вопроса («+ Добавить вопрос»)
+export function newInlineQuizQuestion(type: QuizQuestionType): InlineQuizQuestion {
+  return {
+    id: newId('q'),
+    type,
+    text: '',
+    options: type === 'multiple_choice' ? ['', ''] : [],
+    correctAnswer: '',
+    hint: '',
+    explanation: '',
+    imageUrl: '',
+    audioText: '',
+    audioUrl: '',
+  }
+}
+
+// Ответ ученика к нормализации: регистр/ё/пробелы/конечная пунктуация не важны
+function answerNorm(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replaceAll('ё', 'е')
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?…]+$/, '')
+    .replace(/^[«'"]+|[»'"]+$/g, '')
+    .trim()
+}
+
+/**
+ * Принятые ответы input-вопроса: учитель пишет несколько вариантов через «|»
+ * или «,» — засчитывается любой. Целая строка тоже в списке, чтобы ответ
+ * с легитимной запятой («Yes, I am») не разбивался зря.
+ */
+export function quizAcceptedAnswers(q: Pick<InlineQuizQuestion, 'correctAnswer'>): string[] {
+  const raw = q.correctAnswer.trim()
+  if (!raw) return []
+  const parts = raw
+    .split(/[|,]/)
+    .map((s) => answerNorm(s))
+    .filter(Boolean)
+  const whole = answerNorm(raw)
+  if (whole && !parts.includes(whole)) parts.unshift(whole)
+  return parts
+}
+
+/** Сверка ответа ученика с правильным (input): без учёта регистра/пунктуации */
+export function quizInputIsCorrect(q: Pick<InlineQuizQuestion, 'correctAnswer'>, answer: string): boolean {
+  const accepted = quizAcceptedAnswers(q)
+  const given = answerNorm(answer)
+  return accepted.length > 0 && given.length > 0 && accepted.includes(given)
+}
+
+/**
+ * Вопрос можно решить (учитель заполнил его полностью):
+ * MC — есть непустой правильный вариант и минимум два разных варианта;
+ * input — есть хотя бы один принятый ответ.
+ */
+export function inlineQuestionAnswerable(q: InlineQuizQuestion): boolean {
+  if (q.type === 'input') return q.correctAnswer.trim().length > 0
+  const opts = q.options.map((o) => o.trim()).filter(Boolean)
+  return opts.length >= 2 && opts.some((o) => o === q.correctAnswer.trim())
 }
 
 interface BlockBase {
@@ -74,19 +160,12 @@ export interface VocabularyBlock extends BlockBase {
   words: VocabularyWord[]
 }
 
-// Мини-тест: вопрос (с картинкой/озвучкой), варианты, правильный, пояснение
+// Мини-тест: вопросы хранятся прямо в блоке (стопка карточек в редакторе):
+// «Выбор варианта» (радио) и «Ввод текста» (перевод). Никаких ссылок на
+// банк вопросов — урок самодостаточен в JSONB.
 export interface QuizLessonBlock extends BlockBase {
   type: 'quiz'
-  question: string
-  audioText: string
-  audioUrl: string
-  imageUrl: string
-  /** Подсказка-спойлер для ученика */
-  hint: string
-  options: QuizOption[]
-  /** id правильного варианта */
-  correctOptionId: string
-  explanation: string
+  questions: InlineQuizQuestion[]
 }
 
 // Таблица правил: шапка + строки (редактируется нормальным UI, не через «|»)
@@ -168,22 +247,10 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         words: [{ id: newId('w'), word: '', transcription: '', translation: '', example: '', imageUrl: '', audioUrl: '' }],
       }
     case 'quiz': {
-      const a = newId('opt')
-      const b = newId('opt')
       return {
         id: newId('blk'),
         type: 'quiz',
-        question: '',
-        audioText: '',
-        audioUrl: '',
-        imageUrl: '',
-        hint: '',
-        options: [
-          { id: a, text: '' },
-          { id: b, text: '' },
-        ],
-        correctOptionId: b,
-        explanation: '',
+        questions: [newInlineQuizQuestion('multiple_choice')],
       }
     }
     case 'table':
@@ -273,24 +340,51 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         }),
       }
     case 'quiz': {
-      const options = arr(b.options, (o) => {
-        const opt = obj(o)
-        if (!opt) return null
-        return { id: str(opt.id, 60) || newId('opt'), text: str(opt.text, 500) }
+      // Новый формат: стопка вопросов прямо в блоке (multiple_choice / input)
+      const questions = arr(b.questions, (item) => {
+        const q = obj(item)
+        if (!q) return null
+        const type: QuizQuestionType = q.type === 'input' ? 'input' : 'multiple_choice'
+        return {
+          id: str(q.id, 60) || newId('q'),
+          type,
+          text: str(q.text, 2000),
+          options: arr(q.options, (o) => (typeof o === 'string' ? o.slice(0, 500) : null)),
+          correctAnswer: str(q.correctAnswer, 2000),
+          hint: str(q.hint, 1000),
+          explanation: str(q.explanation, 2000),
+          imageUrl: str(q.imageUrl, 2000),
+          audioText: str(q.audioText, 1000),
+          audioUrl: str(q.audioUrl, 2000),
+        }
       })
-      const ids = new Set(options.map((o) => o.id))
-      const correct = str(b.correctOptionId, 60)
+      // Легаси-блок (один вопрос полями блока) → превращаем в первый вопрос стопки:
+      // старые юниты в JSONB продолжают открываться и работать без ручной конвертации
+      if (questions.length === 0 && str(b.question, 2000).trim()) {
+        const legacyOpts = arr(b.options, (o) => {
+          const opt = obj(o)
+          if (!opt) return null
+          return { id: str(opt.id, 60), text: str(opt.text, 500) }
+        })
+        const legacyCorrectId = str(b.correctOptionId, 60)
+        const correctText = legacyOpts.find((o) => o.id === legacyCorrectId)?.text ?? ''
+        questions.push({
+          id: newId('q'),
+          type: 'multiple_choice',
+          text: str(b.question, 2000),
+          options: legacyOpts.map((o) => o.text),
+          correctAnswer: correctText,
+          hint: str(b.hint, 1000),
+          explanation: str(b.explanation, 2000),
+          imageUrl: str(b.imageUrl, 2000),
+          audioText: str(b.audioText, 1000),
+          audioUrl: str(b.audioUrl, 2000),
+        })
+      }
       return {
         id,
         type: 'quiz',
-        question: str(b.question, 2000),
-        audioText: str(b.audioText, 1000),
-        audioUrl: str(b.audioUrl, 2000),
-        imageUrl: str(b.imageUrl, 2000),
-        hint: str(b.hint, 1000),
-        options,
-        correctOptionId: ids.has(correct) ? correct : '',
-        explanation: str(b.explanation, 2000),
+        questions,
       }
     }
     case 'table': {
@@ -436,19 +530,44 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
         }
       }
     } else if (step.kind === 'QUIZ') {
-      // QUIZ-шаг — ссылки на банк вопросов; в блоках оставляем заглушку-плашку:
-      // банк вопросов по-прежнему редактируется кнопкой «Вопросы» в редакторе
+      // Legacy QUIZ-шаг был привязан к банку вопросов — урок больше не зависит
+      // от банка: реально используемые вопросы копируем прямо в инлайн-блок теста
       const body = step.body as QuizBody
-      const count = (body.questionIds ?? []).length
-      blocks.push({
-        id: newId('blk'),
-        type: 'text',
-        variant: 'callout',
-        calloutTitle: 'Проверка юнита',
-        html: `Этот шаг связан с банком вопросов (${count} шт.) — вопросы используются практикой и дуэлями. Правится кнопкой «Вопросы» в шапке редактора.`,
-        audioText: '',
-        audioUrl: '',
-      })
+      const wanted = new Set(body.questionIds ?? [])
+      const picked = unit.questions.filter((q) => wanted.has(q.id) || wanted.size === 0)
+      const inline = picked
+        .filter((q) => String(q.prompt ?? '').trim() && String(q.correctAnswer ?? '').trim())
+        .map((q) => {
+          const mc = q.type !== 'TEXT_INPUT'
+          const options = mc
+            ? (q.options ?? []).map((o) => String(o)).filter((o) => o.trim())
+            : []
+          return {
+            id: newId('q'),
+            type: (mc ? 'multiple_choice' : 'input') as QuizQuestionType,
+            text: String(q.prompt ?? ''),
+            options,
+            correctAnswer: String(q.correctAnswer ?? ''),
+            hint: '',
+            explanation: String(q.explanation ?? ''),
+            imageUrl: String(q.imageUrl ?? ''),
+            audioText: String(q.audioText ?? ''),
+            audioUrl: String(q.audioUrl ?? ''),
+          }
+        })
+      if (inline.length) {
+        blocks.push({ id: newId('blk'), type: 'quiz', questions: inline })
+      } else {
+        blocks.push({
+          id: newId('blk'),
+          type: 'text',
+          variant: 'callout',
+          calloutTitle: 'Проверка юнита',
+          html: 'Добавьте сюда блок «Тест» и создайте вопросы прямо внутри него — банк вопросов больше не нужен для уроков.',
+          audioText: '',
+          audioUrl: '',
+        })
+      }
     } else if (step.kind === 'VOCABULARY') {
       const vocab: VocabularyBlock = {
         id: newId('blk'),
@@ -507,14 +626,20 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
           return {
             id: b.id,
             type: 'quiz',
-            question: b.question,
-            audioText: '',
-            audioUrl: '',
-            imageUrl: '',
-            hint: '',
-            options: b.options.map((o) => ({ id: o.id, text: o.text })),
-            correctOptionId: b.correctIds[0] ?? '',
-            explanation: b.explanation ?? '',
+            questions: [
+              {
+                id: newId('q'),
+                type: 'multiple_choice',
+                text: b.question,
+                options: b.options.map((o) => o.text),
+                correctAnswer: b.options.find((o) => b.correctIds.includes(o.id))?.text ?? '',
+                hint: '',
+                explanation: b.explanation ?? '',
+                imageUrl: '',
+                audioText: '',
+                audioUrl: '',
+              },
+            ],
           }
       }
     })
@@ -553,12 +678,7 @@ export function contentToStepItems(content: UnitContent): import('./types').Less
 /** Есть ли в контенте юнита отвечаемые тест-блоки (для блокировки «Дальше») */
 export function contentHasAnswerableQuiz(content: UnitContent): boolean {
   return content.steps.some((step) =>
-    step.blocks.some(
-      (b) =>
-        b.type === 'quiz' &&
-        b.options.some((o) => o.text.trim()) &&
-        b.options.some((o) => o.text.trim() && o.id === b.correctOptionId),
-    ),
+    step.blocks.some((b) => b.type === 'quiz' && b.questions.some(inlineQuestionAnswerable)),
   )
 }
 
@@ -576,7 +696,7 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: '⚡', color: 'bg-orange-50 text-orange-600 border-orange-200' },
   { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы со спойлером', icon: '🏷️', color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Слово, транскрипция, фото, аудио и спойлер', icon: '📚', color: 'bg-sky-50 text-sky-600 border-sky-200' },
-  { type: 'quiz', title: 'Мини-тест (Квиз)', desc: 'Варианты ответов, подсказка и фото', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
+  { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: '🖼️', color: 'bg-rose-50 text-rose-600 border-rose-200' },
 ]
