@@ -138,19 +138,38 @@ function uid(prefix: string): string {
 
 function RichTextField({ html, onChange, placeholder }: { html: string; onChange: (html: string) => void; placeholder?: string }) {
   const editorRef = useRef<HTMLDivElement>(null)
-  // Синхронизируем внешний html только когда значение реально изменилось
-  // снаружи (блок продублирован/заменён) — иначе каретка прыгает при вводе.
-  const lastRef = useRef(html)
+  // HTML, который мы сами отдали наверх (emit). Пока prop не изменился ИЗВНЕ —
+  // содержимое DOM не перезаписываем НИКОГДА: перезапись innerHTML убивает
+  // каретку и состав-ввод (IME/автокоррекцию мобильной клавиатуры) — пользователь
+  // видел «текст тут же меняется обратно, дальше набрать нельзя». Поэтому здесь
+  // НЕТ dangerouslySetInnerHTML: React не управляет содержимым этого div.
+  const lastEmittedRef = useRef<string | null>(null)
+
+  // Первый монтаж (наполнить пустой div) + внешние изменения (блок заменён
+  // целиком) — синхронизируем DOM вручную, только когда значение чужое.
   useEffect(() => {
-    if (editorRef.current && html !== lastRef.current && editorRef.current.innerHTML !== html) {
-      editorRef.current.innerHTML = html
+    const el = editorRef.current
+    if (!el) return
+    if (lastEmittedRef.current === null || (html !== lastEmittedRef.current && el.innerHTML !== html)) {
+      el.innerHTML = html
     }
-    lastRef.current = html
+    lastEmittedRef.current = html
   }, [html])
+
+  // Отдаём наружу текущий HTML: на каждый ввод (onInput) и на blur как страховка.
+  // Коммит на каждый keystroke: каретка жива, «есть несохранённое» честно,
+  // Ctrl+S сохраняет АКТУАЛЬНЫЙ текст (раньше blur-only коммит терял хвост).
+  const emit = useCallback(() => {
+    const el = editorRef.current
+    if (!el) return
+    const next = el.innerHTML
+    lastEmittedRef.current = next
+    onChange(next)
+  }, [onChange])
 
   const execCmd = (cmd: string, value?: string) => {
     document.execCommand(cmd, false, value)
-    if (editorRef.current) onChange(editorRef.current.innerHTML)
+    emit()
   }
 
   return (
@@ -176,8 +195,8 @@ function RichTextField({ html, onChange, placeholder }: { html: string; onChange
         ref={editorRef}
         contentEditable
         suppressContentEditableWarning
-        onBlur={(e) => onChange(e.currentTarget.innerHTML)}
-        dangerouslySetInnerHTML={{ __html: html }}
+        onInput={emit}
+        onBlur={emit}
         data-placeholder={placeholder}
         className="min-h-[84px] p-3.5 text-[15px] leading-relaxed text-gray-800 outline-none [empty:before]:content-[attr(data-placeholder)] [empty:before]:text-gray-300"
       />
@@ -1330,6 +1349,20 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [handleSave])
+
+  // ⚠️ Защита от молчаливой потери правок: пока есть несохранённые изменения,
+  // закрытие/обновление вкладки (F5, свайп «вниз» на мобильном) просит
+  // подтверждение. Раньше refresh «сразу скидывал весь прогресс» без вопроса.
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = '' // без returnValue Chrome не показывает диалог
+      return ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
 
   const tryExit = () => {
     if (dirty) setConfirmExit(true)
