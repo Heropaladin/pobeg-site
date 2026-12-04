@@ -773,6 +773,13 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // Полл очереди: пока есть непроверенные пары — каждые 2 секунды статусы +
   // свежее состояние (воркер докармливает лягушку, счётчики растут сами).
   const pendingCount = checks.filter((c) => c.status === 'PENDING' || c.status === 'CHECKING').length
+  // Очередь опустела — реплика «Слова в очереди…» больше не враль: она висела,
+  // пока игрок не сделал следующее действие, и пугала «застрявшей» очередью.
+  useEffect(() => {
+    if (pendingCount === 0) {
+      setBubble((b) => (b?.text === 'Слова в очереди — лягушка попробует их сейчас…' ? null : b))
+    }
+  }, [pendingCount])
   useEffect(() => {
     if (phase !== 'game' || pendingCount === 0 || !state?.frogId) return
     let alive = true
