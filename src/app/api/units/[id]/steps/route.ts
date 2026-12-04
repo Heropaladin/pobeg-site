@@ -5,7 +5,7 @@ import type { LessonStepBody, LessonStepKind } from '@/lib/types'
 
 // ─── Шаги урока юнита (Task 2-a: редактор юнитов для учителя) ─────────────────
 
-const STEP_KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST']
+const STEP_KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST', 'BLOCKS']
 
 // Значения body по умолчанию: у каждого kind своя минимальная структура,
 // чтобы шаг сразу открывался в уроке без ошибок рендера
@@ -19,6 +19,8 @@ function defaultBodyFor(kind: LessonStepKind): LessonStepBody {
       return { questionIds: [] }
     case 'VOCAB_TEST':
       return { words: [] }
+    case 'BLOCKS':
+      return { blocks: [] }
     case 'VOCABULARY':
     default:
       return {}

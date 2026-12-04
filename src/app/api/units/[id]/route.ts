@@ -25,7 +25,7 @@ async function unitNeighbors(unitId: string, courseId: string): Promise<{ prevUn
   return { prevUnitId: siblings[idx - 1]?.id ?? null, nextUnitId: siblings[idx + 1]?.id ?? null }
 }
 
-const KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST']
+const KINDS: LessonStepKind[] = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST', 'BLOCKS']
 
 function toStepItem(raw: { id: string; order: number; kind: string; title: string; subtitle: string; body: unknown }): LessonStepItem {
   const kind = KINDS.includes(raw.kind as LessonStepKind) ? (raw.kind as LessonStepKind) : 'THEORY'

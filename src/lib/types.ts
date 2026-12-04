@@ -107,7 +107,7 @@ export interface UnitDetail {
 
 // ─── Шаги урока (пошаговое прохождение) ────────────────────────────────────
 
-export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY' | 'VOCAB_TEST'
+export type LessonStepKind = 'INTRO' | 'THEORY' | 'QUIZ' | 'VOCABULARY' | 'VOCAB_TEST' | 'BLOCKS'
 
 // Пример с переводом, тапабельный (озвучка)
 export interface LessonExample {
@@ -196,7 +196,16 @@ export interface VocabTestBody {
   words: VocabWord[]
 }
 
-export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody | VocabTestBody
+/**
+ * Блочный шаг (Notion-стиль): контент — упорядоченный массив блоков
+ * (текст, врезка, таблица, пример, карточка слова, тест). Модель блоков
+ * и конвертеры legacy-шагов — см. src/lib/blocks.ts.
+ */
+export interface BlocksBody {
+  blocks: import('./blocks').ContentBlock[]
+}
+
+export type LessonStepBody = TheoryBody | IntroBody | QuizBody | VocabularyBody | VocabTestBody | BlocksBody
 
 export interface LessonStepItem {
   id: string

@@ -39,7 +39,10 @@ model Unit {
 
 // Шаг урока юнита: пошаговое прохождение с прогресс-шкалой.
 // kind: INTRO (цели обучения) | THEORY (теория) | QUIZ (проверка) | VOCABULARY (список фраз юнита)
-// body — JSON, структура зависит от kind (см. src/lib/types.ts: LessonStepBody)
+//       | VOCAB_TEST (тест на слова) | BLOCKS (блочная страница Notion-стиля)
+// body — JSON, структура зависит от kind (см. src/lib/types.ts: LessonStepBody).
+// Для BLOCKS: body = { blocks: ContentBlock[] } — упорядоченный массив блоков урока
+// (text | callout | table | example | wordCard | quiz, модель в src/lib/blocks.ts).
 model LessonStep {
   id       String @id @default(cuid())
   unitId   String

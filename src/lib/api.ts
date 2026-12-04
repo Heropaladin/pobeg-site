@@ -179,6 +179,19 @@ export const api = {
     return data as { url: string }
   },
 
+  // Загрузка картинки в public/images/ → { url: "/images/…" } (карточки слов)
+  uploadImage: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/images/upload', { method: 'POST', body: form, headers: api.godAuthHeaders() })
+    const data: unknown = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
+      throw new Error(msg)
+    }
+    return data as { url: string }
+  },
+
   // Загрузка своей аватарки в public/avatars/custom/ → { url, size, width?, height? }
   uploadAvatar: async (file: File) => {
     const form = new FormData()

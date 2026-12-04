@@ -16,7 +16,7 @@ import { formatAnswer } from '@/lib/utils'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitDetail, type WordItem } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
-import { UnitEditor } from './unit-editor'
+import { UnitBlockEditor } from './block-editor'
 import { Loader2, Music, Pencil, Plus, RotateCcw, Save, Settings2, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
@@ -150,18 +150,16 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
     )
   }
 
-  // Полноэкранная замена контента юнита: редактор для учителя (god-режим)
+  // Полноэкранная замена контента юнита: блочный редактор для учителя (god-режим)
   if (editorOpen) {
     return (
-      <div className="mx-auto max-w-3xl px-4 pb-6">
-        <UnitEditor
-          unitId={unitId}
-          onExit={() => {
-            setEditorOpen(false)
-            reload() // за время правки контент изменился — обновляем страницу юнита
-          }}
-        />
-      </div>
+      <UnitBlockEditor
+        unitId={unitId}
+        onExit={() => {
+          setEditorOpen(false)
+          reload() // за время правки контент изменился — обновляем страницу юнита
+        }}
+      />
     )
   }
 

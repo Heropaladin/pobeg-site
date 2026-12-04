@@ -5,7 +5,7 @@ import { requireContentGod } from '@/lib/server/god'
 
 // ─── Правка/удаление шага урока (Task 2-a: редактор юнитов, только god) ───────
 
-const STEP_KINDS = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST']
+const STEP_KINDS = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST', 'BLOCKS']
 
 // PATCH /api/steps/[id] — правка шага: { title?, subtitle?, kind?, body? }
 // body — JSON-объект, структура зависит от kind (см. src/lib/types.ts: LessonStepBody)

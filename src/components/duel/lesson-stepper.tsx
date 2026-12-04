@@ -25,6 +25,8 @@ import {
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import { sanitizeRichHtml } from '@/lib/rich-text'
+import { hasQuizBlocks } from '@/lib/blocks'
+import { BlocksView } from './blocks-view'
 import { useEnterAction } from '@/hooks/use-enter-action'
 import type {
   IntroBody,
@@ -68,6 +70,7 @@ const STEP_KIND_META: Record<LessonStepItem['kind'], { label: string; icon: stri
   QUIZ: { label: 'Проверка', icon: '✏️' },
   VOCABULARY: { label: 'Вокабуляр', icon: '📖' },
   VOCAB_TEST: { label: 'Слова', icon: '🔤' },
+  BLOCKS: { label: 'Страница', icon: '📄' },
 }
 
 // Фрагменты в **двойных звёздочках** → жирный текст
@@ -2718,9 +2721,12 @@ export function LessonStepper({
         return shuffleArr(unit.questions.map(toQuizQuestion)).slice(0, 15)
       })()
     : []
-  // Дальше нельзя, пока не пройдена проверка (QUIZ) или тест слов (VOCAB_TEST) —
-  // но в режиме правки шага ходим свободно (проверять свою же правку незачем)
-  const stepBlocked = !edit && (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST') && !completed.includes(current)
+  // Дальше нельзя, пока не пройдена проверка (QUIZ), тест слов (VOCAB_TEST)
+  // или тест-блоки блочного шага (BLOCKS) — но в режиме правки шага ходим свободно
+  const stepBlocked =
+    !edit &&
+    (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST' || (step.kind === 'BLOCKS' && hasQuizBlocks(step.body))) &&
+    !completed.includes(current)
   const isLast = current === steps.length - 1
 
   return (
@@ -2833,7 +2839,7 @@ export function LessonStepper({
         <>
           <header className="flex items-center gap-3">
             <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
-              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : '📘'}
+              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : step.kind === 'BLOCKS' ? '📄' : '📘'}
             </span>
             <div className="min-w-0">
               <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
@@ -2849,6 +2855,19 @@ export function LessonStepper({
             <>
               {step.kind === 'INTRO' && <IntroView body={step.body as IntroBody} />}
               {step.kind === 'THEORY' && <TheoryView body={step.body as TheoryBody} speechLang={speechLang} speechRate={speechRate} />}
+              {step.kind === 'BLOCKS' && (
+                <BlocksView
+                  key={step.id}
+                  body={step.body}
+                  speechLang={speechLang}
+                  speechRate={speechRate}
+                  onComplete={() => {
+                    markCompleted(current)
+                    window.scrollTo({ top: 0, behavior: 'smooth' })
+                  }}
+                  onWrong={() => recordProgress({ errors: 1 })}
+                />
+              )}
               {step.kind === 'VOCABULARY' && <VocabularyView body={step.body as VocabularyBody} unit={unit} />}
               {step.kind === 'VOCAB_TEST' && (
                 <VocabTestView
@@ -2916,7 +2935,9 @@ export function LessonStepper({
               {stepBlocked
                 ? step.kind === 'VOCAB_TEST'
                   ? 'Пройдите тест слов'
-                  : 'Пройдите проверку'
+                  : step.kind === 'BLOCKS'
+                    ? 'Ответьте на вопросы урока'
+                    : 'Пройдите проверку'
                 : isLast
                   ? 'Завершить урок'
                   : 'Дальше'}
