@@ -6,7 +6,7 @@
 // Storage по пути из слова (audio/vocabulary/hola.mp3) — уроки потом переиспользуют
 // эту ссылку, файлы не дублируются (см. src/lib/media.ts, uploadVocabularyMedia).
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
 import { COURSE_LANGS, langLabel, speechLangFor } from '@/lib/langs'
 import { AudioChip } from './blocks-view'
@@ -31,18 +31,33 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
+  AlertCircle,
   ArrowLeft,
   BookOpen,
+  Check,
+  Image as ImageIcon,
   Loader2,
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
+  Upload,
+  Volume2,
   VolumeX,
   X,
 } from 'lucide-react'
 
 import { WordForm } from './vocabulary-word-form'
+
+// Визуальные шаги конвейера «Умного добавления»: на сервере всё идёт одним
+// запросом, индикатор лишь приближённо показывает прогресс по таймеру
+const SMART_STEPS = [
+  { icon: BookOpen, label: 'Перевод и транскрипция' },
+  { icon: Volume2, label: 'Озвучка (MP3)' },
+  { icon: ImageIcon, label: 'Картинка' },
+  { icon: Upload, label: 'Загрузка в Storage' },
+] as const
 
 // ── Страница-оверлей ────────────────────────────────────────────────────────────
 
@@ -60,6 +75,20 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<VocabularyEntryDto | null>(null)
   const [deleting, setDeleting] = useState(false)
+
+  // ── «Умное добавление» (Smart Add): автосбор карточки слова ──────────────
+  // Слово + язык → сервер сам ищет перевод/транскрипцию, озвучку и картинку,
+  // заливает медиа в Storage и возвращает готовый черновик на проверку.
+  const [smartOpen, setSmartOpen] = useState(false)
+  const [smartStage, setSmartStage] = useState<'input' | 'loading' | 'error'>('input')
+  const [smartWord, setSmartWord] = useState('')
+  const [smartLang, setSmartLang] = useState('es')
+  const [smartError, setSmartError] = useState('')
+  const [smartStep, setSmartStep] = useState(0)
+  // Черновик Smart Add: форма слова открывается уже заполненной — проверить и сохранить
+  const [draft, setDraft] = useState<VocabularyEntryDto | null>(null)
+  // Номер запуска: закрытие окна посреди загрузки инвалидирует летящий запрос
+  const smartRunRef = useRef(0)
 
   const load = useCallback(() => {
     api
@@ -98,6 +127,57 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
     setFormOpen(true)
   }
 
+  // ── «Умное добавление»: ввод → загрузка → карточка на проверку ──────────
+  const openSmartAdd = () => {
+    setSmartWord('')
+    setSmartStage('input')
+    setSmartError('')
+    setSmartOpen(true)
+  }
+
+  const closeSmart = (open: boolean) => {
+    if (!open) {
+      // Окно закрыли посреди загрузки — инвалидировать летящий запрос,
+      // чтобы его результат не «внезапно» открыл форму
+      smartRunRef.current += 1
+      setSmartStage('input')
+      setSmartError('')
+    }
+    setSmartOpen(false)
+  }
+
+  const runSmartAdd = async () => {
+    const word = smartWord.trim()
+    if (!word || smartStage === 'loading') return
+    const runId = ++smartRunRef.current
+    setSmartStage('loading')
+    setSmartError('')
+    setSmartStep(0)
+    let timer: ReturnType<typeof setInterval> | null = null
+    try {
+      timer = setInterval(() => setSmartStep((s) => Math.min(s + 1, SMART_STEPS.length - 1)), 1800)
+      const res = await api.autoEnrichWord(word, smartLang)
+      if (runId !== smartRunRef.current) return // окно закрыли — результат не нужен
+      setSmartOpen(false)
+      setSmartStage('input')
+      setSmartWord('')
+      setDraft({ id: '', ...res.word })
+      setEditing(null)
+      setFormOpen(true)
+      toast(
+        res.warnings.length
+          ? { title: 'Слово собрано, есть оговорки', description: res.warnings.join(' ') }
+          : { title: 'Слово собрано', description: 'Проверьте карточку и сохраните в словарь.' },
+      )
+    } catch (e) {
+      if (runId !== smartRunRef.current) return
+      setSmartStage('error')
+      setSmartError(e instanceof Error ? e.message : 'Не удалось собрать слово')
+    } finally {
+      if (timer) clearInterval(timer)
+    }
+  }
+
   const save = async (data: {
     word: string
     translation: string
@@ -117,6 +197,7 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
       }
       setFormOpen(false)
       setEditing(null)
+      setDraft(null)
       load()
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить слово', variant: 'destructive' })
@@ -162,13 +243,25 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
               {words === null ? 'Загружаем…' : `${words.length} ${words.length === 1 ? 'слово' : words.length % 10 === 1 && words.length % 100 !== 11 ? 'слово' : 'слов'} — аудио хранится один раз и переиспользуется в уроках`}
             </p>
           </div>
-          <Button
-            type="button"
-            onClick={openCreate}
-            className="shrink-0 rounded-full bg-[#00B49D] text-white hover:bg-[#009682]"
-          >
-            <Plus className="h-4 w-4" /> Слово
-          </Button>
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              onClick={openSmartAdd}
+              title="Автоматически найти перевод, озвучку MP3 и картинку"
+              className="rounded-full border border-[#A7E8DC] bg-[#E6F7F4] text-[#009682] hover:bg-[#D9F2EC] hover:text-[#008878]"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span className="hidden sm:inline">Умное добавление</span>
+              <span className="sm:hidden">Умное</span>
+            </Button>
+            <Button
+              type="button"
+              onClick={openCreate}
+              className="rounded-full bg-[#00B49D] text-white hover:bg-[#009682]"
+            >
+              <Plus className="h-4 w-4" /> Слово
+            </Button>
+          </div>
         </div>
 
         {/* Поиск + фильтр языка */}
@@ -305,22 +398,161 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-lg font-black">
               <BookOpen className="h-5 w-5 text-[#00B49D]" aria-hidden />
-              {editing ? `Правка: ${editing.word}` : 'Новое слово словаря'}
+              {editing ? `Правка: ${editing.word}` : draft ? 'Проверьте собранное слово' : 'Новое слово словаря'}
             </DialogTitle>
             <DialogDescription>
               {editing
                 ? 'Изменения увидят все уроки, где это слово будет выбрано заново из словаря.'
-                : 'Слово сохранится в глобальный словарь — его можно добавлять в любой урок одним кликом.'}
+                : draft
+                  ? 'Карточка собрана автоматически: проверьте перевод и транскрипцию, послушайте MP3 — затем сохраните в словарь.'
+                  : 'Слово сохранится в глобальный словарь — его можно добавлять в любой урок одним кликом.'}
             </DialogDescription>
           </DialogHeader>
           <WordForm
-            key={editing?.id ?? 'create'}
+            key={editing?.id ?? (draft ? 'smart-draft' : 'create')}
             mode={editing ? 'edit' : 'create'}
-            initial={editing}
+            initial={editing ?? draft}
             busy={saving}
             onSubmit={(data) => void save(data)}
             onCancel={() => setFormOpen(false)}
           />
+        </DialogContent>
+      </Dialog>
+
+      {/* «Умное добавление»: ввод слова → конвейер сбора → карточка на проверку */}
+      <Dialog open={smartOpen} onOpenChange={closeSmart}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto rounded-3xl border-[#EFECE6] sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-lg font-black">
+              <Sparkles className="h-5 w-5 text-[#00B49D]" aria-hidden />
+              Умное добавление
+            </DialogTitle>
+            <DialogDescription>
+              Введите слово — приложение само найдёт перевод, транскрипцию, озвучку MP3 и картинку, загрузит всё в
+              Storage и покажет карточку на проверку.
+            </DialogDescription>
+          </DialogHeader>
+
+          {smartStage === 'input' && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label htmlFor="smart-word" className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                  Слово на изучаемом языке
+                </label>
+                <Input
+                  id="smart-word"
+                  value={smartWord}
+                  onChange={(e) => setSmartWord(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void runSmartAdd()
+                    }
+                  }}
+                  placeholder="напр. hola / water"
+                  autoFocus
+                  className="h-10 rounded-xl font-bold"
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="smart-lang" className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                  Язык
+                </label>
+                <select
+                  id="smart-lang"
+                  value={smartLang}
+                  onChange={(e) => setSmartLang(e.target.value)}
+                  className="h-10 w-full rounded-xl border border-[#EFECE6] bg-white px-3 text-sm font-semibold text-gray-700 outline-none focus:border-[#00B49D]"
+                >
+                  {COURSE_LANGS.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {langLabel(l.code)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" onClick={() => closeSmart(false)} className="rounded-full">
+                  Отмена
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => void runSmartAdd()}
+                  disabled={!smartWord.trim()}
+                  className="rounded-full bg-[#00B49D] text-white hover:bg-[#009682]"
+                >
+                  <Sparkles className="h-4 w-4" /> Создать
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {smartStage === 'loading' && (
+            <div className="space-y-2.5 py-1">
+              {SMART_STEPS.map((step, i) => {
+                const Icon = step.icon
+                const done = i < smartStep
+                const current = i === smartStep
+                return (
+                  <div
+                    key={step.label}
+                    className={`flex items-center gap-3 rounded-2xl border p-3 transition ${
+                      current ? 'border-[#A7E8DC] bg-[#E6F7F4]/60' : 'border-[#EFECE6] bg-white'
+                    }`}
+                  >
+                    <span
+                      className={`grid h-8 w-8 shrink-0 place-items-center rounded-full ${
+                        done
+                          ? 'bg-[#E6F7F4] text-[#009682]'
+                          : current
+                            ? 'bg-white text-[#00B49D]'
+                            : 'bg-gray-50 text-gray-300'
+                      }`}
+                    >
+                      {done ? (
+                        <Check className="h-4 w-4" aria-hidden />
+                      ) : current ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                      ) : (
+                        <Icon className="h-4 w-4" aria-hidden />
+                      )}
+                    </span>
+                    <span className={`text-sm font-bold ${current ? 'text-[#009682]' : done ? 'text-gray-500' : 'text-gray-400'}`}>
+                      {step.label}
+                    </span>
+                    {done && <span className="ml-auto text-[11px] font-black uppercase tracking-wide text-[#009682]">готово</span>}
+                  </div>
+                )
+              })}
+              <p className="pt-1 text-center text-xs text-gray-400">Обычно занимает 10–20 секунд</p>
+            </div>
+          )}
+
+          {smartStage === 'error' && (
+            <div className="space-y-3">
+              <div className="flex items-start gap-2.5 rounded-2xl border border-rose-100 bg-rose-50/60 p-3">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" aria-hidden />
+                <p className="text-sm font-semibold text-rose-600">{smartError}</p>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setSmartStage('input')} className="rounded-full">
+                  Попробовать ещё
+                </Button>
+                <Button
+                  type="button"
+                  onClick={() => {
+                    closeSmart(false)
+                    setDraft(null)
+                    setEditing(null)
+                    setFormOpen(true)
+                  }}
+                  className="rounded-full bg-[#00B49D] text-white hover:bg-[#009682]"
+                >
+                  Ввести вручную
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

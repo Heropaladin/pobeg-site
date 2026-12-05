@@ -1,0 +1,369 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { requireContentGod } from '@/lib/server/god'
+import { saveVocabularyMedia } from '@/lib/server/storage'
+import { normalizeLang } from '@/lib/langs'
+
+export const runtime = 'nodejs'
+
+// ─── «Умное добавление слова» (Smart Add) ──────────────────────────────────────
+// POST /api/vocabulary/auto-enrich { word, lang } — собирает карточку слова
+// автоматически, без ручного поиска перевода, озвучки и картинки:
+//
+//   Шаг 1. Free Dictionary API (api.dictionaryapi.dev) — определение, фонетическая
+//          транскрипция и готовое MP3. ВАЖНО: этот API поддерживает ТОЛЬКО
+//          английский (es/ja/de/fr честно отвечают 404 на любое слово), поэтому
+//          для остальных языков роль словаря играет LLM (шаг 2). Если 404 у
+//          английского слова — отдаём ошибку «Слово не найдено…» (см. ТЗ).
+//   Шаг 2. Перевод на русский + практическая транскрипция через LLM
+//          (z-ai-web-dev-sdk, бэкенд-only). Для en определение словаря уходит
+//          в промпт контекстом. LLM же проверяет, что слово вообще существует.
+//   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (msedge-tts, бесплатно, без ключа,
+//          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
+//   Шаг 4. Картинка: Pexels API (ключ в PEXELS_API_KEY, env-only) — первое фото.
+//          Нет ключа / нет результатов / ошибка — поле картинки просто остаётся
+//          пустым (не ошибка), а в warnings уезжает объяснение.
+//   Шаг 5. Скачанные MP3 и картинка заливаются в Supabase Storage через
+//          saveVocabularyMedia — детерминированные пути audio/vocabulary/<слово>.mp3
+//          и images/vocabulary/<слово>.jpg (upsert: то же слово перезаписывает файл).
+//
+// В БД ничего не пишем: фронт показывает заполненную карточку на проверку
+// и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и god-гейт).
+// Ключи (PEXELS_API_KEY) читаются только на сервере — в клиентский бандл не
+// попадают, в ответе не отдаются.
+
+const DICT_API = 'https://api.dictionaryapi.dev/api/v2/entries'
+const PEXELS_API = 'https://api.pexels.com/v1/search'
+
+// Cloudflare перед dictionaryapi.dev требует браузерного UA — без него каждый
+// запрос получает челлендж «Just a moment…» вместо JSON
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+
+// Нативные голоса Edge TTS по коду языка курса (женские, базовые локали)
+const EDGE_VOICES: Record<string, string> = {
+  es: 'es-ES-ElviraNeural',
+  en: 'en-US-AriaNeural',
+  ja: 'ja-JP-NanamiNeural',
+  de: 'de-DE-KatjaNeural',
+  fr: 'fr-FR-DeniseNeural',
+}
+
+const IMAGE_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+}
+
+const WORD_NOT_FOUND = 'Слово не найдено в словаре, попробуйте ввести вручную'
+
+// Минимальный разумный размер файла: меньше — мусор/заглушка, не берём
+const MIN_AUDIO_BYTES = 1200
+const MIN_IMAGE_BYTES = 1200
+
+interface DictResult {
+  status: 'ok' | 'not_found' | 'unreachable'
+  phonetic: string
+  audioUrl: string
+  definition: string
+}
+
+/** Шаг 1: Free Dictionary API (только для en — остальные языки он не знает) */
+async function fetchDictionary(word: string, lang: string): Promise<DictResult> {
+  const empty: DictResult = { status: 'unreachable', phonetic: '', audioUrl: '', definition: '' }
+  try {
+    const res = await fetch(`${DICT_API}/${lang}/${encodeURIComponent(word)}`, {
+      headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+      signal: AbortSignal.timeout(12000),
+      cache: 'no-store',
+    })
+    if (res.status === 404) return { ...empty, status: 'not_found' }
+    if (!res.ok) return empty
+    const data: unknown = await res.json()
+    const entry = Array.isArray(data) ? (data[0] as Record<string, unknown> | undefined) : undefined
+    if (!entry) return { ...empty, status: 'not_found' }
+
+    const phonetics = Array.isArray(entry.phonetics) ? (entry.phonetics as Record<string, unknown>[]) : []
+    const phonetic = String(entry.phonetic ?? '').trim() || String(phonetics.find((p) => p.text)?.text ?? '').trim()
+    const audioUrl = String(phonetics.find((p) => p.audio)?.audio ?? '').trim()
+    const meanings = Array.isArray(entry.meanings) ? (entry.meanings as Record<string, unknown>[]) : []
+    let definition = ''
+    for (const m of meanings) {
+      const defs = Array.isArray(m.definitions) ? (m.definitions as Record<string, unknown>[]) : []
+      const d = String(defs[0]?.definition ?? '').trim()
+      if (d) {
+        definition = d
+        break
+      }
+    }
+    return { status: 'ok', phonetic, audioUrl, definition }
+  } catch {
+    // сеть, таймаут или HTML-челлендж Cloudflare (res.json() бросает) — считаем недоступным
+    return empty
+  }
+}
+
+/** Шаг 2: перевод на русский + транскрипция через LLM. null — SDK недоступен */
+async function llmTranslate(
+  word: string,
+  lang: string,
+  langName: string,
+  definition: string,
+): Promise<{ found: boolean; translation: string; transcription: string } | null> {
+  try {
+    const { default: ZAI } = await import('z-ai-web-dev-sdk')
+    const zai = await ZAI.create()
+    const context = definition ? `\nОпределение из англоязычного словаря (контекст): "${definition}"` : ''
+    const completion = await zai.chat.completions.create({
+      messages: [
+        {
+          role: 'assistant',
+          content:
+            'Ты — лексикограф приложения для изучения языков. Отвечай ТОЛЬКО валидным JSON без markdown-обёртки и пояснений.',
+        },
+        {
+          role: 'user',
+          content:
+            `Слово: «${word}»\nЯзык: ${langName} (${lang})${context}\n\n` +
+            'Верни JSON строго вида:\n' +
+            '{"found": boolean, "translation": "строка", "transcription": "строка"}\n' +
+            '- found: true, только если это реально существующее слово языка ' + langName + ';\n' +
+            '- translation: самый употребимый перевод на русский, как словарная статья (1-3 слова);\n' +
+            '- transcription: упрощённая практическая транскрипция произношения, как в учебниках ' +
+            '(например «ó-la» для испанского hola), ударение отмечай акутом. Пустая строка, если слово читается как пишется.',
+        },
+      ],
+      thinking: { type: 'disabled' },
+    })
+    const raw = String(completion.choices[0]?.message?.content ?? '')
+    const match = raw.match(/\{[\s\S]*\}/)
+    if (!match) return null
+    const parsed = JSON.parse(match[0]) as Record<string, unknown>
+    if (typeof parsed.found !== 'boolean') return null
+    return {
+      found: parsed.found,
+      translation: String(parsed.translation ?? '').trim().slice(0, 300),
+      transcription: String(parsed.transcription ?? '').trim().slice(0, 60),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Скачивает бинарный файл (MP3 словаря / фото Pexels) с браузерным UA */
+async function downloadBinary(
+  url: string,
+  minBytes: number,
+  timeoutMs = 15000,
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: AbortSignal.timeout(timeoutMs),
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const buffer = Buffer.from(await res.arrayBuffer())
+    if (buffer.length < minBytes) return null
+    return { buffer, contentType: (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase() }
+  } catch {
+    return null
+  }
+}
+
+/** Шаг 3a: Edge TTS — бесплатный синтез MP3, без ключей (WebSocket к Bing) */
+async function edgeTts(text: string, lang: string): Promise<Buffer | null> {
+  try {
+    const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts')
+    const voice = EDGE_VOICES[lang] ?? 'es-ES-ElviraNeural'
+    const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 })
+    try {
+      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+      const { audioStream } = tts.toStream(text.slice(0, 280))
+      const chunks: Buffer[] = []
+      for await (const chunk of audioStream) chunks.push(Buffer.from(chunk as Buffer))
+      const buffer = Buffer.concat(chunks)
+      return buffer.length >= MIN_AUDIO_BYTES ? buffer : null
+    } finally {
+      tts.close()
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Шаг 3b: резервный TTS через z-ai SDK (если Edge недоступен) */
+async function aiTts(text: string): Promise<Buffer | null> {
+  try {
+    const { default: ZAI } = await import('z-ai-web-dev-sdk')
+    const zai = await ZAI.create()
+    const res = await zai.audio.tts.create({
+      input: text.slice(0, 200),
+      voice: 'tongtong',
+      speed: 1.0,
+      response_format: 'mp3',
+      stream: false,
+    })
+    const buffer = Buffer.from(new Uint8Array(await res.arrayBuffer()))
+    return buffer.length >= MIN_AUDIO_BYTES ? buffer : null
+  } catch {
+    return null
+  }
+}
+
+/** Шаг 4: первое фото из Pexels. null — ключа нет / ничего не нашлось / ошибка */
+async function pexelsPhoto(word: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const key = process.env.PEXELS_API_KEY || ''
+  if (!key) return null
+  try {
+    const query = word
+      .replace(/[¿?¡!.,;:"'«»(){}[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80)
+    if (!query) return null
+    const res = await fetch(`${PEXELS_API}?query=${encodeURIComponent(query)}&per_page=1&orientation=landscape`, {
+      headers: { Authorization: key },
+      signal: AbortSignal.timeout(12000),
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { photos?: { src?: Record<string, string> }[] }
+    const src = data.photos?.[0]?.src
+    const photoUrl = src?.medium || src?.small || src?.original
+    if (!photoUrl) return null
+    return downloadBinary(photoUrl, MIN_IMAGE_BYTES)
+  } catch {
+    return null
+  }
+}
+
+function normalizeWord(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+}
+
+export async function POST(req: NextRequest) {
+  const gate = await requireContentGod(req)
+  if (gate) return gate
+  try {
+    const body = (await req.json()) as Record<string, unknown>
+    const word = normalizeWord(body.word)
+    const lang = normalizeLang(body.lang)
+    if (!word) {
+      return NextResponse.json({ error: 'Введите слово' }, { status: 400 })
+    }
+    if (!lang) {
+      return NextResponse.json({ error: 'Укажите язык слова (например en или es)' }, { status: 400 })
+    }
+
+    // Дубликат: карточка должна быть одна — если слово уже в словаре, нет смысла
+    // заново собирать медиа (POST /api/vocabulary всё равно отклонит 409)
+    const existing = await db.vocabulary.findFirst({
+      where: { word: { equals: word, mode: 'insensitive' } },
+    })
+    if (existing) {
+      return NextResponse.json(
+        { error: `Слово «${existing.word}» уже есть в словаре`, word: existing },
+        { status: 409 },
+      )
+    }
+
+    const warnings: string[] = []
+    const langName =
+      ({ es: 'испанский', en: 'английский', ja: 'японский', de: 'немецкий', fr: 'французский' } as Record<string, string>)[lang] ?? lang
+
+    // ── Шаг 1: Free Dictionary API (только en — другие языки он не знает) ──
+    const dict =
+      lang === 'en'
+        ? await fetchDictionary(word, lang)
+        : { status: 'unreachable' as const, phonetic: '', audioUrl: '', definition: '' }
+    if (dict.status === 'not_found') {
+      return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
+    }
+
+    // ── Шаг 2: перевод + транскрипция (LLM; для en — с определением словаря) ──
+    let translation = ''
+    let transcription = dict.phonetic
+    const llm = await llmTranslate(word, lang, langName, dict.definition)
+    if (llm && !llm.found) {
+      // LLM не признал слово реальным — для en сюда попадаем редко (404 ловится выше)
+      return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
+    }
+    if (llm) {
+      translation = llm.translation
+      if (!transcription) transcription = llm.transcription
+    } else if (dict.definition) {
+      translation = dict.definition.slice(0, 300)
+      warnings.push('ИИ-перевод недоступен — подставлено английское определение, поправьте вручную')
+    } else {
+      warnings.push('Перевод получить не удалось — заполните поле вручную')
+    }
+    if (!transcription && llm?.transcription) transcription = llm.transcription
+
+    // ── Шаг 3: озвучка — словарь → Edge TTS → z-ai TTS ──
+    let audioBuffer: { buffer: Buffer; contentType: string } | null = null
+    if (dict.audioUrl) audioBuffer = await downloadBinary(dict.audioUrl, MIN_AUDIO_BYTES)
+    let audioSource = audioBuffer ? 'dictionary' : ''
+    if (!audioBuffer) {
+      const synth = await edgeTts(word, lang)
+      if (synth) {
+        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+        audioSource = 'edge-tts'
+      }
+    }
+    if (!audioBuffer) {
+      const synth = await aiTts(word)
+      if (synth) {
+        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+        audioSource = 'ai-tts'
+      }
+    }
+    let audioUrl = ''
+    if (audioBuffer) {
+      const saved = await saveVocabularyMedia({
+        buffer: audioBuffer.buffer,
+        word,
+        kind: 'audio',
+        ext: '.mp3',
+        contentType: audioBuffer.contentType || 'audio/mpeg',
+      })
+      audioUrl = saved.url
+    } else {
+      warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
+    }
+
+    // ── Шаг 4: картинка из Pexels (нет ключа или нет фото — поле пустое) ──
+    let imageUrl = ''
+    if (!process.env.PEXELS_API_KEY) {
+      warnings.push('Картинка пропущена: не задан PEXELS_API_KEY — добавьте ключ в Environment (Render) или .env')
+    } else {
+      const photo = await pexelsPhoto(word)
+      if (photo) {
+        const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
+        const saved = await saveVocabularyMedia({
+          buffer: photo.buffer,
+          word,
+          kind: 'image',
+          ext,
+          contentType: photo.contentType || 'image/jpeg',
+        })
+        imageUrl = saved.url
+      } else {
+        warnings.push('Картинка не найдена — поле оставлено пустым')
+      }
+    }
+
+    return NextResponse.json({
+      word: { word, translation, transcription, audioUrl, imageUrl, language: lang },
+      warnings,
+      meta: { audioSource, dictionary: dict.status },
+    })
+  } catch {
+    return NextResponse.json({ error: 'Не удалось собрать слово — попробуйте ещё раз' }, { status: 500 })
+  }
+}
