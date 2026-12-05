@@ -170,6 +170,7 @@ export function VocabularyPickerDialog({
                 busy={saving}
                 submitLabel="Сохранить и добавить в урок"
                 fixedLanguage={language}
+                enableSmartEnrich
                 onSubmit={(data) => void createAndPick(data)}
                 onCancel={() => setCreating(false)}
               />

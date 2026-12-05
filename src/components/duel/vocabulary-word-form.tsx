@@ -4,16 +4,20 @@
 // Общая для страницы «Словарь курса» и модалки «Выбрать из словаря» в редакторе
 // урока. Текстовые поля + MP3 + опциональная картинка; файлы уезжают в Supabase
 // Storage по пути из слова (audio/vocabulary/hola.mp3) — uploadVocabularyMedia.
+// В модалке редактора (enableSmartEnrich) есть кнопка «Заполнить автоматически»:
+// тот же конвейер /api/vocabulary/auto-enrich, что у «Умного добавления» на
+// странице словаря — по введённому слову сервер собирает перевод, транскрипцию,
+// MP3 и картинку и заливает их в поля формы; дальше можно править вручную.
 
 import { useEffect, useState, type ChangeEvent } from 'react'
-import type { VocabularyEntryDto } from '@/lib/api'
+import { api, type VocabularyEntryDto } from '@/lib/api'
 import { COURSE_LANGS, speechLangFor } from '@/lib/langs'
 import { uploadVocabularyMedia } from '@/lib/media'
 import { AudioChip } from './blocks-view'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Check, Image as ImageIcon, Loader2, Music, X } from 'lucide-react'
+import { Check, Image as ImageIcon, Loader2, Music, Sparkles, X } from 'lucide-react'
 
 // Кнопка загрузки файла в форме слова (картинка/MP3 → Supabase Storage)
 function VocabUploadBtn({
@@ -86,6 +90,8 @@ export function WordForm({
   onSubmit,
   onCancel,
   fixedLanguage,
+  /** Кнопка «Заполнить автоматически» (Smart Enrich из /api/vocabulary/auto-enrich) */
+  enableSmartEnrich = false,
 }: {
   mode: 'create' | 'edit'
   initial?: VocabularyEntryDto | null
@@ -95,6 +101,7 @@ export function WordForm({
   onCancel: () => void
   /** Язык фиксирован контекстом (модалка в редакторе курса): селектор скрыт, слово сохранится с этим языком */
   fixedLanguage?: string
+  enableSmartEnrich?: boolean
 }) {
   const [word, setWord] = useState(initial?.word ?? '')
   const [translation, setTranslation] = useState(initial?.translation ?? '')
@@ -104,6 +111,8 @@ export function WordForm({
   const [language, setLanguage] = useState(initial?.language ?? fixedLanguage ?? '')
   const [audioBusy, setAudioBusy] = useState(false)
   const [imageBusy, setImageBusy] = useState(false)
+  // «Заполнить автоматически»: конвейер сбора слова на сервере (перевод, MP3, картинка)
+  const [enriching, setEnriching] = useState(false)
   const { toast } = useToast()
 
   // Правку начали с другим словом — перечитываем форму
@@ -135,7 +144,41 @@ export function WordForm({
     }
   }
 
-  const canSave = word.trim().length > 0 && !busy && !audioBusy && !imageBusy
+  const canSave = word.trim().length > 0 && !busy && !audioBusy && !imageBusy && !enriching
+
+  // Smart Enrich: по введённому слову сервер сам находит перевод, транскрипцию,
+  // озвучку и картинку (Free Dictionary → Edge TTS → z-ai, картинка из Pixabay)
+  // и заливает их в поля формы. Дальше всё можно поправить вручную или сохранить как есть.
+  const runSmartEnrich = async () => {
+    const w = word.trim()
+    if (!w) {
+      toast({ title: 'Сначала введите слово', description: 'Впишите слово в первое поле — остальное соберётся само.' })
+      return
+    }
+    const lang = language || fixedLanguage || ''
+    if (!lang) {
+      toast({ title: 'Выберите язык слова', description: 'Автозаполнению нужен язык курса — выберите его в списке ниже.' })
+      return
+    }
+    setEnriching(true)
+    try {
+      const res = await api.autoEnrichWord(w, lang)
+      setTranslation(res.word.translation)
+      setTranscription(res.word.transcription)
+      setAudioUrl(res.word.audioUrl)
+      setImageUrl(res.word.imageUrl)
+      if (res.word.language) setLanguage(res.word.language)
+      toast(
+        res.warnings.length
+          ? { title: 'Слово собрано, есть оговорки', description: res.warnings.join(' ') }
+          : { title: 'Слово собрано', description: 'Проверьте поля и сохраните слово в словарь.' },
+      )
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось собрать слово', variant: 'destructive' })
+    } finally {
+      setEnriching(false)
+    }
+  }
 
   return (
     <form
@@ -167,6 +210,20 @@ export function WordForm({
           />
         </div>
       </div>
+
+      {/* Smart Enrich: авто-сбор перевода/транскрипции/MP3/картинки по введённому слову */}
+      {enableSmartEnrich && (
+        <button
+          type="button"
+          onClick={() => void runSmartEnrich()}
+          disabled={enriching || busy || audioBusy || imageBusy}
+          title="Найти перевод, транскрипцию, MP3 и картинку автоматически"
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#A7E8DC] bg-[#E6F7F4]/70 px-3 py-2.5 text-sm font-bold text-[#009682] transition hover:bg-[#D9F2EC] disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {enriching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
+          {enriching ? 'Собираем перевод, озвучку и картинку…' : 'Заполнить автоматически'}
+        </button>
+      )}
 
       <div className="space-y-1">
         <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Перевод</label>
