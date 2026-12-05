@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
+import { COURSE_LANGS, langLabel, speechLangFor } from '@/lib/langs'
 import { AudioChip } from './blocks-view'
 import { useToast } from '@/hooks/use-toast'
 import {
@@ -49,6 +50,8 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
+  // Фильтр по языку курса: '' — все языки, иначе код (es|en|…)
+  const [langFilter, setLangFilter] = useState('')
   const { toast } = useToast()
 
   // Диалог добавления/правки + подтверждение удаления
@@ -73,14 +76,17 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   }, [load])
 
   // Поиск по слову и переводу, без учёта регистра (клиентский — словарь небольшой)
+  // + фильтр по языку курса (слова без языка видны при любом фильтре)
   const filtered = useMemo(() => {
     if (!words) return []
+    let list = words
+    if (langFilter) list = list.filter((w) => w.language === langFilter)
     const q = query.trim().toLowerCase()
-    if (!q) return words
-    return words.filter(
+    if (!q) return list
+    return list.filter(
       (w) => w.word.toLowerCase().includes(q) || w.translation.toLowerCase().includes(q),
     )
-  }, [words, query])
+  }, [words, query, langFilter])
 
   const openCreate = () => {
     setEditing(null)
@@ -92,7 +98,14 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
     setFormOpen(true)
   }
 
-  const save = async (data: { word: string; translation: string; transcription: string; audioUrl: string; imageUrl: string }) => {
+  const save = async (data: {
+    word: string
+    translation: string
+    transcription: string
+    audioUrl: string
+    imageUrl: string
+    language: string
+  }) => {
     setSaving(true)
     try {
       if (editing) {
@@ -158,26 +171,41 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
 
-        {/* Поиск */}
-        <div className="relative mb-4">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-300" aria-hidden />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск: слово или перевод…"
-            className="h-11 rounded-2xl border-[#EFECE6] bg-white pl-9"
-            aria-label="Поиск по словарю"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Очистить поиск"
-              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-gray-300 transition hover:text-gray-500"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
+        {/* Поиск + фильтр языка */}
+        <div className="mb-4 flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-300" aria-hidden />
+            <Input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Поиск: слово или перевод…"
+              className="h-11 rounded-2xl border-[#EFECE6] bg-white pl-9"
+              aria-label="Поиск по словарю"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Очистить поиск"
+                className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1 text-gray-300 transition hover:text-gray-500"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <select
+            value={langFilter}
+            onChange={(e) => setLangFilter(e.target.value)}
+            aria-label="Фильтр по языку"
+            className="h-11 shrink-0 rounded-2xl border border-[#EFECE6] bg-white px-3 text-sm font-bold text-gray-700 outline-none focus:border-[#00B49D]"
+          >
+            <option value="">Все языки</option>
+            {COURSE_LANGS.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
         </div>
 
         {/* Список слов */}
@@ -223,12 +251,18 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
                   <div className="flex flex-wrap items-baseline gap-x-2">
                     <span className="text-[15px] font-black text-gray-900">{w.word}</span>
                     {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
+                    {/* Язык курса: чип — сразу видно, из какого словаря слово */}
+                    {w.language && (
+                      <span className="rounded-full bg-[#E6F7F4] px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-[#009682]" title={`Словарь курса: ${langLabel(w.language)}`}>
+                        {langLabel(w.language)}
+                      </span>
+                    )}
                   </div>
                   <div className="truncate text-sm text-gray-500">{w.translation || <span className="italic text-gray-300">без перевода</span>}</div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {w.audioUrl ? (
-                    <AudioChip audioUrl={w.audioUrl} text={w.word} lang="es-ES" />
+                    <AudioChip audioUrl={w.audioUrl} text={w.word} lang={speechLangFor(w.language)} />
                   ) : (
                     <span
                       className="grid h-8 w-8 place-items-center rounded-full bg-gray-50 text-gray-300"

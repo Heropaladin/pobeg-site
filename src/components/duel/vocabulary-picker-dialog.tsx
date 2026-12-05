@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
+import { langLabel } from '@/lib/langs'
 import { useToast } from '@/hooks/use-toast'
 import { WordForm } from './vocabulary-word-form'
 import {
@@ -35,11 +36,14 @@ export function VocabularyPickerDialog({
   /** Слова, уже лежащие в блоке урока (по ним показываем «уже в блоке») */
   pickedWords,
   onPick,
+  /** Код языка курса (es|en|…): показываем только слова этого языка (+ без языка), новые сохраняем с ним */
+  language,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   pickedWords: string[]
   onPick: (entry: VocabularyEntryDto) => void
+  language?: string
 }) {
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -48,20 +52,22 @@ export function VocabularyPickerDialog({
   const [saving, setSaving] = useState(false)
   const { toast } = useToast()
 
-  // Словарь загружаем при каждом открытии: свежие слова после правок на странице словаря
+  // Словарь загружаем при каждом открытии: свежие слова после правок на странице
+  // словаря. Фильтруем по языку курса НА СЕРВЕРЕ (lang=): в испанском курсе не
+  // показываем английские и японские слова.
   useEffect(() => {
     if (!open) return
     setQuery('')
     setCreating(false)
     setLoadError('')
     api
-      .getVocabulary()
+      .getVocabulary('', language ?? '')
       .then((res) => setWords(res.words))
       .catch((e: unknown) => {
         setLoadError(e instanceof Error ? e.message : 'Не удалось загрузить словарь')
         setWords([])
       })
-  }, [open])
+  }, [open, language])
 
   // Поиск без учёта регистра по слову и переводу
   const filtered = useMemo(() => {
@@ -88,17 +94,19 @@ export function VocabularyPickerDialog({
     toast({ title: `«${entry.word}» добавлена в блок`, description: 'Перевод, транскрипция, аудио и картинка приехали из словаря.' })
   }
 
-  /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок */
+  /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок.
+   *  Язык курса подставляется автоматически — слово попадёт в свой словарь. */
   const createAndPick = async (data: {
     word: string
     translation: string
     transcription: string
     audioUrl: string
     imageUrl: string
+    language: string
   }) => {
     setSaving(true)
     try {
-      const res = await api.createVocabularyWord(data)
+      const res = await api.createVocabularyWord({ ...data, language: language || data.language })
       onPick(res.word)
       toast({ title: `«${res.word.word}» сохранена в словарь и добавлена в блок` })
       onOpenChange(false)
@@ -136,7 +144,11 @@ export function VocabularyPickerDialog({
               Выбрать из словаря
             </DialogTitle>
             <DialogDescription>
-              Слово добавится в блок со всеми полями и аудио из глобального словаря — MP3 отдельно загружать не нужно.
+              {language ? (
+                <>Словарь курса «{langLabel(language)}» — чужие языки скрыты. Слово добавится в блок со всеми полями и аудио.</>
+              ) : (
+                'Слово добавится в блок со всеми полями и аудио из глобального словаря — MP3 отдельно загружать не нужно.'
+              )}
             </DialogDescription>
           </DialogHeader>
 
@@ -157,6 +169,7 @@ export function VocabularyPickerDialog({
                 mode="create"
                 busy={saving}
                 submitLabel="Сохранить и добавить в урок"
+                fixedLanguage={language}
                 onSubmit={(data) => void createAndPick(data)}
                 onCancel={() => setCreating(false)}
               />
@@ -186,7 +199,11 @@ export function VocabularyPickerDialog({
                   <p className="py-6 text-center text-sm font-semibold text-rose-500">{loadError}</p>
                 ) : filtered.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-[#E7D9C5] bg-[#FAF6EC]/50 p-5 text-center">
-                    <p className="text-sm font-bold text-gray-700">{query ? `«${query}» нет в словаре` : 'Словарь пока пуст'}</p>
+                    <p className="text-sm font-bold text-gray-700">
+                      {query
+                        ? `«${query}» нет в словаре${language ? ` курса «${langLabel(language)}»` : ''}`
+                        : `Словарь${language ? ` курса «${langLabel(language)}»` : ''} пока пуст`}
+                    </p>
                     <p className="mt-1 text-xs text-gray-400">
                       Создайте слово прямо здесь — оно сохранится в словарь и сразу попадёт в блок.
                     </p>

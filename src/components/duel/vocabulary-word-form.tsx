@@ -7,6 +7,7 @@
 
 import { useEffect, useState, type ChangeEvent } from 'react'
 import type { VocabularyEntryDto } from '@/lib/api'
+import { COURSE_LANGS, speechLangFor } from '@/lib/langs'
 import { uploadVocabularyMedia } from '@/lib/media'
 import { AudioChip } from './blocks-view'
 import { useToast } from '@/hooks/use-toast'
@@ -74,6 +75,7 @@ export interface WordFormValue {
   transcription: string
   audioUrl: string
   imageUrl: string
+  language: string // код языка курса (es|en|…, '' — не указан: видно во всех курсах)
 }
 
 export function WordForm({
@@ -83,6 +85,7 @@ export function WordForm({
   submitLabel,
   onSubmit,
   onCancel,
+  fixedLanguage,
 }: {
   mode: 'create' | 'edit'
   initial?: VocabularyEntryDto | null
@@ -90,12 +93,15 @@ export function WordForm({
   submitLabel?: string
   onSubmit: (data: WordFormValue) => void
   onCancel: () => void
+  /** Язык фиксирован контекстом (модалка в редакторе курса): селектор скрыт, слово сохранится с этим языком */
+  fixedLanguage?: string
 }) {
   const [word, setWord] = useState(initial?.word ?? '')
   const [translation, setTranslation] = useState(initial?.translation ?? '')
   const [transcription, setTranscription] = useState(initial?.transcription ?? '')
   const [audioUrl, setAudioUrl] = useState(initial?.audioUrl ?? '')
   const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? '')
+  const [language, setLanguage] = useState(initial?.language ?? fixedLanguage ?? '')
   const [audioBusy, setAudioBusy] = useState(false)
   const [imageBusy, setImageBusy] = useState(false)
   const { toast } = useToast()
@@ -107,7 +113,8 @@ export function WordForm({
     setTranscription(initial?.transcription ?? '')
     setAudioUrl(initial?.audioUrl ?? '')
     setImageUrl(initial?.imageUrl ?? '')
-  }, [initial])
+    setLanguage(initial?.language ?? fixedLanguage ?? '')
+  }, [initial, fixedLanguage])
 
   const upload = async (file: File, kind: 'audio' | 'image') => {
     // Путь объекта строится из слова: пока слово пустое — просим заполнить его первым
@@ -135,7 +142,7 @@ export function WordForm({
       onSubmit={(e) => {
         e.preventDefault()
         if (!canSave) return
-        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl })
+        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl, language })
       }}
       className="space-y-3"
     >
@@ -171,12 +178,34 @@ export function WordForm({
         />
       </div>
 
+      {/* Язык курса: в модалке редактора курса фиксируется (селектор скрыт),
+          на странице словаря выбирается вручную. '' — видно во всех курсах. */}
+      {fixedLanguage ? (
+        <input type="hidden" name="language" value={fixedLanguage} />
+      ) : (
+        <div className="space-y-1">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Язык курса</label>
+          <select
+            value={language}
+            onChange={(e) => setLanguage(e.target.value)}
+            className="h-10 w-full rounded-xl border border-[#EFECE6] bg-white px-3 text-sm font-semibold text-gray-700 outline-none focus:border-[#00B49D]"
+          >
+            <option value="">Не указан — видно во всех курсах</option>
+            {COURSE_LANGS.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label} ({l.code})
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
       <div className="space-y-1.5 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold uppercase tracking-wider text-gray-400">MP3 (хранится один раз, путь из слова)</span>
           {audioUrl && (
             <span className="flex items-center gap-1.5">
-              <AudioChip audioUrl={audioUrl} text={word || 'audio'} lang="es-ES" />
+              <AudioChip audioUrl={audioUrl} text={word || 'audio'} lang={speechLangFor(language)} />
               <VocabClearBtn onClear={() => setAudioUrl('')} title="Убрать аудио" />
             </span>
           )}

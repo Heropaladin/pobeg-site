@@ -1,14 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
+import { normalizeLang } from '@/lib/langs'
+import type { Prisma } from '@prisma/client'
 
 // ─── Глобальный словарь: список/поиск и создание слов ─────────────────────────
-// GET  /api/vocabulary?q=привет — слова для страницы «Словарь курса» и модалки
-//      «Выбрать из словаря» в редакторе урока. Чтение публичное (ученики и так
-//      видят слова уроков), мутации закрыты god-режимом.
+// GET  /api/vocabulary?q=привет&lang=es — слова для страницы «Словарь курса» и
+//      модалки «Выбрать из словаря» в редакторе урока. lang — код языка курса:
+//      фильтр «только слова ЭТОГО языка» (+ слова без языка '' — видно везде).
+//      Чтение публичное (ученики и так видят слова уроков), мутации закрыты
+//      god-режимом.
 // POST /api/vocabulary — новое слово { word, translation, transcription,
-//      audioUrl?, imageUrl? } (только god). Слово уникально: дубликат (без
-//      учёта регистра) отклоняется 409, чтобы аудио грузилось один раз.
+//      audioUrl?, imageUrl?, language? } (только god). Слово уникально: дубликат
+//      (без учёта регистра) отклоняется 409, чтобы аудио грузилось один раз.
 
 const MAX_WORDS = 2000 // потолок выдачи: словарь курса — сотни слов
 
@@ -23,15 +27,18 @@ function normalizeWord(raw: unknown): string {
 export async function GET(req: NextRequest) {
   try {
     const q = (req.nextUrl.searchParams.get('q') ?? '').trim().slice(0, 120)
+    // Фильтр языка (пикер курса): язык совпадает ИЛИ слово без языка ('' — видно везде)
+    const lang = normalizeLang(req.nextUrl.searchParams.get('lang'))
+    const where: Prisma.VocabularyWhereInput = {}
+    if (q) {
+      where.OR = [
+        { word: { contains: q, mode: 'insensitive' } },
+        { translation: { contains: q, mode: 'insensitive' } },
+      ]
+    }
+    if (lang) where.language = { in: [lang, ''] }
     const words = await db.vocabulary.findMany({
-      where: q
-        ? {
-            OR: [
-              { word: { contains: q, mode: 'insensitive' } },
-              { translation: { contains: q, mode: 'insensitive' } },
-            ],
-          }
-        : undefined,
+      where,
       orderBy: { word: 'asc' },
       take: MAX_WORDS,
     })
@@ -70,6 +77,7 @@ export async function POST(req: NextRequest) {
         transcription: String(body.transcription ?? '').trim().slice(0, 100),
         audioUrl: String(body.audioUrl ?? '').trim().slice(0, 2000),
         imageUrl: String(body.imageUrl ?? '').trim().slice(0, 2000),
+        language: normalizeLang(body.language),
       },
     })
     return NextResponse.json({ word: created }, { status: 201 })

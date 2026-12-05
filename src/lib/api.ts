@@ -22,6 +22,8 @@ import type { CustomShopAvatar } from './shop'
 
 // Слово Глобального словаря (таблица vocabulary): единое хранилище слов курса.
 // В блок «Карточки слов» урока копируются значения полей — аудио грузится один раз.
+// language — код языка курса (es|en|…, '' — не указан): пикер курса показывает
+// только слова языка текущего курса (+ слова без языка).
 export interface VocabularyEntryDto {
   id: string
   word: string
@@ -29,6 +31,7 @@ export interface VocabularyEntryDto {
   transcription: string
   audioUrl: string
   imageUrl: string
+  language: string
 }
 
 // URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков)
@@ -132,17 +135,22 @@ export const api = {
   // ─── Глобальный словарь (страница «Словарь курса» + модалка в редакторе) ───
   // Чтение публичное; правки сервер закрывает god-режимом (заголовки прикладываются
   // автоматически — vocabulary добавлен в CONTENT_MUTATION_RE).
-  getVocabulary: (q = '') =>
-    json<{ words: VocabularyEntryDto[]; total: number }>(
-      `/api/vocabulary${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`,
-    ),
+  // lang — код языка курса: сервер отдаёт только слова этого языка (+ без языка).
+  getVocabulary: (q = '', lang = '') => {
+    const params: string[] = []
+    if (q.trim()) params.push(`q=${encodeURIComponent(q.trim())}`)
+    if (lang.trim()) params.push(`lang=${encodeURIComponent(lang.trim())}`)
+    return json<{ words: VocabularyEntryDto[]; total: number }>(
+      `/api/vocabulary${params.length ? `?${params.join('&')}` : ''}`,
+    )
+  },
 
-  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string }) =>
+  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; language?: string }) =>
     json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
 
   updateVocabularyWord: (
     id: string,
-    data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string },
+    data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; language?: string },
   ) => json<{ word: VocabularyEntryDto }>(`/api/vocabulary/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
 
   deleteVocabularyWord: (id: string) =>

@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
+import { normalizeLang } from '@/lib/langs'
 
 // PATCH  /api/vocabulary/[id] — правка слова Глобального словаря (только god):
 //        word, translation, transcription, audioUrl ('' — вернуть «синтез речи»),
-//        imageUrl ('' — убрать картинку). Переименование тоже проверяет дубликаты.
+//        imageUrl ('' — убрать картинку), language (es|en|…; '' — «видно везде»).
+//        Переименование тоже проверяет дубликаты.
 // DELETE /api/vocabulary/[id] — удалить слово из словаря (только god). Файлы в
 //        Storage не трогаем: карточки уроков хранят только ссылки, а файл может
 //        быть ещё нужен другому слову/уроку.
@@ -28,6 +30,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       transcription?: string
       audioUrl?: string
       imageUrl?: string
+      language?: string
     } = {}
 
     if (body.word !== undefined) {
@@ -43,6 +46,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (body.transcription !== undefined) data.transcription = String(body.transcription ?? '').trim().slice(0, 100)
     if (body.audioUrl !== undefined) data.audioUrl = String(body.audioUrl ?? '').trim().slice(0, 2000)
     if (body.imageUrl !== undefined) data.imageUrl = String(body.imageUrl ?? '').trim().slice(0, 2000)
+    if (body.language !== undefined) data.language = normalizeLang(body.language)
 
     if (Object.keys(data).length === 0) {
       return NextResponse.json({ error: 'Нет полей для обновления' }, { status: 400 })

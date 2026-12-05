@@ -15,8 +15,9 @@
 //      transcription/audioUrl): именно они дают счётчики «139 в испанском,
 //      271 в английском».
 //   4. Если слова (без учёта регистра — как в приложении) ещё НЕТ в vocabulary —
-//      создаёт запись. Если есть — только ДОПОЛНЯЕТ ПУСТЫЕ поля (перевод,
-//      транскрипцию, аудио, картинку), ничего не перетирая.
+//      создаёт запись (с языком курса — поле language). Если есть — только
+//      ДОПОЛНЯЕТ ПУСТЫЕ поля (перевод, транскрипция, аудио, картинка, язык),
+//      ничего не перетирая.
 //   5. Аудио: по умолчанию сохраняется СТАРАЯ ссылка audioUrl (озвучка не
 //      теряется в любом случае). С флагом --copy-audio скрипт пробует скачать
 //      файл по старой ссылке и залить его в Supabase Storage по
@@ -134,6 +135,36 @@ async function copyAudioToVocabulary(word, oldUrl) {
 const words = new Map()
 const stats = { unitsContent: 0, lessonStepBlocks: 0, lessonStepVocabTest: 0, wordTable: 0 }
 
+// ── Язык курса: во время обхода конкретного юнита/шага/слова держим его язык ──
+// (speechLang «es-ES» → «es»); голоса слов копятся в langVotes — слово из
+// нескольких курсов получает язык по большинству упоминаний.
+let currentLang = ''
+const langVotes = new Map() // lower(word) → Map(lang → упоминаний)
+function voteLang(rawWord, lang) {
+  const key = cleanWord(rawWord).toLowerCase()
+  if (!key || !lang) return
+  if (!langVotes.has(key)) langVotes.set(key, new Map())
+  const m = langVotes.get(key)
+  m.set(lang, (m.get(lang) ?? 0) + 1)
+}
+function winnerLang(key) {
+  const m = langVotes.get(key)
+  if (!m || m.size === 0) return ''
+  let best = ''
+  let bestN = 0
+  for (const [lang, n] of [...m.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (n > bestN) {
+      best = lang
+      bestN = n
+    }
+  }
+  return best
+}
+function langFromSpeechLang(speechLang) {
+  const base = String(speechLang ?? '').trim().toLowerCase().split(/[-_]/)[0]
+  return /^[a-z]{2,3}$/.test(base) ? base : ''
+}
+
 function addWord(rawWord, fields, source) {
   const word = cleanWord(rawWord)
   if (!word) return
@@ -154,6 +185,7 @@ function addWord(rawWord, fields, source) {
       if (!cur[f] && incoming[f]) cur[f] = incoming[f]
     }
   }
+  voteLang(word, currentLang)
 }
 
 /** Является ли элемент словом-карточкой (у него есть непустое поле word/term) */
@@ -256,31 +288,42 @@ async function main() {
 
   // ── 1. Уже есть в словаре (сопоставление без учёта регистра — как в приложении)
   const existingRows = await prisma.vocabulary.findMany({
-    select: { id: true, word: true, translation: true, transcription: true, audioUrl: true, imageUrl: true },
+    select: { id: true, word: true, translation: true, transcription: true, audioUrl: true, imageUrl: true, language: true },
   })
   const existing = new Map(existingRows.map((r) => [r.word.toLowerCase(), r]))
   console.log(`В глобальном словаре сейчас: ${existingRows.length} слов`)
 
-  // ── 2. Юниты: блочный контент (Unit.content)
-  const units = await prisma.unit.findMany({ select: { id: true, title: true, content: true } })
+  // ── 2. Курсы → язык слов (для поля language)
+  const courses = await prisma.course.findMany({ select: { id: true, name: true, speechLang: true } })
+  const langByCourse = new Map(courses.map((c) => [c.id, langFromSpeechLang(c.speechLang)]))
+  for (const c of courses) console.log(`Курс «${c.name}» → язык слов: ${langByCourse.get(c.id) || 'НЕ ОПРЕДЕЛЁН'}`)
+
+  // ── 3. Юниты: блочный контент (Unit.content)
+  const units = await prisma.unit.findMany({ select: { id: true, courseId: true, title: true, content: true } })
+  const courseByUnit = new Map(units.map((u) => [u.id, u.courseId]))
   for (const u of units) {
-    if (u.content && typeof u.content === 'object') walk(u.content, 'unit:content')
+    if (u.content && typeof u.content === 'object') {
+      currentLang = langByCourse.get(u.courseId) ?? ''
+      walk(u.content, 'unit:content')
+    }
   }
   console.log(`Юнитов просмотрено: ${units.length} (слов в vocabulary-блоках: ${stats.unitsContent})`)
 
-  // ── 3. Шаги уроков (LessonStep.body)
-  const steps = await prisma.lessonStep.findMany({ select: { id: true, kind: true, body: true } })
+  // ── 4. Шаги уроков (LessonStep.body) — язык через unitId → courseId
+  const steps = await prisma.lessonStep.findMany({ select: { id: true, unitId: true, kind: true, body: true } })
   for (const s of steps) {
+    currentLang = langByCourse.get(courseByUnit.get(s.unitId)) ?? ''
     harvestLessonStepBody(s.kind, s.body)
     walk(s.body, s.kind)
   }
   console.log(`Шагов просмотрено: ${steps.length} (карточек wordCard: ${stats.lessonStepBlocks}, слов VOCAB_TEST: ${stats.lessonStepVocabTest})`)
 
-  // ── 4. Таблица Word — слова юнитов из теста слов
+  // ── 5. Таблица Word — слова юнитов из теста слов
   const wordRows = await prisma.word.findMany({
-    select: { term: true, translation: true, transcription: true, audioUrl: true, kind: true },
+    select: { term: true, unitId: true, translation: true, transcription: true, audioUrl: true, kind: true },
   })
   for (const w of wordRows) {
+    currentLang = langByCourse.get(courseByUnit.get(w.unitId)) ?? ''
     addWord(w.term, {
       translation: w.translation,
       transcription: w.transcription,
@@ -326,6 +369,7 @@ async function main() {
   const toCreate = []
   const toUpdate = [] // { id, word, data }
   for (const w of words.values()) {
+    const lang = winnerLang(w.word.toLowerCase())
     const row = existing.get(w.word.toLowerCase())
     if (!row) {
       toCreate.push({
@@ -334,6 +378,7 @@ async function main() {
         transcription: w.transcription,
         audioUrl: w.audioUrl,
         imageUrl: w.imageUrl,
+        language: lang,
       })
     } else {
       const data = {}
@@ -341,11 +386,15 @@ async function main() {
       if (!row.transcription && w.transcription) data.transcription = w.transcription
       if (!row.audioUrl && w.audioUrl) data.audioUrl = w.audioUrl
       if (!row.imageUrl && w.imageUrl) data.imageUrl = w.imageUrl
+      if (!row.language && lang) data.language = lang
       if (Object.keys(data).length) toUpdate.push({ id: row.id, word: row.word, data })
     }
   }
 
   console.log(`Новых слов будет создано: ${toCreate.length}`)
+  const newByLang = {}
+  for (const w of toCreate) newByLang[w.language || "''"] = (newByLang[w.language || "''"] ?? 0) + 1
+  console.log(`  по языкам: ${JSON.stringify(newByLang)}`)
   console.log(`Существующих записей будет дополнено (пустые поля): ${toUpdate.length}`)
   if (toCreate.length) {
     console.log('Примеры новых слов:')

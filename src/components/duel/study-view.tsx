@@ -36,7 +36,7 @@ import { WordMistakesDialog } from './word-mistakes-dialog'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, BookOpen, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -482,23 +482,25 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           return (
             <div
               key={u.id}
-              className={`rounded-3xl border p-4 transition ${
+              className={`rounded-3xl border-2 p-4 transition ${
                 completed
-                  ? 'border-teal-300 bg-gradient-to-b from-teal-50 to-emerald-50/80 shadow-[0_0_26px_-6px_rgba(16,185,129,0.55)]'
+                  ? 'border-emerald-400 bg-gradient-to-b from-emerald-100 to-teal-100 shadow-[0_0_30px_-4px_rgba(16,185,129,0.6)]'
                   : 'border-orange-100 bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]'
               }`}
             >
               <div className="flex items-start gap-3">
                 <span
                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl text-sm font-black text-white ${
-                    completed ? 'bg-teal-500 ring-2 ring-white' : 'bg-teal-500'
+                    completed ? 'bg-emerald-500 ring-2 ring-white' : 'bg-teal-500'
                   }`}
                 >
-                  {i + 1}
+                  {completed ? <Check className="h-5 w-5" strokeWidth={3} aria-hidden /> : i + 1}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <h2 className={`font-black ${completed ? 'text-teal-900' : 'text-gray-900'}`}>{u.title}</h2>
-                  {u.subtitle && <p className="truncate text-xs italic text-gray-400">{u.subtitle}</p>}
+                  <h2 className={`font-black ${completed ? 'text-emerald-900' : 'text-gray-900'}`}>{u.title}</h2>
+                  {u.subtitle && (
+                    <p className={`truncate text-xs italic ${completed ? 'text-emerald-700/80' : 'text-gray-400'}`}>{u.subtitle}</p>
+                  )}
                   {/* Статистика юнита маленькими буквами (не перегружает, но всё видно):
                       ошибки — красным, слова X/Y — зелёные (все) / жёлтые (частично) / серые (ноль) */}
                   {prog && (
@@ -524,13 +526,13 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                     </div>
                   )}
                   <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-orange-500' : 'bg-orange-50 text-orange-500'}`}>
                       <BookOpen className="h-3 w-3" /> {u.wordsCount}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-teal-600' : 'bg-teal-50 text-teal-600'}`}>
                       <Puzzle className="h-3 w-3" /> {u.grammarCount}
                     </span>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-gray-500">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-gray-500' : 'bg-gray-100 text-gray-500'}`}>
                       <HelpCircle className="h-3 w-3" /> {u.questionsCount}
                     </span>
                   </div>
@@ -550,15 +552,23 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
               <div className="mt-3 flex gap-2">
                 <Button
                   onClick={() => setUnitId(u.id)}
-                  variant="outline"
-                  className="h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50"
+                  variant={completed ? 'default' : 'outline'}
+                  className={
+                    completed
+                      ? 'h-11 flex-1 rounded-2xl bg-teal-600 font-black text-white hover:bg-teal-700'
+                      : 'h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50'
+                  }
                 >
                   <GraduationCap className="mr-1 h-4 w-4" /> Урок
                 </Button>
                 <Button
                   onClick={() => onStartPractice(course.id, u.id)}
                   disabled={u.questionsCount === 0}
-                  className="h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
+                  className={
+                    completed
+                      ? 'h-11 flex-1 rounded-2xl bg-emerald-200 font-black text-emerald-800 hover:bg-emerald-300 disabled:opacity-40'
+                      : 'h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40'
+                  }
                 >
                   <Zap className="mr-1 h-4 w-4" /> Практика
                 </Button>

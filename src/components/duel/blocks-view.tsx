@@ -508,6 +508,15 @@ function ContentBadgeView({ block, lang, rate }: { block: BadgeRuleBlock; lang: 
                 <div key={ex.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <AudioChip audioUrl={ex.audioUrl} text={ex.en} lang={lang} rate={rate} />
+                    {/* Картинка-подсказка из словаря (если слово выбиралось с фото) */}
+                    {ex.imageUrl.trim() && (
+                      <img
+                        src={ex.imageUrl}
+                        alt={ex.en}
+                        className="h-9 w-9 rounded-lg border border-[#EFECE6] object-cover"
+                        loading="lazy"
+                      />
+                    )}
                     <span className="font-black text-gray-900">{ex.en}</span>
                     {ex.transcription.trim() && <span className="font-mono text-xs text-gray-400">[{ex.transcription}]</span>}
                     <span className="text-gray-300">—</span>

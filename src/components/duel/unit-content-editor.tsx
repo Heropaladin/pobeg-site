@@ -38,6 +38,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { api } from '@/lib/api'
 import type { VocabularyEntryDto } from '@/lib/api'
+import { langFromSpeechLang } from '@/lib/langs'
 import { uploadLessonMedia, type MediaKind } from '@/lib/media'
 import {
   createLessonBlock,
@@ -447,6 +448,18 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError 
 }
 
 function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'badge_rule' }> }) {
+  // «Выбрать из словаря» для примеров: id примера, в который вставляем слово
+  const [pickerExId, setPickerExId] = useState<string | null>(null)
+  const courseLang = langFromSpeechLang(speechLang)
+
+  const patchExample = (exId: string, patch: Partial<(typeof block.items)[number]['examples'][number]>) => {
+    const next = block.items.map((item) => ({
+      ...item,
+      examples: item.examples.map((ex) => (ex.id === exId ? { ...ex, ...patch } : ex)),
+    }))
+    onUpdate({ ...block, items: next })
+  }
+
   return (
     <div className="space-y-4">
       {block.items.map((item, bIdx) => (
@@ -492,7 +505,7 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                 type="button"
                 onClick={() => {
                   const next = [...block.items]
-                  next[bIdx] = { ...item, examples: [...item.examples, { id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '' }] }
+                  next[bIdx] = { ...item, examples: [...item.examples, { id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '', imageUrl: '' }] }
                   onUpdate({ ...block, items: next })
                 }}
                 className="rounded-full bg-[#E6F7F4] px-2.5 py-1 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
@@ -561,6 +574,20 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                       )}
                     </span>
                   )}
+                  {ex.imageUrl && (
+                    <img src={ex.imageUrl} alt={ex.en || 'Картинка примера'} className="h-8 w-8 shrink-0 rounded-lg border border-[#EFECE6] object-cover" title="Картинка из словаря" />
+                  )}
+                  {/* Взять слово из Глобального словаря: заполняет фразу, перевод,
+                      транскрипцию, MP3 и картинку одним тапом */}
+                  <button
+                    type="button"
+                    onClick={() => setPickerExId(ex.id)}
+                    title="Выбрать из словаря (слово + перевод + MP3 + картинка)"
+                    aria-label="Выбрать из словаря"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E6F7F4] text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                  </button>
                   <UploadBtn
                     kind="audio"
                     label="MP3"
@@ -603,11 +630,32 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
 
       <button
         type="button"
-        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: 'new', description: 'Описание новой формы…', examples: [{ id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '' }] }] })}
+        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: 'new', description: 'Описание новой формы…', examples: [{ id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '', imageUrl: '' }] }] })}
         className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
       >
         <Plus className="h-3.5 w-3.5" /> Добавить плашку с правилом
       </button>
+
+      {/* Пикер Глобального словаря: вставляет слово в пример, на который нажали кнопку */}
+      <VocabularyPickerDialog
+        open={pickerExId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPickerExId(null)
+        }}
+        language={courseLang}
+        pickedWords={[]}
+        onPick={(entry) => {
+          if (!pickerExId) return
+          patchExample(pickerExId, {
+            en: entry.word,
+            transcription: entry.transcription,
+            ru: entry.translation,
+            audioUrl: entry.audioUrl,
+            imageUrl: entry.imageUrl,
+          })
+          setPickerExId(null)
+        }}
+      />
     </div>
   )
 }
@@ -616,12 +664,16 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
 
 function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'vocabulary' }> }) {
   const adj = langAdj(courseName)
+  // Язык курса для пикера: в модалке показываем только слова ЭТОГО языка
+  const courseLang = langFromSpeechLang(speechLang)
   // ── Глобальный словарь: ручной ввод слова/перевода/транскрипции убран —
   // слова добавляются из таблицы vocabulary через модалку «Выбрать из словаря»,
   // MP3 и картинка едут из словаря (грузятся один раз, дублей в Storage нет).
   const [pickerOpen, setPickerOpen] = useState(false)
   const [dict, setDict] = useState<VocabularyEntryDto[] | null>(null)
   useEffect(() => {
+    // Снимок ВСЕГО словаря (без фильтра языка): нужен для «обновить из словаря»
+    // на карточках — слово может быть из любого курса
     api
       .getVocabulary()
       .then((res) => setDict(res.words))
@@ -801,6 +853,7 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
 
       <VocabularyPickerDialog
         open={pickerOpen}
+        language={courseLang}
         onOpenChange={(open) => {
           setPickerOpen(open)
           if (!open) {
