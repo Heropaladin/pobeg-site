@@ -36,7 +36,7 @@ export interface VocabularyEntryDto {
 
 // Результат «Умного добавления» (/api/vocabulary/auto-enrich): черновик слова
 // с переводом/транскрипцией/медиа из Storage + предупреждения о шагах, которые
-// не удались (нет ключа Pexels, нет фото и т.п. — не ошибки сохранения).
+// не удались (нет ключа Pixabay, нет фото и т.п. — не ошибки сохранения).
 export interface SmartEnrichResult {
   word: {
     word: string
@@ -165,7 +165,7 @@ export const api = {
     json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
 
   // «Умное добавление» (Smart Add): сервер сам ищет перевод, транскрипцию,
-  // озвучку (Free Dictionary API → Edge TTS) и картинку (Pexels), заливает
+  // озвучку (Free Dictionary API → Edge TTS) и картинку (Pixabay), заливает
   // медиа в Supabase Storage и возвращает готовую карточку на проверку.
   // Сохранение в словарь — отдельный createVocabularyWord (дубликат-чек там).
   autoEnrichWord: (word: string, lang: string) =>

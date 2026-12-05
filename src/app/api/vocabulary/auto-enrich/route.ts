@@ -20,7 +20,8 @@ export const runtime = 'nodejs'
 //          в промпт контекстом. LLM же проверяет, что слово вообще существует.
 //   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (msedge-tts, бесплатно, без ключа,
 //          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
-//   Шаг 4. Картинка: Pexels API (ключ в PEXELS_API_KEY, env-only) — первое фото.
+//   Шаг 4. Картинка: Pixabay API (ключ в PIXABAY_API_KEY, env-only) — первое
+//          фото в максимальном разрешении (largeImageURL → webformatURL).
 //          Нет ключа / нет результатов / ошибка — поле картинки просто остаётся
 //          пустым (не ошибка), а в warnings уезжает объяснение.
 //   Шаг 5. Скачанные MP3 и картинка заливаются в Supabase Storage через
@@ -29,11 +30,19 @@ export const runtime = 'nodejs'
 //
 // В БД ничего не пишем: фронт показывает заполненную карточку на проверку
 // и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и god-гейт).
-// Ключи (PEXELS_API_KEY) читаются только на сервере — в клиентский бандл не
+// Ключи (PIXABAY_API_KEY) читаются только на сервере — в клиентский бандл не
 // попадают, в ответе не отдаются.
 
 const DICT_API = 'https://api.dictionaryapi.dev/api/v2/entries'
-const PEXELS_API = 'https://api.pexels.com/v1/search'
+const PIXABAY_API = 'https://pixabay.com/api/'
+
+// Языки, которые понимает параметр lang у Pixabay (интерпретация поискового
+// запроса). Слово приходит на языке курса, поэтому подставляем его же код;
+// неизвестные коды отдаём как en (все поддерживаемые коды — в доках API).
+const PIXABAY_LANGS = new Set([
+  'cs', 'da', 'de', 'en', 'es', 'fr', 'id', 'it', 'hu', 'nl', 'no', 'pl',
+  'pt', 'ro', 'ru', 'sk', 'fi', 'sv', 'tr', 'vi', 'th', 'bg', 'zh', 'ja', 'ko',
+])
 
 // Cloudflare перед dictionaryapi.dev требует браузерного UA — без него каждый
 // запрос получает челлендж «Just a moment…» вместо JSON
@@ -152,7 +161,7 @@ async function llmTranslate(
   }
 }
 
-/** Скачивает бинарный файл (MP3 словаря / фото Pexels) с браузерным UA */
+/** Скачивает бинарный файл (MP3 словаря / фото Pixabay) с браузерным UA */
 async function downloadBinary(
   url: string,
   minBytes: number,
@@ -213,9 +222,9 @@ async function aiTts(text: string): Promise<Buffer | null> {
   }
 }
 
-/** Шаг 4: первое фото из Pexels. null — ключа нет / ничего не нашлось / ошибка */
-async function pexelsPhoto(word: string): Promise<{ buffer: Buffer; contentType: string } | null> {
-  const key = process.env.PEXELS_API_KEY || ''
+/** Шаг 4: первое фото из Pixabay в максимальном разрешении. null — ключа нет / ничего не нашлось / ошибка */
+async function pixabayPhoto(word: string, lang: string): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const key = process.env.PIXABAY_API_KEY || ''
   if (!key) return null
   try {
     const query = word
@@ -224,15 +233,24 @@ async function pexelsPhoto(word: string): Promise<{ buffer: Buffer; contentType:
       .trim()
       .slice(0, 80)
     if (!query) return null
-    const res = await fetch(`${PEXELS_API}?query=${encodeURIComponent(query)}&per_page=1&orientation=landscape`, {
-      headers: { Authorization: key },
+    // По правилам Pixabay слова в запросе разделяются «+», а не пробелом
+    const params = new URLSearchParams({
+      key,
+      q: query.replace(/ /g, '+'),
+      image_type: 'photo',
+      per_page: '3',
+      safesearch: 'true',
+      lang: PIXABAY_LANGS.has(lang) ? lang : 'en',
+    })
+    const res = await fetch(`${PIXABAY_API}?${params}`, {
       signal: AbortSignal.timeout(12000),
       cache: 'no-store',
     })
     if (!res.ok) return null
-    const data = (await res.json()) as { photos?: { src?: Record<string, string> }[] }
-    const src = data.photos?.[0]?.src
-    const photoUrl = src?.medium || src?.small || src?.original
+    const data = (await res.json()) as { hits?: { largeImageURL?: string; webformatURL?: string }[] }
+    // Первое фото в максимальном доступном разрешении: 1280px (large) → 640px (webformat)
+    const hit = data.hits?.[0]
+    const photoUrl = hit?.largeImageURL || hit?.webformatURL
     if (!photoUrl) return null
     return downloadBinary(photoUrl, MIN_IMAGE_BYTES)
   } catch {
@@ -337,12 +355,12 @@ export async function POST(req: NextRequest) {
       warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
     }
 
-    // ── Шаг 4: картинка из Pexels (нет ключа или нет фото — поле пустое) ──
+    // ── Шаг 4: картинка из Pixabay (нет ключа или нет фото — поле пустое) ──
     let imageUrl = ''
-    if (!process.env.PEXELS_API_KEY) {
-      warnings.push('Картинка пропущена: не задан PEXELS_API_KEY — добавьте ключ в Environment (Render) или .env')
+    if (!process.env.PIXABAY_API_KEY) {
+      warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
     } else {
-      const photo = await pexelsPhoto(word)
+      const photo = await pixabayPhoto(word, lang)
       if (photo) {
         const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
         const saved = await saveVocabularyMedia({
