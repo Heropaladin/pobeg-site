@@ -10,7 +10,15 @@ import { blocksOfBody, newBlockId } from './blocks'
 
 // ── Блоки ──────────────────────────────────────────────────────────────────────
 
-export type LessonBlockType = 'text' | 'badge_rule' | 'vocabulary' | 'quiz' | 'table' | 'media'
+export type LessonBlockType =
+  | 'text'
+  | 'badge_rule'
+  | 'vocabulary'
+  | 'quiz'
+  | 'table'
+  | 'media'
+  | 'word_assembly'
+  | 'infinite_drill'
 
 // Пример-фраза внутри плашки badge_rule: англ + транскрипция + рус + своя озвучка (mp3)
 export interface BadgeExample {
@@ -192,6 +200,64 @@ export interface MediaLessonBlock extends BlockBase {
   audioUrl: string
 }
 
+// ── Тренажеры ─────────────────────────────────────────────────────────────────
+
+// Сборка слова из букв: ученик кликает буквы из перемешанного пула и собирает
+// слово в пустые клеточки. Клик по букве в слове возвращает её в пул.
+// Слово собрано верно → зелёная галочка, озвучка, кнопка «Собрать заново».
+export interface WordAssemblyBlock extends BlockBase {
+  type: 'word_assembly'
+  /** Целевое слово (например «gracias») */
+  word: string
+  /** Подсказка/перевод (например «Спасибо») */
+  hint: string
+  /** Опциональная картинка-подсказка (публичная ссылка Supabase Storage) */
+  imageUrl: string
+  /** mp3 слова; пусто — синтез речи по word (звучит при правильной сборке) */
+  audioUrl: string
+}
+
+// Вопрос бесконечного тренажёра: предложение с пропуском «I ___ happy»,
+// правильный ответ и варианты (в JSON — массив; учитель вводит через запятую)
+export interface DrillItem {
+  id: string
+  sentence: string
+  correct: string
+  options: string[]
+  /** Тема/категория («Present Simple») — по ней ученик фильтрует тренировку */
+  topic: string
+}
+
+// Бесконечный тренажёр: экран выбора тем → бесконечный цикл вопросов
+// (авто-переход через 0.6–1 с, без кнопок «Проверить»/«Далее»),
+// фиксированная панель статистики внизу и «Завершить тренировку».
+export interface InfiniteDrillBlock extends BlockBase {
+  type: 'infinite_drill'
+  title: string
+  items: DrillItem[]
+}
+
+/** Вопрос тренажёра можно решать: есть пропуск, правильный ответ и ≥2 варианта, включая правильный */
+export function drillItemAnswerable(item: DrillItem): boolean {
+  const opts = item.options.map((o) => o.trim()).filter(Boolean)
+  return (
+    item.sentence.trim().length > 0 &&
+    item.correct.trim().length > 0 &&
+    opts.length >= 2 &&
+    opts.includes(item.correct.trim())
+  )
+}
+
+/** Темы тренажёра по порядку появления (уникальные, непустые) */
+export function drillTopics(items: DrillItem[]): string[] {
+  const out: string[] = []
+  for (const it of items) {
+    const t = it.topic.trim()
+    if (t && !out.includes(t)) out.push(t)
+  }
+  return out
+}
+
 export type LessonBlock =
   | TextLessonBlock
   | BadgeRuleBlock
@@ -199,6 +265,8 @@ export type LessonBlock =
   | QuizLessonBlock
   | TableLessonBlock
   | MediaLessonBlock
+  | WordAssemblyBlock
+  | InfiniteDrillBlock
 
 // ── Шаги и юнит ────────────────────────────────────────────────────────────────
 
@@ -272,6 +340,15 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       }
     case 'media':
       return { id: newId('blk'), type: 'media', imageUrl: '', storagePath: '', caption: '', audioText: '', audioUrl: '' }
+    case 'word_assembly':
+      return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '' }
+    case 'infinite_drill':
+      return {
+        id: newId('blk'),
+        type: 'infinite_drill',
+        title: 'Тренажер',
+        items: [{ id: newId('d'), sentence: 'I ___ happy.', correct: '', options: ['', '', ''], topic: '' }],
+      }
   }
 }
 
@@ -424,6 +501,36 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         audioText: str(b.audioText, 1000),
         audioUrl: str(b.audioUrl, 2000),
       }
+    case 'word_assembly':
+      return {
+        id,
+        type: 'word_assembly',
+        word: str(b.word, 300),
+        hint: str(b.hint, 500),
+        imageUrl: str(b.imageUrl, 2000),
+        audioUrl: str(b.audioUrl, 2000),
+      }
+    case 'infinite_drill': {
+      // Варианты в JSON — массив строк; на всякий случай принимаем и строку
+      // «am, is, are» (учитель мог ввести варианты через запятую напрямую в JSON)
+      const items = arr(b.items, (it) => {
+        const d = obj(it)
+        if (!d) return null
+        const rawOptions = Array.isArray(d.options)
+          ? d.options.map((o) => (typeof o === 'string' ? o.slice(0, 300) : ''))
+          : typeof d.options === 'string'
+            ? (d.options as string).split(',').map((o) => o.trim().slice(0, 300))
+            : []
+        return {
+          id: str(d.id, 60) || newId('d'),
+          sentence: str(d.sentence, 1000),
+          correct: str(d.correct, 300),
+          options: rawOptions,
+          topic: str(d.topic, 200),
+        }
+      })
+      return { id, type: 'infinite_drill', title: str(b.title, 300), items }
+    }
     default:
       return null
   }
@@ -713,6 +820,8 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: '🖼️', color: 'bg-rose-50 text-rose-600 border-rose-200' },
+  { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Ученик кликами собирает слово из перемешанных букв', icon: '🧩', color: 'bg-violet-50 text-violet-600 border-violet-200' },
+  { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем и бесконечный цикл вопросов со статистикой', icon: '⚡', color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
 ]
 
 export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
@@ -722,6 +831,8 @@ export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
   quiz: 'Тест',
   table: 'Таблица',
   media: 'Медиа',
+  word_assembly: 'Сборка слова',
+  infinite_drill: 'Тренажер',
 }
 
 /** Короткая сводка состава шага для структуры: «Текст · Тест ×2» */

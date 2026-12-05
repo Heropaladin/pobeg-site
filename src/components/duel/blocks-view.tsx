@@ -7,13 +7,19 @@
 // решены верно (onComplete), каждая ошибка уходит в прогресс юнита (onWrong).
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Loader2, Volume2, X } from 'lucide-react'
+import { Check, Loader2, RotateCcw, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
+import { useMounted } from '@/lib/use-mounted'
 import {
+  drillItemAnswerable,
+  drillTopics,
   inlineQuestionAnswerable,
   quizAcceptedAnswers,
   quizInputIsCorrect,
+  type DrillItem,
+  type InfiniteDrillBlock,
   type InlineQuizQuestion,
+  type WordAssemblyBlock,
 } from '@/lib/lesson-content'
 import {
   blockBgClass,
@@ -938,6 +944,443 @@ function ContentMediaView({ block, lang, rate }: { block: MediaLessonBlock; lang
   )
 }
 
+// ── Блок «Сборка слова из букв»: пул перемешанных букв, сборка кликами ─────────
+// Без drag-and-drop — работает и на мобильных: клик по букве в пуле ставит её
+// в следующую пустую клеточку, клик по букве в слове возвращает её в пул.
+// Слово собрано верно → зелёная галочка + озвучка + «Собрать заново».
+// Пул ВЫВОДИТСЯ из placedIds (никаких setState в эффектах): все плитки
+// детерминированы для SSR, перемешивание включается только после гидратации.
+
+interface LetterTile {
+  id: string
+  ch: string
+}
+
+/** Плитки слова: до гидратации — детерминированный порядок, после — перемешанный */
+function tilesFor(letters: string[], seed: number, shuffled: boolean): LetterTile[] {
+  const tiles = letters.map((ch, i) => ({ id: `${seed}:${i}:${ch}`, ch }))
+  if (!shuffled) return tiles
+  for (let i = tiles.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = tiles[i]
+    tiles[i] = tiles[j]
+    tiles[j] = tmp
+  }
+  return tiles
+}
+
+function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lang: string; rate: number }) {
+  const mounted = useMounted()
+  const word = block.word.trim()
+  const targetLetters = useMemo(() => word.split(''), [word])
+
+  // seed — «Собрать заново»: новая генерация плиток с новыми id (старые
+  // placedIds не совпадут и автоматически очистятся)
+  const [seed, setSeed] = useState(0)
+  const allTiles = useMemo(() => tilesFor(targetLetters, seed, mounted), [targetLetters, seed, mounted])
+  const [placedIds, setPlacedIds] = useState<string[]>([])
+  const [wrongFlash, setWrongFlash] = useState(false)
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const placed = placedIds.flatMap((id) => {
+    const t = allTiles.find((x) => x.id === id)
+    return t ? [t] : []
+  })
+  const pool = allTiles.filter((t) => !placedIds.includes(t.id))
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+    },
+    [],
+  )
+
+  if (!word) return null
+
+  const solved =
+    targetLetters.length > 0 && placed.length === targetLetters.length && placed.map((t) => t.ch).join('') === word
+
+  const clearFlashTimer = () => {
+    if (flashTimer.current) clearTimeout(flashTimer.current)
+    flashTimer.current = null
+  }
+
+  const pickFromPool = (tile: LetterTile) => {
+    if (solved) return
+    const nextIds = [...placedIds, tile.id]
+    const nextPlaced = nextIds.flatMap((id) => {
+      const t = allTiles.find((x) => x.id === id)
+      return t ? [t] : []
+    })
+    setPlacedIds(nextIds)
+    if (nextPlaced.length === targetLetters.length) {
+      const guess = nextPlaced.map((t) => t.ch).join('')
+      if (guess === word) {
+        clearFlashTimer()
+        setWrongFlash(false)
+        playQuestionAudio({ audioUrl: block.audioUrl, audioText: word }, lang, rate)
+      } else {
+        clearFlashTimer()
+        setWrongFlash(true)
+        flashTimer.current = setTimeout(() => setWrongFlash(false), 900)
+      }
+    } else {
+      setWrongFlash(false)
+    }
+  }
+
+  const putBack = (idx: number) => {
+    if (solved) return
+    const tile = placed[idx]
+    if (!tile) return
+    clearFlashTimer()
+    setWrongFlash(false)
+    setPlacedIds(placedIds.filter((id) => id !== tile.id))
+  }
+
+  const reset = () => {
+    clearFlashTimer()
+    setWrongFlash(false)
+    setSeed((s) => s + 1)
+    setPlacedIds([])
+  }
+
+  const nextSlot = placed.length
+
+  return (
+    <div className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${solved ? 'border-teal-300 bg-teal-50/30' : wrongFlash ? 'border-red-200 bg-red-50/30' : 'border-violet-200'}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-violet-700">
+          <span aria-hidden>🧩</span> Сборка слова
+        </span>
+        {solved && (
+          <button
+            type="button"
+            onClick={reset}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-violet-200 bg-white px-3 py-1.5 text-xs font-black text-violet-700 transition hover:bg-violet-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Собрать заново
+          </button>
+        )}
+      </div>
+
+      {/* Подсказка: картинка + перевод (спойлеров нет — это подсказка к сборке) */}
+      <div className="flex flex-wrap items-center gap-3">
+        {block.imageUrl?.trim() && (
+          <img src={block.imageUrl} alt={block.hint || word} className="h-24 w-24 shrink-0 rounded-2xl border border-violet-100 bg-violet-50 object-cover" />
+        )}
+        {block.hint.trim() && (
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Соберите слово</div>
+            <div className="text-lg font-black leading-snug text-gray-900">{block.hint}</div>
+          </div>
+        )}
+      </div>
+
+      {/* Клеточки слова: клик по установленной букве возвращает её в пул */}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Клеточки слова">
+        {targetLetters.map((_, i) => {
+          const tile = i < nextSlot ? placed[i] : null
+          const isNext = i === nextSlot && !solved
+          if (tile) {
+            return (
+              <button
+                key={`slot-${i}`}
+                type="button"
+                onClick={() => putBack(i)}
+                disabled={solved}
+                title="Кликните, чтобы вернуть букву в пул"
+                aria-label={`Буква ${tile.ch} — вернуть в пул`}
+                className={`grid h-12 w-11 place-items-center rounded-xl border-2 text-xl font-black uppercase transition ${
+                  solved ? 'cursor-default border-teal-300 bg-teal-500 text-white' : 'cursor-pointer border-teal-200 bg-teal-50 text-gray-900 hover:border-red-300 hover:bg-red-50'
+                }`}
+              >
+                {tile.ch}
+              </button>
+            )
+          }
+          return (
+            <div
+              key={`slot-${i}`}
+              aria-hidden
+              className={`grid h-12 w-11 place-items-center rounded-xl border-2 border-dashed text-xl font-black ${
+                isNext ? 'border-teal-300 bg-teal-50/60 text-teal-400' : 'border-gray-200 bg-gray-50/60 text-gray-300'
+              }`}
+            >
+              ?
+            </div>
+          )
+        })}
+      </div>
+
+      {/* Пул перемешанных букв */}
+      <div className="flex min-h-[3.5rem] flex-wrap items-center gap-2 rounded-2xl bg-violet-50/70 p-3" aria-label="Пул букв">
+        {pool.length === 0 && !solved && (
+          <span className="text-xs font-semibold text-gray-400">{wrongFlash ? 'Не то слово — верните буквы и попробуйте ещё!' : 'Буквы закончились — проверьте порядок'}</span>
+        )}
+        {pool.map((tile) => (
+          <button
+            key={tile.id}
+            type="button"
+            onClick={() => pickFromPool(tile)}
+            disabled={solved}
+            aria-label={`Буква ${tile.ch}`}
+            className="grid h-12 w-11 cursor-pointer place-items-center rounded-xl border-2 border-violet-200 bg-white text-xl font-black uppercase text-gray-900 shadow-sm transition hover:-translate-y-0.5 hover:border-violet-400 hover:bg-violet-50 disabled:cursor-default disabled:opacity-40"
+          >
+            {tile.ch}
+          </button>
+        ))}
+      </div>
+
+      {/* Успех: зелёная галочка + озвучка */}
+      {solved && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3">
+          <Check className="h-5 w-5 shrink-0 text-teal-600" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-teal-900">Слово собрано верно!</div>
+            <div className="text-xs font-semibold text-teal-700">
+              {word}{block.hint.trim() ? ` — ${block.hint}` : ''}
+            </div>
+          </div>
+          <AudioChip audioUrl={block.audioUrl} text={word} lang={lang} rate={rate} />
+        </div>
+      )}
+
+      {!solved && <p className="text-xs font-semibold text-gray-400">Кликните буквы в нужном порядке. Ошиблись — кликните букву в слове, чтобы вернуть её.</p>}
+    </div>
+  )
+}
+
+// ── Блок «Бесконечный тренажер»: выбор тем → бесконечный цикл вопросов ─────────
+// Клик по варианту — мгновенная проверка (без «Проверить»/«Далее»), через
+// 0.6–1 с автоматически показывается следующий вопрос; вопросы кончились —
+// массив перемешивается заново. Внизу экрана — фиксированная статистика,
+// кнопка «Завершить тренировку» возвращает ученика к обычному виду урока.
+
+function shuffleItems(items: DrillItem[]): DrillItem[] {
+  const arr = [...items]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = arr[i]
+    arr[i] = arr[j]
+    arr[j] = tmp
+  }
+  return arr
+}
+
+const DRILL_BLANK_RE = /_{2,}|\.{3}|…/
+
+function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string; rate: number }) {
+  const answerable = useMemo(() => block.items.filter(drillItemAnswerable), [block.items])
+  const topics = useMemo(() => drillTopics(answerable), [answerable])
+
+  const [stage, setStage] = useState<'setup' | 'drill'>('setup')
+  const [selectedTopics, setSelectedTopics] = useState<Set<string>>(new Set())
+  const [queue, setQueue] = useState<DrillItem[]>([])
+  const [qIdx, setQIdx] = useState(0)
+  const [picked, setPicked] = useState<string | null>(null)
+  const [stats, setStats] = useState({ right: 0, wrong: 0 })
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    },
+    [],
+  )
+
+  if (answerable.length === 0) return null
+
+  const toggleTopic = (t: string) => {
+    setSelectedTopics((prev) => {
+      const next = new Set(prev)
+      if (next.has(t)) next.delete(t)
+      else next.add(t)
+      return next
+    })
+  }
+
+  const startDrill = () => {
+    const chosen = topics.length === 0 ? answerable : answerable.filter((it) => selectedTopics.has(it.topic.trim()))
+    setQueue(shuffleItems(chosen))
+    setQIdx(0)
+    setPicked(null)
+    setStats({ right: 0, wrong: 0 })
+    setStage('drill')
+  }
+
+  const finishDrill = () => {
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = null
+    setStage('setup')
+    setPicked(null)
+    setQIdx(0)
+  }
+
+  if (stage === 'setup') {
+    return (
+      <div className="space-y-3 rounded-3xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-50/80 to-white p-4 shadow-sm sm:p-5">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-yellow-800">
+            <span aria-hidden>⚡</span> Тренажер
+          </span>
+          <h3 className="font-black text-gray-900">{block.title.trim() || 'Бесконечный тренажер'}</h3>
+        </div>
+        <p className="text-sm font-semibold text-gray-500">
+          {topics.length > 0
+            ? 'Выберите одну или несколько тем — вопросы пойдут бесконечным циклом, пока вы не нажмёте «Завершить тренировку».'
+            : 'Темы не заданы — вопросы пойдут бесконечным циклом по всем карточкам, пока вы не нажмёте «Завершить тренировку».'}
+        </p>
+
+        {topics.length > 0 && (
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Темы тренировки">
+            {topics.map((t) => {
+              const on = selectedTopics.has(t)
+              return (
+                <button
+                  key={t}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleTopic(t)}
+                  className={`cursor-pointer rounded-full border-2 px-4 py-2 text-sm font-bold transition ${
+                    on ? 'border-teal-400 bg-teal-500 text-white shadow-sm' : 'border-[#EFECE6] bg-white text-gray-700 hover:border-teal-300 hover:bg-teal-50'
+                  }`}
+                >
+                  {t}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={startDrill}
+          disabled={topics.length > 0 && selectedTopics.size === 0}
+          className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-teal-500 py-3.5 text-sm font-black text-white transition hover:bg-teal-600 disabled:cursor-default disabled:opacity-40"
+        >
+          ⚡ Начать тренировку
+        </button>
+        {topics.length > 0 && selectedTopics.size === 0 && <p className="text-xs font-semibold text-gray-400">Выберите хотя бы одну тему</p>}
+      </div>
+    )
+  }
+
+  // ── Этап 2: бесконечный цикл вопросов ──
+  const safeIdx = Math.min(qIdx, Math.max(0, queue.length - 1))
+  const current = queue[safeIdx]
+  if (!current) {
+    // Страховка: очередь пуста — возвращаемся к выбору тем
+    return null
+  }
+
+  const answered = picked !== null
+  const pickedIsRight = picked !== null && picked === current.correct.trim()
+  const options = current.options.map((o) => o.trim()).filter(Boolean)
+
+  const advance = () => {
+    setPicked(null)
+    if (safeIdx + 1 >= queue.length) {
+      // Вопросы кончились — перемешиваем заново (бесконечный цикл);
+      // стараемся не показывать только что отвеченный вопрос первым
+      let next = shuffleItems(queue)
+      if (queue.length > 1 && next[0].id === current.id) next = shuffleItems(queue)
+      setQueue(next)
+      setQIdx(0)
+    } else {
+      setQIdx(safeIdx + 1)
+    }
+  }
+
+  const pick = (opt: string) => {
+    if (answered) return
+    setPicked(opt)
+    const right = opt === current.correct.trim()
+    setStats((s) => (right ? { ...s, right: s.right + 1 } : { ...s, wrong: s.wrong + 1 }))
+    // Никаких «Проверить»/«Далее»: через мгновение — следующий вопрос
+    timerRef.current = setTimeout(advance, right ? 650 : 1000)
+  }
+
+  // Предложение с пропуском: части до и после «___»
+  const parts = DRILL_BLANK_RE.test(current.sentence) ? current.sentence.split(DRILL_BLANK_RE) : [current.sentence, '']
+  const before = (parts[0] ?? '').trim()
+  const after = (parts.slice(1).join(' ') ?? '').trim()
+
+  return (
+    <>
+      <div className="space-y-4 rounded-3xl border-2 border-yellow-200 bg-gradient-to-b from-yellow-50/80 to-white p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-yellow-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-yellow-800">
+            <span aria-hidden>⚡</span> {block.title.trim() || 'Тренажер'} · вопрос {safeIdx + 1}
+          </span>
+          {current.topic.trim() && <span className="rounded-full border border-[#EFECE6] bg-white px-3 py-1 text-xs font-bold text-teal-700">{current.topic}</span>}
+        </div>
+
+        {/* Предложение с пропуском + вставленный ответ */}
+        <p className="text-lg font-black leading-relaxed text-gray-900">
+          {before}{' '}
+          <span
+            className={`inline-block min-w-[64px] rounded-lg border-2 px-2 py-0.5 text-center align-baseline ${
+              answered ? (pickedIsRight ? 'border-teal-300 bg-teal-50 text-teal-700' : 'border-teal-300 bg-teal-50 text-teal-700') : 'border-yellow-300 bg-white text-yellow-500'
+            }`}
+          >
+            {answered ? current.correct : '?'}
+          </span>{' '}
+          {after}
+        </p>
+
+        {/* Варианты ответа: клик — мгновенная проверка */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3" role="group" aria-label="Варианты ответа">
+          {options.map((opt) => {
+            const isCorrect = opt === current.correct.trim()
+            const isPicked = picked === opt
+            let style = 'border-orange-100 bg-white text-gray-800 hover:border-teal-300 hover:bg-teal-50'
+            if (answered) {
+              if (isCorrect) style = 'border-teal-400 bg-teal-500 text-white font-black shadow-sm'
+              else if (isPicked) style = 'border-red-400 bg-red-500 text-white shadow-sm'
+              else style = 'border-gray-100 bg-gray-50 text-gray-400 opacity-70'
+            }
+            return (
+              <button
+                key={opt}
+                type="button"
+                disabled={answered}
+                onClick={() => pick(opt)}
+                className={`cursor-pointer rounded-2xl border-2 px-4 py-3.5 text-center text-[15px] font-bold transition disabled:cursor-default ${style}`}
+              >
+                {opt}
+              </button>
+            )
+          })}
+        </div>
+
+        <p className="text-xs font-semibold text-gray-400">{answered ? (pickedIsRight ? 'Верно! Следующий вопрос…' : 'Ошибка — правильный ответ подсвечен. Следующий…') : 'Кликните вариант — проверка произойдёт сразу'}</p>
+      </div>
+
+      {/* Фиксированная панель статистики внизу экрана (только во время тренировки).
+          z-[45]: выше нижней навигации приложения (z-40) — на время тренировки
+          панель перекрывает её, «Завершить тренировку» возвращает обычный вид. */}
+      <div className="fixed inset-x-0 bottom-0 z-[45] border-t border-[#EFECE6] bg-white/95 shadow-[0_-4px_20px_rgba(0,0,0,0.08)] backdrop-blur-md">
+        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <div className="flex items-center gap-4 text-sm font-black">
+            <span className="text-teal-600" aria-live="polite">
+              Правильно: {stats.right}
+            </span>
+            <span className="text-red-500">Неправильно: {stats.wrong}</span>
+          </div>
+          <button
+            type="button"
+            onClick={finishDrill}
+            className="cursor-pointer rounded-full bg-gray-900 px-4 py-2 text-xs font-bold text-white transition hover:bg-gray-800"
+          >
+            Завершить тренировку
+          </button>
+        </div>
+      </div>
+    </>
+  )
+}
+
 /** Рендер массива блоков «эталона Gemini» + блокировка «Дальше» по тест-блокам */
 export function LessonContentView({
   blocks,
@@ -1011,6 +1454,10 @@ export function LessonContentView({
             return <ContentTableView key={block.id} block={block as TableLessonBlock} />
           case 'media':
             return <ContentMediaView key={block.id} block={block as MediaLessonBlock} lang={speechLang} rate={speechRate} />
+          case 'word_assembly':
+            return <WordAssemblyView key={block.id} block={block as WordAssemblyBlock} lang={speechLang} rate={speechRate} />
+          case 'infinite_drill':
+            return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
           default:
             return null
         }

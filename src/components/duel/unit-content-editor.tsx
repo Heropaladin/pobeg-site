@@ -40,6 +40,8 @@ import { api } from '@/lib/api'
 import { uploadLessonMedia, type MediaKind } from '@/lib/media'
 import {
   createLessonBlock,
+  drillItemAnswerable,
+  drillTopics,
   inlineQuestionAnswerable,
   lessonBlocksSummary,
   newInlineQuizQuestion,
@@ -47,6 +49,7 @@ import {
   quizAcceptedAnswers,
   stepsToContent,
   type ContentStep,
+  type DrillItem,
   type InlineQuizQuestion,
   type LessonBlock,
   type LessonBlockType,
@@ -85,11 +88,13 @@ import {
   Music,
   Pencil,
   Plus,
+  Puzzle,
   Table as TableIcon,
   Trash2,
   Type,
   UploadCloud,
   X,
+  Zap,
 } from 'lucide-react'
 
 // ── Палитра типов блоков («+ Добавить блок») ───────────────────────────────────
@@ -109,6 +114,8 @@ const BLOCK_PALETTE: {
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: <HelpCircle className="h-4 w-4" />, color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: <ImageIcon className="h-4 w-4" />, color: 'bg-rose-50 text-rose-600 border-rose-200' },
+  { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Пул перемешанных букв — ученик кликами собирает слово', icon: <Puzzle className="h-4 w-4" />, color: 'bg-violet-50 text-violet-600 border-violet-200' },
+  { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем, бесконечный цикл вопросов и живая статистика', icon: <Zap className="h-4 w-4" />, color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
 ]
 
 const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
@@ -118,6 +125,8 @@ const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
   quiz: '🎯 Тест (вопросы внутри блока)',
   table: '📊 Таблица',
   media: '🖼️ Медиа (Фото + Аудио)',
+  word_assembly: '🧩 Сборка слова из букв',
+  infinite_drill: '⚡ Бесконечный тренажер',
 }
 
 // Прилагательное языка курса для плейсхолдеров карточек слов
@@ -1320,6 +1329,249 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
   )
 }
 
+// ── Блок «Сборка слова из букв» (редактор учителя) ────────────────────────────────
+// Слово + подсказка/перевод + опциональная картинка + озвучка (AudioChip / MP3).
+// Ученик увидит пул перемешанных букв и соберёт слово кликами (см. blocks-view.tsx).
+function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'word_assembly' }> }) {
+  const imgUp = isUploading(`${block.id}:img`)
+  const audUp = isUploading(`${block.id}:aud`)
+  const adj = langAdj(courseName)
+  const letters = block.word.trim().length
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Целевое слово ({adj})</label>
+          <input
+            type="text"
+            value={block.word}
+            onChange={(e) => onUpdate({ ...block, word: e.target.value })}
+            placeholder="Например: gracias"
+            className="w-full rounded-xl border border-violet-200 bg-violet-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-[#00B49D] focus:bg-white"
+            aria-label="Целевое слово"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Подсказка / перевод</label>
+          <input
+            type="text"
+            value={block.hint}
+            onChange={(e) => onUpdate({ ...block, hint: e.target.value })}
+            placeholder="Например: Спасибо"
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Подсказка или перевод"
+          />
+        </div>
+      </div>
+
+      <p className="text-[11px] leading-snug text-gray-400">
+        Ученик увидит подсказку{block.imageUrl ? ' и картинку' : ''}, а буквы слова ({letters} {pluralRu(letters, ['буква', 'буквы', 'букв'])}) перемешаются в пул — собирать будет кликами, без drag-and-drop.
+      </p>
+
+      {/* Картинка-подсказка + озвучка: та же схема, что у карточек слов */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        {block.imageUrl ? (
+          <div className="relative inline-block">
+            <img src={block.imageUrl} alt={block.word || 'Картинка-подсказка'} className="h-20 w-auto rounded-xl border border-[#EFECE6] object-cover" />
+            <button
+              type="button"
+              onClick={() => onUpdate({ ...block, imageUrl: '' })}
+              className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1 text-white transition hover:bg-black"
+              aria-label="Убрать картинку"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+        <UploadBtn
+          kind="image"
+          label="+ Картинка"
+          doneLabel={block.imageUrl ? 'Сменить картинку' : '+ Картинка'}
+          uploading={imgUp}
+          onFile={(f) => uploadFile(f, 'image', (url) => onUpdate({ ...block, imageUrl: url }), `${block.id}:img`)}
+        />
+        <UploadBtn
+          kind="audio"
+          label="+ MP3 слова"
+          doneLabel={block.audioUrl ? 'MP3 ✓' : '+ MP3 слова'}
+          uploading={audUp}
+          onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }), `${block.id}:aud`)}
+        />
+        {(block.word.trim() || block.audioUrl) && (
+          <span className="flex items-center gap-1">
+            <AudioChip audioUrl={block.audioUrl} text={block.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+            {block.audioUrl && <AudioRemoveBtn onRemove={() => onUpdate({ ...block, audioUrl: '' })} />}
+          </span>
+        )}
+      </div>
+      <p className="text-[11px] text-gray-400">Без MP3 слово озвучится синтезом речи при правильной сборке.</p>
+    </div>
+  )
+}
+
+// ── Блок «Бесконечный тренажер» (редактор учителя) ─────────────────────────────
+// Список вопросов: предложение с пропуском «___», правильный ответ, варианты
+// через запятую и тема. Вопросы хранятся в items[] JSONB блока.
+
+// Ввод вариантов через запятую: держим черновик в локальном стейте, чтобы
+// запятая не «съедалась» парсингом на каждый клавиш (в JSON — массив)
+function DrillOptionsInput({ value, onCommit }: { value: string[]; onCommit: (v: string[]) => void }) {
+  const joined = value.join(', ')
+  const [draft, setDraft] = useState(joined)
+  const [synced, setSynced] = useState(joined)
+
+  // Внешнее изменение блока (дублирование/загрузка) — синхронизируем черновик
+  // прямо в рендере (паттерн React «регулировка состояния при смене пропсов»,
+  // без setState в эффектах)
+  if (joined !== synced) {
+    setSynced(joined)
+    setDraft(joined)
+  }
+
+  const handleChange = (text: string) => {
+    setDraft(text)
+    const parts = text
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    onCommit(parts)
+  }
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      onChange={(e) => handleChange(e.target.value)}
+      placeholder="am, is, are"
+      className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2 text-sm text-gray-700 outline-none transition focus:border-[#00B49D]"
+      aria-label="Варианты ответов через запятую"
+    />
+  )
+}
+
+// Карточка одного вопроса тренажёра (в стопке блока)
+function DrillItemCard({
+  item,
+  index,
+  onPatch,
+  onRemove,
+}: {
+  item: DrillItem
+  index: number
+  onPatch: (patch: Partial<DrillItem>) => void
+  onRemove: () => void
+}) {
+  const ok = drillItemAnswerable(item)
+  const blankOk = /_{2,}|\.{3}|…/.test(item.sentence)
+  return (
+    <div className={`space-y-2.5 rounded-2xl border p-3.5 transition ${ok ? 'border-yellow-200/80 bg-yellow-50/40' : 'border-[#EFECE6] bg-[#FAF6EC]/40'}`}>
+      <div className="flex items-center gap-2">
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-yellow-100 text-xs font-black text-yellow-700">{index + 1}</span>
+        <input
+          type="text"
+          value={item.topic}
+          onChange={(e) => onPatch({ topic: e.target.value })}
+          placeholder="Тема (например: Present Simple)"
+          className="w-40 rounded-full border border-[#EFECE6] bg-white px-3 py-1.5 text-xs font-bold text-teal-700 outline-none transition focus:border-[#00B49D] sm:w-56"
+          aria-label={`Тема вопроса ${index + 1}`}
+        />
+        <button
+          type="button"
+          onClick={onRemove}
+          className="ml-auto rounded-lg p-1.5 text-gray-400 transition hover:text-rose-500"
+          title="Удалить вопрос"
+          aria-label={`Удалить вопрос ${index + 1}`}
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      </div>
+
+      <input
+        type="text"
+        value={item.sentence}
+        onChange={(e) => onPatch({ sentence: e.target.value })}
+        placeholder="Предложение с пропуском, например: I ___ happy"
+        className={`w-full rounded-xl border bg-white px-3.5 py-2 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] ${blankOk ? 'border-[#00B49D]/40' : 'border-amber-300'}`}
+        aria-label={`Предложение вопроса ${index + 1}`}
+      />
+      {!blankOk && item.sentence.trim() && (
+        <p className="text-[11px] font-semibold text-amber-600">Отметьте пропуск тремя подчёркиваниями «___» — там ученик будет вставлять ответ.</p>
+      )}
+
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="space-y-1">
+          <label className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Правильный ответ</label>
+          <input
+            type="text"
+            value={item.correct}
+            onChange={(e) => onPatch({ correct: e.target.value })}
+            placeholder="Например: am"
+            className={`w-full rounded-xl border px-3.5 py-2 text-sm font-bold outline-none transition focus:border-[#00B49D] ${item.correct.trim() ? 'border-[#00B49D]/40 bg-[#E6F7F4]/30 text-gray-900' : 'border-[#EFECE6] bg-white text-gray-700'}`}
+            aria-label={`Правильный ответ вопроса ${index + 1}`}
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Варианты (через запятую)</label>
+          <DrillOptionsInput value={item.options} onCommit={(options) => onPatch({ options })} />
+        </div>
+      </div>
+
+      {!ok && (
+        <p className="text-[11px] font-semibold text-rose-500">
+          Вопрос не покажется ученику: нужны пропуск, правильный ответ и минимум 2 варианта (правильный — среди них).
+        </p>
+      )}
+    </div>
+  )
+}
+
+function InfiniteDrillBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'infinite_drill' }> }) {
+  const topics = drillTopics(block.items)
+  const answerable = block.items.filter(drillItemAnswerable).length
+  return (
+    <div className="space-y-3">
+      <input
+        type="text"
+        value={block.title}
+        onChange={(e) => onUpdate({ ...block, title: e.target.value })}
+        placeholder="Заголовок тренажёра (например: Тренажер: Времена)"
+        className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 px-3.5 py-2 text-sm font-bold text-gray-800 outline-none focus:border-[#00B49D]"
+        aria-label="Заголовок тренажёра"
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+          Вопросы — {block.items.length} {pluralRu(block.items.length, ['штука', 'штуки', 'штук'])} · тем: {topics.length || 0} · готовых к показу: {answerable}
+        </span>
+      </div>
+
+      <p className="text-[11px] leading-snug text-gray-400">
+        Ученик сначала выберет темы (собираются из поля «Тема»), затем тренажёр пойдёт бесконечным циклом: клик по варианту — сразу проверка, через мгновение — следующий вопрос. Завершить можно кнопкой под статистикой.
+      </p>
+
+      {block.items.map((item, idx) => (
+        <DrillItemCard
+          key={item.id}
+          item={item}
+          index={idx}
+          onPatch={(patch) => onUpdate({ ...block, items: block.items.map((x) => (x.id === item.id ? { ...x, ...patch } : x)) })}
+          onRemove={() => onUpdate({ ...block, items: block.items.filter((x) => x.id !== item.id) })}
+        />
+      ))}
+
+      <button
+        type="button"
+        onClick={() =>
+          onUpdate({ ...block, items: [...block.items, { id: uid('d'), sentence: '', correct: '', options: ['', '', ''], topic: block.items.at(-1)?.topic.trim() || '' }] })
+        }
+        className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+      >
+        <Plus className="h-3.5 w-3.5" /> Добавить вопрос
+      </button>
+    </div>
+  )
+}
+
 // ── Перетаскиваемая плашка шага (dnd-kit) с переименованием ────────────────────
 
 function SortableStepPill({
@@ -1943,6 +2195,8 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       {block.type === 'quiz' && <QuizBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'table' && <TableBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'media' && <MediaBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                      {block.type === 'word_assembly' && <WordAssemblyBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                      {block.type === 'infinite_drill' && <InfiniteDrillBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                     </SortableBlockCard>
 
                     <div className="flex justify-center py-0.5">
