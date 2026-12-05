@@ -68,6 +68,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import {
   AlertCircle,
+  ArrowLeft,
   BookOpen,
   Bold,
   Check,
@@ -103,7 +104,7 @@ const BLOCK_PALETTE: {
 }[] = [
   { type: 'text', variant: 'standard', title: 'Текст / Теория', desc: 'Абзац с форматированием и озвучкой', icon: <Type className="h-4 w-4" />, color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: <AlertCircle className="h-4 w-4" />, color: 'bg-orange-50 text-orange-600 border-orange-200' },
-  { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы со спойлером', icon: <Layers className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
+  { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: <Layers className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Слово, транскрипция, фото, аудио и спойлер', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: <HelpCircle className="h-4 w-4" />, color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
@@ -252,6 +253,23 @@ function UploadBtn({ kind, label, doneLabel, uploading, onFile, icon, className 
   )
 }
 
+// ── Кнопка удаления загруженного аудио (треугольный крестик рядом с 🔊) ────────
+// Показывается, когда у блока/слова/вопроса есть свой MP3: один клик убирает
+// ссылку из блока (озвучка падает обратно на синтез речи).
+function AudioRemoveBtn({ onRemove }: { onRemove: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onRemove}
+      title="Удалить аудиофайл (озвучка вернётся к синтезу речи)"
+      aria-label="Удалить аудиофайл"
+      className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-rose-50 text-rose-500 transition hover:bg-rose-100 hover:text-rose-600"
+    >
+      <Trash2 className="h-3.5 w-3.5" aria-hidden />
+    </button>
+  )
+}
+
 // ── Меню выбора типа блока (инлайн, между блоками) ─────────────────────────────
 
 function BlockPickerMenu({ onSelect, onClose }: { onSelect: (type: LessonBlockType, variant?: 'standard' | 'callout') => void; onClose: () => void }) {
@@ -384,7 +402,10 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError 
             className="w-48 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/50 px-3 py-1.5 text-xs outline-none transition focus:border-[#00B49D] focus:bg-white sm:w-60"
           />
           {(block.audioText.trim() || block.audioUrl) && (
-            <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang="en-US" rate={0.9} onFileError={onAudioError} />
+            <span className="flex items-center gap-1">
+              <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang="en-US" rate={0.9} onFileError={onAudioError} />
+              {block.audioUrl && <AudioRemoveBtn onRemove={() => onUpdate({ ...block, audioUrl: '' })} />}
+            </span>
           )}
           <UploadBtn
             kind="audio"
@@ -454,7 +475,7 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
 
           <div className="space-y-2 pl-2 sm:pl-4">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Примеры с озвучкой и спойлером перевода</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Примеры с озвучкой и переводом (без спойлера — перевод виден сразу)</span>
               <button
                 type="button"
                 onClick={() => {
@@ -509,10 +530,25 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                       next[bIdx] = { ...item, examples: nextEx }
                       onUpdate({ ...block, items: next })
                     }}
-                    placeholder="Перевод (скроется под спойлером)"
+                    placeholder="Перевод (виден ученику сразу)"
                     className="min-w-[140px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-600 outline-none focus:border-[#00B49D]"
                   />
-                  {(ex.en.trim() || ex.audioUrl) && <AudioChip audioUrl={ex.audioUrl} text={ex.en || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
+                  {(ex.en.trim() || ex.audioUrl) && (
+                    <span className="flex items-center gap-1">
+                      <AudioChip audioUrl={ex.audioUrl} text={ex.en || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+                      {ex.audioUrl && (
+                        <AudioRemoveBtn
+                          onRemove={() => {
+                            const next = [...block.items]
+                            const nextEx = [...item.examples]
+                            nextEx[exIdx] = { ...ex, audioUrl: '' }
+                            next[bIdx] = { ...item, examples: nextEx }
+                            onUpdate({ ...block, items: next })
+                          }}
+                        />
+                      )}
+                    </span>
+                  )}
                   <UploadBtn
                     kind="audio"
                     label="MP3"
@@ -605,7 +641,20 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
                   placeholder="[транскрипция]"
                   className="w-28 rounded-xl border border-[#EFECE6] bg-white px-2.5 py-1.5 font-mono text-xs text-gray-500 outline-none focus:border-[#00B49D]"
                 />
-                {(w.word.trim() || w.audioUrl) && <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
+                {(w.word.trim() || w.audioUrl) && (
+                  <span className="flex items-center gap-1">
+                    <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+                    {w.audioUrl && (
+                      <AudioRemoveBtn
+                        onRemove={() => {
+                          const next = [...block.words]
+                          next[wIdx] = { ...w, audioUrl: '' }
+                          onUpdate({ ...block, words: next })
+                        }}
+                      />
+                    )}
+                  </span>
+                )}
               </div>
 
               <input
@@ -720,6 +769,271 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
 // ── Блок «Тест»: инлайн-редактор вопросов (без модалок и банка вопросов) ──────
 // Вопросы хранятся прямо в JSONB блока (questions[]), каждый — карточка в стопке:
 // тип «Выбор варианта» (радио-кружок у правильного) или «Ввод текста» (перевод).
+// Отдельно редактируются штрафные вопросы (penaltyQuestions) — их ученик проходит при ошибке.
+
+// ── Карточка редактора вопроса (используется и для обычных, и для штрафных) ────
+interface QuestionEditorCardProps {
+  question: InlineQuizQuestion
+  index: number
+  open: boolean
+  onToggle: () => void
+  onPatch: (patch: Partial<InlineQuizQuestion>) => void
+  onRemove: () => void
+  uploadFile: BlockCardProps['uploadFile']
+  isUploading: BlockCardProps['isUploading']
+  speechLang: string
+  onAudioError: () => void
+  penalty?: boolean
+}
+
+function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRemove, uploadFile, isUploading, speechLang, onAudioError, penalty }: QuestionEditorCardProps) {
+  const imgUp = isUploading(`${q.id}:img`)
+  const audUp = isUploading(`${q.id}:aud`)
+
+  // Переименование варианта: если это был отмеченный правильный — правильный едет вместе с текстом
+  const renameOption = (oIdx: number, text: string) => {
+    const old = q.options[oIdx] ?? ''
+    const options = q.options.map((o, i) => (i === oIdx ? text : o))
+    const correctAnswer = q.correctAnswer.trim() === old.trim() ? text : q.correctAnswer
+    onPatch({ options, correctAnswer })
+  }
+
+  return (
+    <div className={`rounded-2xl border transition ${open ? 'border-[#00B49D]/50 bg-white shadow-sm' : penalty ? 'border-rose-200/70 bg-rose-50/30' : 'border-[#EFECE6] bg-[#FAF6EC]/40'}`}>
+      {/* Сложенная карточка: номер, тип, текст вопроса, развернуть / удалить */}
+      <div className="flex items-center gap-2 px-3 py-2.5">
+        <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-black ${open ? 'bg-[#00B49D] text-white' : penalty ? 'bg-rose-100 text-rose-600' : 'bg-[#E6F7F4] text-[#009682]'}`}>
+          {index + 1}
+        </span>
+        {penalty && (
+          <span className="shrink-0 rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-rose-600">⚠ Штрафной</span>
+        )}
+        <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${q.type === 'input' ? 'bg-sky-50 text-sky-600' : 'bg-amber-50 text-amber-600'}`}>
+          {q.type === 'input' ? '⌨ Ввод' : '☑ Варианты'}
+        </span>
+        <button
+          type="button"
+          onClick={onToggle}
+          className="min-w-0 flex-1 truncate text-left text-sm font-bold text-gray-700 transition hover:text-gray-900"
+          aria-expanded={open}
+        >
+          {q.text.trim() || <span className="font-normal italic text-gray-400">Без текста вопроса…</span>}
+        </button>
+        <button
+          type="button"
+          onClick={onToggle}
+          className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-[#009682]"
+          title={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
+          aria-label={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
+        >
+          {open ? <ChevronUp className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
+        </button>
+        <button
+          type="button"
+          onClick={onRemove}
+          className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-rose-500"
+          title="Удалить вопрос"
+          aria-label={`Удалить вопрос ${index + 1}`}
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      </div>
+
+      {open && (
+        <div className="space-y-3 border-t border-[#EFECE6] p-3.5">
+          {/* Тип вопроса: табы прямо в карточке */}
+          <div className="inline-flex rounded-full bg-[#FAF6EC] p-1" role="tablist" aria-label="Тип вопроса">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={q.type === 'multiple_choice'}
+              onClick={() => {
+                if (q.type === 'multiple_choice') return
+                const options = q.options.length >= 2 ? q.options : [...q.options, '', ''].slice(0, 2)
+                onPatch({ type: 'multiple_choice', options })
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'multiple_choice' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+            >
+              ☑ Выбор варианта
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={q.type === 'input'}
+              onClick={() => onPatch({ type: 'input' })}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'input' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+            >
+              ⌨ Ввод текста
+            </button>
+          </div>
+
+          {/* Текст вопроса */}
+          <input
+            type="text"
+            value={q.text}
+            onChange={(e) => onPatch({ text: e.target.value })}
+            placeholder={q.type === 'input' ? 'Например: Переведи: Я дома' : 'Например: Выберите правильный вариант'}
+            className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
+            aria-label={`Текст вопроса ${index + 1}`}
+          />
+
+          {/* Варианты: радио-кружок правильного + крестик удаления */}
+          {q.type === 'multiple_choice' && (
+            <div className="space-y-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Варианты ответа (отметьте правильный кружком слева)</span>
+              {q.options.map((opt, oIdx) => {
+                const isCorrect = opt.trim() !== '' && q.correctAnswer.trim() === opt.trim()
+                return (
+                  <div key={oIdx} className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onPatch({ correctAnswer: opt })}
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${isCorrect ? 'border-[#00B49D] bg-[#00B49D] text-white' : 'border-gray-300 bg-white hover:border-[#00B49D]'}`}
+                      title="Отметить как правильный ответ"
+                      aria-label={isCorrect ? 'Правильный ответ' : 'Отметить как правильный'}
+                      aria-pressed={isCorrect}
+                    >
+                      {isCorrect && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                    <input
+                      type="text"
+                      value={opt}
+                      onChange={(e) => renameOption(oIdx, e.target.value)}
+                      placeholder={`Вариант ${oIdx + 1}`}
+                      className={`flex-1 rounded-xl border px-3.5 py-2 text-sm outline-none transition ${isCorrect ? 'border-[#00B49D] bg-[#E6F7F4]/40 font-bold text-gray-900' : 'border-[#EFECE6] bg-white text-gray-700'}`}
+                      aria-label={`Вариант ${oIdx + 1} вопроса ${index + 1}`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (q.options.length <= 2) return
+                        const removed = q.options[oIdx] ?? ''
+                        const options = q.options.filter((_, i) => i !== oIdx)
+                        const correctAnswer = q.correctAnswer.trim() === removed.trim() ? '' : q.correctAnswer
+                        onPatch({ options, correctAnswer })
+                      }}
+                      className="p-1.5 text-gray-400 transition hover:text-rose-500 disabled:opacity-30"
+                      disabled={q.options.length <= 2}
+                      aria-label="Удалить вариант"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                )
+              })}
+              <button
+                type="button"
+                onClick={() => onPatch({ options: [...q.options, ''] })}
+                className="rounded-full bg-[#E6F7F4] px-3 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+              >
+                + Добавить вариант
+              </button>
+            </div>
+          )}
+
+          {/* Правильный ответ для ввода текста: несколько вариантов через запятую или черту */}
+          {q.type === 'input' && (
+            <div className="space-y-1.5">
+              <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
+                Правильный ответ (несколько вариантов — через запятую или черту)
+              </span>
+              <input
+                type="text"
+                value={q.correctAnswer}
+                onChange={(e) => onPatch({ correctAnswer: e.target.value })}
+                placeholder="Например: I am at home, I'm at home"
+                className="w-full rounded-xl border border-[#00B49D]/30 bg-[#E6F7F4]/30 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
+                aria-label={`Правильный ответ вопроса ${index + 1}`}
+              />
+              {quizAcceptedAnswers(q).length > 1 && (
+                <p className="text-[11px] text-gray-400">
+                  Засчитается любой из вариантов: {quizAcceptedAnswers(q).slice(0, 4).map((a) => `«${a}»`).join(', ')}{quizAcceptedAnswers(q).length > 4 ? '…' : ''}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Подсказка + объяснение (необязательные) */}
+          <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+            <div className="space-y-1.5 rounded-xl border border-amber-200/70 bg-amber-50/70 p-3">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
+                <span aria-hidden>💡</span> Подсказка под спойлером
+              </label>
+              <input
+                type="text"
+                value={q.hint}
+                onChange={(e) => onPatch({ hint: e.target.value })}
+                placeholder="Если ученик забыл — увидит при клике…"
+                className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-amber-400"
+                aria-label={`Подсказка вопроса ${index + 1}`}
+              />
+            </div>
+            <div className="space-y-1.5 rounded-xl border border-[#00B49D]/20 bg-[#E6F7F4]/50 p-3">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-[#007A6A]">
+                <span aria-hidden>✅</span> Объяснение после ответа
+              </label>
+              <input
+                type="text"
+                value={q.explanation}
+                onChange={(e) => onPatch({ explanation: e.target.value })}
+                placeholder="Почему ответ правильный…"
+                className="w-full rounded-lg border border-[#00B49D]/30 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-[#00B49D]"
+                aria-label={`Объяснение вопроса ${index + 1}`}
+              />
+            </div>
+          </div>
+
+          {/* Картинка и озвучка вопроса (Supabase Storage → publicUrl) */}
+          <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+            <UploadBtn
+              kind="image"
+              label="+ Картинка"
+              doneLabel={q.imageUrl ? 'Сменить картинку' : '+ Картинка'}
+              uploading={imgUp}
+              onFile={(f) => uploadFile(f, 'image', (url) => onPatch({ imageUrl: url }), `${q.id}:img`)}
+            />
+            <UploadBtn
+              kind="audio"
+              label="+ MP3"
+              doneLabel={q.audioUrl ? 'MP3 ✓' : '+ MP3'}
+              uploading={audUp}
+              onFile={(f) => uploadFile(f, 'audio', (url) => onPatch({ audioUrl: url }), `${q.id}:aud`)}
+            />
+            <input
+              type="text"
+              value={q.audioText}
+              onChange={(e) => onPatch({ audioText: e.target.value })}
+              placeholder="Текст для озвучки (если нет MP3)…"
+              className="min-w-[180px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-xs outline-none focus:border-[#00B49D]"
+              aria-label={`Озвучка вопроса ${index + 1}`}
+            />
+            {(q.audioText.trim() || q.audioUrl) && (
+              <span className="flex items-center gap-1">
+                <AudioChip audioUrl={q.audioUrl} text={q.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+                {q.audioUrl && <AudioRemoveBtn onRemove={() => onPatch({ audioUrl: '' })} />}
+              </span>
+            )}
+            {q.imageUrl && (
+              <div className="relative inline-block w-full max-w-xs">
+                {/* Прямая ссылка Supabase Storage — NOT blob:, NOT base64 */}
+                <img src={q.imageUrl} alt="Иллюстрация вопроса" className="h-24 w-auto rounded-xl border border-[#EFECE6] object-cover" />
+                <button
+                  type="button"
+                  onClick={() => onPatch({ imageUrl: '' })}
+                  className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1 text-white transition hover:bg-black"
+                  aria-label="Убрать картинку"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
   // Развёрнутые карточки вопросов: новые добавляются сразу развёрнутыми
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(block.questions.map((q) => q.id)))
@@ -733,38 +1047,25 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, o
     })
   }
 
-  const updateQuestion = (qId: string, patch: Partial<InlineQuizQuestion>) => {
-    onUpdate({ ...block, questions: block.questions.map((q) => (q.id === qId ? { ...q, ...patch } : q)) })
-  }
+  const addExpand = (qId: string) => setExpandedIds((prev) => new Set(prev).add(qId))
 
   const addQuestion = (type: QuizQuestionType) => {
     const q = newInlineQuizQuestion(type)
     onUpdate({ ...block, questions: [...block.questions, q] })
-    setExpandedIds((prev) => new Set(prev).add(q.id))
+    addExpand(q.id)
   }
 
-  const removeQuestion = (qId: string) => {
-    onUpdate({ ...block, questions: block.questions.filter((q) => q.id !== qId) })
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      next.delete(qId)
-      return next
-    })
-  }
-
-  // Переименование варианта: если это был отмеченный правильный — правильный едет вместе с текстом
-  const renameOption = (q: InlineQuizQuestion, oIdx: number, text: string) => {
-    const old = q.options[oIdx] ?? ''
-    const options = q.options.map((o, i) => (i === oIdx ? text : o))
-    const correctAnswer = q.correctAnswer.trim() === old.trim() ? text : q.correctAnswer
-    updateQuestion(q.id, { options, correctAnswer })
+  const addPenalty = (type: QuizQuestionType) => {
+    const q = newInlineQuizQuestion(type)
+    onUpdate({ ...block, penaltyQuestions: [...block.penaltyQuestions, q] })
+    addExpand(q.id)
   }
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
-          Вопросы теста — {block.questions.length} {pluralRu(block.questions.length, ['штука', 'штуки', 'штук'])} · редактируются прямо здесь
+          Вопросы теста — {block.questions.length} {pluralRu(block.questions.length, ['штука', 'штуки', 'штук'])} · ученик проходит их по одному, не стопкой
         </span>
       </div>
 
@@ -775,237 +1076,24 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, o
         </div>
       )}
 
-      {block.questions.map((q, qIdx) => {
-        const open = expandedIds.has(q.id)
-        const imgUp = isUploading(`${q.id}:img`)
-        const audUp = isUploading(`${q.id}:aud`)
-        return (
-          <div key={q.id} className={`rounded-2xl border transition ${open ? 'border-[#00B49D]/50 bg-white shadow-sm' : 'border-[#EFECE6] bg-[#FAF6EC]/40'}`}>
-            {/* Сложенная карточка: номер, тип, текст вопроса, развернуть / удалить */}
-            <div className="flex items-center gap-2 px-3 py-2.5">
-              <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-black ${open ? 'bg-[#00B49D] text-white' : 'bg-[#E6F7F4] text-[#009682]'}`}>
-                {qIdx + 1}
-              </span>
-              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black uppercase tracking-wide ${q.type === 'input' ? 'bg-sky-50 text-sky-600' : 'bg-amber-50 text-amber-600'}`}>
-                {q.type === 'input' ? '⌨ Ввод' : '☑ Варианты'}
-              </span>
-              <button
-                type="button"
-                onClick={() => toggleExpand(q.id)}
-                className="min-w-0 flex-1 truncate text-left text-sm font-bold text-gray-700 transition hover:text-gray-900"
-                aria-expanded={open}
-              >
-                {q.text.trim() || <span className="font-normal italic text-gray-400">Без текста вопроса…</span>}
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleExpand(q.id)}
-                className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-[#009682]"
-                title={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
-                aria-label={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
-              >
-                {open ? <ChevronUp className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => removeQuestion(q.id)}
-                className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-rose-500"
-                title="Удалить вопрос"
-                aria-label={`Удалить вопрос ${qIdx + 1}`}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
-
-            {open && (
-              <div className="space-y-3 border-t border-[#EFECE6] p-3.5">
-                {/* Тип вопроса: табы прямо в карточке */}
-                <div className="inline-flex rounded-full bg-[#FAF6EC] p-1" role="tablist" aria-label="Тип вопроса">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={q.type === 'multiple_choice'}
-                    onClick={() => {
-                      if (q.type === 'multiple_choice') return
-                      const options = q.options.length >= 2 ? q.options : [...q.options, '', ''].slice(0, 2)
-                      updateQuestion(q.id, { type: 'multiple_choice', options })
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'multiple_choice' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
-                  >
-                    ☑ Выбор варианта
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={q.type === 'input'}
-                    onClick={() => updateQuestion(q.id, { type: 'input' })}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'input' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
-                  >
-                    ⌨ Ввод текста
-                  </button>
-                </div>
-
-                {/* Текст вопроса */}
-                <input
-                  type="text"
-                  value={q.text}
-                  onChange={(e) => updateQuestion(q.id, { text: e.target.value })}
-                  placeholder={q.type === 'input' ? 'Например: Переведи: Я дома' : 'Например: Выберите правильный вариант'}
-                  className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
-                  aria-label={`Текст вопроса ${qIdx + 1}`}
-                />
-
-                {/* Варианты: радио-кружок правильного + крестик удаления */}
-                {q.type === 'multiple_choice' && (
-                  <div className="space-y-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Варианты ответа (отметьте правильный кружком слева)</span>
-                    {q.options.map((opt, oIdx) => {
-                      const isCorrect = opt.trim() !== '' && q.correctAnswer.trim() === opt.trim()
-                      return (
-                        <div key={oIdx} className="flex items-center gap-2.5">
-                          <button
-                            type="button"
-                            onClick={() => updateQuestion(q.id, { correctAnswer: opt })}
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 transition ${isCorrect ? 'border-[#00B49D] bg-[#00B49D] text-white' : 'border-gray-300 bg-white hover:border-[#00B49D]'}`}
-                            title="Отметить как правильный ответ"
-                            aria-label={isCorrect ? 'Правильный ответ' : 'Отметить как правильный'}
-                            aria-pressed={isCorrect}
-                          >
-                            {isCorrect && <Check className="h-3.5 w-3.5" />}
-                          </button>
-                          <input
-                            type="text"
-                            value={opt}
-                            onChange={(e) => renameOption(q, oIdx, e.target.value)}
-                            placeholder={`Вариант ${oIdx + 1}`}
-                            className={`flex-1 rounded-xl border px-3.5 py-2 text-sm outline-none transition ${isCorrect ? 'border-[#00B49D] bg-[#E6F7F4]/40 font-bold text-gray-900' : 'border-[#EFECE6] bg-white text-gray-700'}`}
-                            aria-label={`Вариант ${oIdx + 1} вопроса ${qIdx + 1}`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (q.options.length <= 2) return
-                              const removed = q.options[oIdx] ?? ''
-                              const options = q.options.filter((_, i) => i !== oIdx)
-                              const correctAnswer = q.correctAnswer.trim() === removed.trim() ? '' : q.correctAnswer
-                              updateQuestion(q.id, { options, correctAnswer })
-                            }}
-                            className="p-1.5 text-gray-400 transition hover:text-rose-500 disabled:opacity-30"
-                            disabled={q.options.length <= 2}
-                            aria-label="Удалить вариант"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        </div>
-                      )
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => updateQuestion(q.id, { options: [...q.options, ''] })}
-                      className="rounded-full bg-[#E6F7F4] px-3 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
-                    >
-                      + Добавить вариант
-                    </button>
-                  </div>
-                )}
-
-                {/* Правильный ответ для ввода текста: несколько вариантов через запятую или черту */}
-                {q.type === 'input' && (
-                  <div className="space-y-1.5">
-                    <span className="text-xs font-bold uppercase tracking-wider text-gray-400">
-                      Правильный ответ (несколько вариантов — через запятую или черту)
-                    </span>
-                    <input
-                      type="text"
-                      value={q.correctAnswer}
-                      onChange={(e) => updateQuestion(q.id, { correctAnswer: e.target.value })}
-                      placeholder="Например: I am at home, I'm at home"
-                      className="w-full rounded-xl border border-[#00B49D]/30 bg-[#E6F7F4]/30 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
-                      aria-label={`Правильный ответ вопроса ${qIdx + 1}`}
-                    />
-                    {quizAcceptedAnswers(q).length > 1 && (
-                      <p className="text-[11px] text-gray-400">
-                        Засчитается любой из вариантов: {quizAcceptedAnswers(q).slice(0, 4).map((a) => `«${a}»`).join(', ')}{quizAcceptedAnswers(q).length > 4 ? '…' : ''}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Подсказка + объяснение (необязательные) */}
-                <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-                  <div className="space-y-1.5 rounded-xl border border-amber-200/70 bg-amber-50/70 p-3">
-                    <label className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
-                      <span aria-hidden>💡</span> Подсказка под спойлером
-                    </label>
-                    <input
-                      type="text"
-                      value={q.hint}
-                      onChange={(e) => updateQuestion(q.id, { hint: e.target.value })}
-                      placeholder="Если ученик забыл — увидит при клике…"
-                      className="w-full rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-amber-400"
-                      aria-label={`Подсказка вопроса ${qIdx + 1}`}
-                    />
-                  </div>
-                  <div className="space-y-1.5 rounded-xl border border-[#00B49D]/20 bg-[#E6F7F4]/50 p-3">
-                    <label className="flex items-center gap-1.5 text-xs font-bold text-[#007A6A]">
-                      <span aria-hidden>✅</span> Объяснение после ответа
-                    </label>
-                    <input
-                      type="text"
-                      value={q.explanation}
-                      onChange={(e) => updateQuestion(q.id, { explanation: e.target.value })}
-                      placeholder="Почему ответ правильный…"
-                      className="w-full rounded-lg border border-[#00B49D]/30 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-[#00B49D]"
-                      aria-label={`Объяснение вопроса ${qIdx + 1}`}
-                    />
-                  </div>
-                </div>
-
-                {/* Картинка и озвучка вопроса (Supabase Storage → publicUrl) */}
-                <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
-                  <UploadBtn
-                    kind="image"
-                    label="+ Картинка"
-                    doneLabel={q.imageUrl ? 'Сменить картинку' : '+ Картинка'}
-                    uploading={imgUp}
-                    onFile={(f) => uploadFile(f, 'image', (url) => updateQuestion(q.id, { imageUrl: url }), `${q.id}:img`)}
-                  />
-                  <UploadBtn
-                    kind="audio"
-                    label="+ MP3"
-                    doneLabel={q.audioUrl ? 'MP3 ✓' : '+ MP3'}
-                    uploading={audUp}
-                    onFile={(f) => uploadFile(f, 'audio', (url) => updateQuestion(q.id, { audioUrl: url }), `${q.id}:aud`)}
-                  />
-                  <input
-                    type="text"
-                    value={q.audioText}
-                    onChange={(e) => updateQuestion(q.id, { audioText: e.target.value })}
-                    placeholder="Текст для озвучки (если нет MP3)…"
-                    className="min-w-[180px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-xs outline-none focus:border-[#00B49D]"
-                    aria-label={`Озвучка вопроса ${qIdx + 1}`}
-                  />
-                  {(q.audioText.trim() || q.audioUrl) && <AudioChip audioUrl={q.audioUrl} text={q.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
-                  {q.imageUrl && (
-                    <div className="relative inline-block w-full max-w-xs">
-                      {/* Прямая ссылка Supabase Storage — NOT blob:, NOT base64 */}
-                      <img src={q.imageUrl} alt="Иллюстрация вопроса" className="h-24 w-auto rounded-xl border border-[#EFECE6] object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => updateQuestion(q.id, { imageUrl: '' })}
-                        className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1 text-white transition hover:bg-black"
-                        aria-label="Убрать картинку"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        )
-      })}
+      {block.questions.map((q, qIdx) => (
+        <QuestionEditorCard
+          key={q.id}
+          question={q}
+          index={qIdx}
+          open={expandedIds.has(q.id)}
+          onToggle={() => toggleExpand(q.id)}
+          onPatch={(patch) => onUpdate({ ...block, questions: block.questions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) })}
+          onRemove={() => {
+            onUpdate({ ...block, questions: block.questions.filter((x) => x.id !== q.id) })
+            toggleExpand(q.id)
+          }}
+          uploadFile={uploadFile}
+          isUploading={isUploading}
+          speechLang={speechLang}
+          onAudioError={onAudioError}
+        />
+      ))}
 
       {/* Добавление вопроса — прямо внутри блока, никаких модалок */}
       <button
@@ -1015,6 +1103,61 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, o
       >
         <Plus className="h-3.5 w-3.5" /> Добавить вопрос
       </button>
+
+      {/* ── Штрафные вопросы: показываются ученику после ошибки ── */}
+      <div className="rounded-2xl border border-rose-200/80 bg-rose-50/50 p-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 text-sm font-extrabold text-rose-700">
+              <span aria-hidden>⚠️</span> Штрафные вопросы ({block.penaltyQuestions.length})
+            </div>
+            <p className="mt-0.5 text-xs leading-snug text-gray-500">
+              Если ученик ошибётся в вопросе теста, ему придётся пройти эти дополнительные вопросы, прежде чем тест продолжится. Каждый штрафной показывается один раз за попытку.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => addPenalty('multiple_choice')}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Штрафной: выбор
+            </button>
+            <button
+              type="button"
+              onClick={() => addPenalty('input')}
+              className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+            >
+              <Plus className="h-3.5 w-3.5" /> Штрафной: ввод
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 space-y-3">
+          {block.penaltyQuestions.length === 0 && (
+            <p className="text-xs italic text-gray-400">Штрафных вопросов пока нет — при ошибке ученик просто попробует ещё раз.</p>
+          )}
+          {block.penaltyQuestions.map((q, qIdx) => (
+            <QuestionEditorCard
+              key={q.id}
+              question={q}
+              index={qIdx}
+              open={expandedIds.has(q.id)}
+              onToggle={() => toggleExpand(q.id)}
+              onPatch={(patch) => onUpdate({ ...block, penaltyQuestions: block.penaltyQuestions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) })}
+              onRemove={() => {
+                onUpdate({ ...block, penaltyQuestions: block.penaltyQuestions.filter((x) => x.id !== q.id) })
+                toggleExpand(q.id)
+              }}
+              uploadFile={uploadFile}
+              isUploading={isUploading}
+              speechLang={speechLang}
+              onAudioError={onAudioError}
+              penalty
+            />
+          ))}
+        </div>
+      </div>
     </div>
   )
 }
@@ -1158,7 +1301,12 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
             placeholder="Текст аудиодорожки…"
             className="flex-1 rounded-xl border border-[#EFECE6] px-3.5 py-2 text-sm outline-none focus:border-[#00B49D]"
           />
-          {(block.audioText.trim() || block.audioUrl) && <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
+          {(block.audioText.trim() || block.audioUrl) && (
+            <span className="flex items-center gap-1">
+              <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+              {block.audioUrl && <AudioRemoveBtn onRemove={() => onUpdate({ ...block, audioUrl: '' })} />}
+            </span>
+          )}
           <UploadBtn
             kind="audio"
             label="MP3"
@@ -1464,14 +1612,22 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   // uploadKey — ключ из isUploading() на месте вызова: пока файл едет, кнопка
   // загрузки показывает спиннер (раньше ключи не совпадали и спиннер не был виден,
   // из-за чего клик по динамику до конца загрузки слышал старый звук/синтез).
+  // permanent=false — файл в рантайм-хранилище сервера: честно предупреждаем,
+  // что без ключей Supabase в Render файлы пропадут при следующем деплое.
   const uploadFile = useCallback(
     (file: File, kind: MediaKind, done: (url: string) => void, uploadKey?: string) => {
       const key = uploadKey || `${file.name}:${file.size}:${Date.now()}`
       setUploadKeys((prev) => ({ ...prev, [key]: true }))
       uploadLessonMedia(file, kind)
-        .then(({ url, where }) => {
+        .then(({ url, where, permanent }) => {
           done(url)
-          showToast(where === 'supabase' ? 'Файл загружен в Supabase Storage' : 'Файл загружен (серверное хранилище)')
+          showToast(
+            where === 'supabase'
+              ? 'Файл загружен в Supabase Storage'
+              : permanent
+                ? 'Файл загружен (серверное хранилище)'
+                : 'Файл загружен (временное хранилище сервера — добавьте ключи Supabase в Render)',
+          )
         })
         .catch((e: unknown) => showToast(e instanceof Error ? e.message : 'Не удалось загрузить файл'))
         .finally(() => {
@@ -1487,8 +1643,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const isUploading = (key: string) => Boolean(uploadKeys[key])
 
   // ── Сохранение: ВЕСЬ юнит (шаги + блоки) в Unit.content (JSONB) ──
-  const handleSave = useCallback(async () => {
-    if (!content || !unit) return
+  // Возвращает успех — «Сохранить и выйти» знает, можно ли закрывать редактор.
+  const handleSave = useCallback(async (): Promise<boolean> => {
+    if (!content || !unit) return false
     setSaving(true)
     try {
       await api.saveUnitContent(unitId, content)
@@ -1500,8 +1657,10 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
       }
       setDirty(false)
       showToast('Юнит сохранён в базу данных!')
+      return true
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Не удалось сохранить юнит')
+      return false
     } finally {
       setSaving(false)
     }
@@ -1536,6 +1695,13 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const tryExit = () => {
     if (dirty) setConfirmExit(true)
     else onExit()
+  }
+
+  // «Сохранить и выйти»: сначала пишем юнит в базу, при успехе закрываем редактор
+  const saveAndExit = async () => {
+    setConfirmExit(false)
+    const ok = await handleSave()
+    if (ok) onExit()
   }
 
   const completedCount = content?.steps.filter((s) => s.completed).length ?? 0
@@ -1603,6 +1769,16 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={tryExit}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#F97316] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#ea6c0d]"
+              title="Выйти из редактора и вернуться к обучению"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Вернуться к обучению</span>
+              <span className="sm:hidden">К обучению</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowJson(true)}
@@ -1840,12 +2016,20 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Есть несохранённые правки</AlertDialogTitle>
-            <AlertDialogDescription>Выйти из редактора без сохранения? Изменения шагов и блоков будут потеряны.</AlertDialogDescription>
+            <AlertDialogDescription>Сохранить юнит в базу и вернуться к обучению, или выйти без сохранения?</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
+          <AlertDialogFooter className="flex-wrap gap-2 sm:gap-2">
             <AlertDialogCancel>Остаться</AlertDialogCancel>
+            <button
+              type="button"
+              onClick={() => void saveAndExit()}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-md bg-teal-500 px-4 py-2 text-sm font-bold text-white transition hover:bg-teal-600"
+            >
+              {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+              Сохранить и выйти
+            </button>
             <AlertDialogAction
-              className="bg-teal-500 text-white hover:bg-teal-600"
+              className="border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-800"
               onClick={() => {
                 setConfirmExit(false)
                 onExit()

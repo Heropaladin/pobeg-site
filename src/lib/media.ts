@@ -65,6 +65,16 @@ function publicUrlOf(path: string): string {
   return `${SUPABASE_URL}/storage/v1/object/public/${LESSON_MEDIA_BUCKET}/${path}`
 }
 
+/** Проверяем, что публичная ссылка реально отдаёт файл (бакет мог быть приватным) */
+async function publicUrlWorks(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { method: 'HEAD', cache: 'no-store' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export interface UploadedMedia {
   /** Прямая публичная ссылка (её сохраняем в стейт блока и в JSONB) */
   url: string
@@ -72,6 +82,8 @@ export interface UploadedMedia {
   path: string
   /** Куда реально уехал файл */
   where: 'supabase' | 'server'
+  /** false — файл в рантайм-хранилище сервера: живёт до редеплоя Render */
+  permanent?: boolean
 }
 
 /**
@@ -96,10 +108,14 @@ export async function uploadLessonMedia(file: File, kind: MediaKind): Promise<Up
         cacheControl: '3600',
         upsert: false,
       })
-      if (!error) {
-        return { url: publicUrlOf(path), path, where: 'supabase' }
+      const url = publicUrlOf(path)
+      // Ссылка обязана открываться в браузере: приватный бакет отдаёт 400/404 —
+      // считаем такую загрузку неудачей и уезжаем на серверный путь (тот же бакет,
+      // service-ключ) или дальше на фолбэк, чтобы «динамик» гарантированно звучал
+      if (!error && (await publicUrlWorks(url))) {
+        return { url, path, where: 'supabase' }
       }
-      // 403/4xx бакета — не ломаем загрузку, пробуем серверный путь
+      // 403/4xx бакета или битая ссылка — не ломаем загрузку, пробуем серверный путь
     } catch {
       // сеть/ключи — пробуем серверный путь
     }
@@ -107,5 +123,5 @@ export async function uploadLessonMedia(file: File, kind: MediaKind): Promise<Up
 
   // ── 2) Серверный эндпоинт проекта (service_role, тот же бакет) ──
   const uploaded = resolvedKind === 'image' ? await api.uploadImage(file) : await api.uploadAudio(file)
-  return { url: uploaded.url, path: uploaded.url, where: 'server' }
+  return { url: uploaded.url, path: uploaded.url, where: 'server', permanent: uploaded.permanent }
 }

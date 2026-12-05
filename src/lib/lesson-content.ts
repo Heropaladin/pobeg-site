@@ -149,7 +149,8 @@ export interface TextLessonBlock extends BlockBase {
   audioUrl: string
 }
 
-// Бейджи + примеры: плашки am/is/are с фразами и спойлером перевода
+// Плашка правила: бейдж (am/is/are) + описание + примеры с переводом и озвучкой
+// (перевод показывается СРАЗУ, без спойлера — примеры служат наглядным словарём урока)
 export interface BadgeRuleBlock extends BlockBase {
   type: 'badge_rule'
   items: BadgeRuleItem[]
@@ -165,9 +166,12 @@ export interface VocabularyBlock extends BlockBase {
 // Мини-тест: вопросы хранятся прямо в блоке (стопка карточек в редакторе):
 // «Выбор варианта» (радио) и «Ввод текста» (перевод). Никаких ссылок на
 // банк вопросов — урок самодостаточен в JSONB.
+// penaltyQuestions — «штрафные» вопросы: при ошибке в обычном вопросе ученик
+// проходит эти дополнительные, прежде чем двигаться дальше.
 export interface QuizLessonBlock extends BlockBase {
   type: 'quiz'
   questions: InlineQuizQuestion[]
+  penaltyQuestions: InlineQuizQuestion[]
 }
 
 // Таблица правил: шапка + строки (редактируется нормальным UI, не через «|»)
@@ -253,6 +257,7 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         id: newId('blk'),
         type: 'quiz',
         questions: [newInlineQuizQuestion('multiple_choice')],
+        penaltyQuestions: [],
       }
     }
     case 'table':
@@ -283,6 +288,25 @@ function arr<T>(v: unknown, map: (item: unknown, index: number) => T | null): T[
 
 function obj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
+
+/** Нормализует вопрос теста из произвольного JSON (обычный или штрафной) */
+function normalizeQuizQuestion(item: unknown): InlineQuizQuestion | null {
+  const q = obj(item)
+  if (!q) return null
+  const type: QuizQuestionType = q.type === 'input' ? 'input' : 'multiple_choice'
+  return {
+    id: str(q.id, 60) || newId('q'),
+    type,
+    text: str(q.text, 2000),
+    options: arr(q.options, (o) => (typeof o === 'string' ? o.slice(0, 500) : null)),
+    correctAnswer: str(q.correctAnswer, 2000),
+    hint: str(q.hint, 1000),
+    explanation: str(q.explanation, 2000),
+    imageUrl: str(q.imageUrl, 2000),
+    audioText: str(q.audioText, 1000),
+    audioUrl: str(q.audioUrl, 2000),
+  }
 }
 
 /** Нормализует блок из произвольного JSON (битые блоки пропускаются) */
@@ -343,23 +367,9 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
       }
     case 'quiz': {
       // Новый формат: стопка вопросов прямо в блоке (multiple_choice / input)
-      const questions = arr(b.questions, (item) => {
-        const q = obj(item)
-        if (!q) return null
-        const type: QuizQuestionType = q.type === 'input' ? 'input' : 'multiple_choice'
-        return {
-          id: str(q.id, 60) || newId('q'),
-          type,
-          text: str(q.text, 2000),
-          options: arr(q.options, (o) => (typeof o === 'string' ? o.slice(0, 500) : null)),
-          correctAnswer: str(q.correctAnswer, 2000),
-          hint: str(q.hint, 1000),
-          explanation: str(q.explanation, 2000),
-          imageUrl: str(q.imageUrl, 2000),
-          audioText: str(q.audioText, 1000),
-          audioUrl: str(q.audioUrl, 2000),
-        }
-      })
+      const questions = arr(b.questions, normalizeQuizQuestion)
+      // Штрафные вопросы (при ошибке — дополнительные вопросы ученику)
+      const penaltyQuestions = arr(b.penaltyQuestions, normalizeQuizQuestion)
       // Легаси-блок (один вопрос полями блока) → превращаем в первый вопрос стопки:
       // старые юниты в JSONB продолжают открываться и работать без ручной конвертации
       if (questions.length === 0 && str(b.question, 2000).trim()) {
@@ -387,6 +397,7 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         id,
         type: 'quiz',
         questions,
+        penaltyQuestions,
       }
     }
     case 'table': {
@@ -558,7 +569,7 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
           }
         })
       if (inline.length) {
-        blocks.push({ id: newId('blk'), type: 'quiz', questions: inline })
+        blocks.push({ id: newId('blk'), type: 'quiz', questions: inline, penaltyQuestions: [] })
       } else {
         blocks.push({
           id: newId('blk'),
@@ -642,6 +653,7 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
                 audioUrl: '',
               },
             ],
+            penaltyQuestions: [],
           }
       }
     })
@@ -696,7 +708,7 @@ export const LESSON_BLOCK_TYPES: {
 }[] = [
   { type: 'text', variant: 'standard', title: 'Текст / Теория', desc: 'Абзац с форматированием и озвучкой', icon: '📝', color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: '⚡', color: 'bg-orange-50 text-orange-600 border-orange-200' },
-  { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы со спойлером', icon: '🏷️', color: 'bg-teal-50 text-teal-600 border-teal-200' },
+  { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: '🏷️', color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Слово, транскрипция, фото, аудио и спойлер', icon: '📚', color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },

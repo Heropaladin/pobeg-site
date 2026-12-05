@@ -176,7 +176,8 @@ export const api = {
       const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
       throw new Error(msg)
     }
-    return data as { url: string }
+    // permanent=false — файл в рантайм-хранилище сервера: живёт до редеплоя Render
+    return data as { url: string; storage?: string; permanent?: boolean }
   },
 
   // Загрузка картинки в public/images/ → { url: "/images/…" } (карточки слов)
@@ -189,7 +190,7 @@ export const api = {
       const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
       throw new Error(msg)
     }
-    return data as { url: string }
+    return data as { url: string; storage?: string; permanent?: boolean }
   },
 
   // Загрузка своей аватарки в public/avatars/custom/ → { url, size, width?, height? }

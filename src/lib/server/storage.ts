@@ -67,7 +67,7 @@ export interface SaveUploadOptions {
 
 export interface SavedUpload {
   url: string
-  /** supabase — постоянное хранилище; disk — файл в public/ */
+  /** supabase — постоянное хранилище; disk — файл в uploads/ (раздаётся /api/media) */
   where: 'supabase' | 'disk'
 }
 
@@ -77,9 +77,26 @@ function publicUrl(base: string, objectPath: string): string {
 }
 
 /**
+ * Проверяем, что публичная ссылка РЕАЛЬНО отдаёт файл: бакет мог быть создан
+ * приватным, могли отвалиться права — тогда ссылка красивая, но браузер
+ * получает 400/404 и «MP3 не заиграл». Гоняем GET прямо после загрузки.
+ */
+async function publicUrlWorks(url: string): Promise<boolean> {
+  try {
+    const res = await fetch(url, { method: 'GET', cache: 'no-store' })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/**
  * Сохраняет файл и возвращает публичный URL.
- * Сначала пробует Supabase Storage; при любой ошибке (нет ключей, сеть,
- * бакет) — фолбэк на диск public/<folder>/, чтобы загрузка не ломалась.
+ * Сначала пробует Supabase Storage (с обязательной проверкой публичной ссылки —
+ * приватный бакет не должен «молча» отдать битый URL); при любой ошибке
+ * (нет ключей, сеть, бакет) — фолбэк на диск uploads/<folder>/, файл раздаётся
+ * маршрутом /api/media/<folder>/<имя> (в production public/ на чтение новых
+ * файлов не рассчитан — ссылки вида /audio/x.mp3 там 404).
  */
 export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> {
   const base = supabaseBase()
@@ -100,7 +117,11 @@ export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> 
           body: new Uint8Array(opts.buffer),
         })
         if (res.ok) {
-          return { url: publicUrl(base, objectPath), where: 'supabase' }
+          const url = publicUrl(base, objectPath)
+          // Ссылка должна реально открываться (бакет мог оказаться приватным)
+          if (await publicUrlWorks(url)) {
+            return { url, where: 'supabase' }
+          }
         }
         // 400 «Bucket already exists» из-за гонки — повтор бакета не нужен,
         // но загрузить объект можно: одна повторная попытка после задержки
@@ -119,7 +140,10 @@ export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> 
           body: new Uint8Array(opts.buffer),
         })
         if (retry.ok) {
-          return { url: publicUrl(base, retryPath), where: 'supabase' }
+          const url = publicUrl(base, retryPath)
+          if (await publicUrlWorks(url)) {
+            return { url, where: 'supabase' }
+          }
         }
       } catch {
         // сеть/ключи — падаем в диск ниже
@@ -127,10 +151,10 @@ export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> 
     }
   }
 
-  // ── Фолбэк: диск ──
-  const dir = path.join(process.cwd(), 'public', opts.folder)
+  // ── Фолбэк: диск (uploads/) + публичная раздача через /api/media/... ──
+  const dir = path.join(process.cwd(), 'uploads', opts.folder)
   await mkdir(dir, { recursive: true })
   const filename = `${Date.now()}-${opts.filename}`
   await writeFile(path.join(dir, filename), opts.buffer)
-  return { url: `/${opts.folder}/${filename}`, where: 'disk' }
+  return { url: `/api/media/${opts.folder}/${encodeURIComponent(filename)}`, where: 'disk' }
 }

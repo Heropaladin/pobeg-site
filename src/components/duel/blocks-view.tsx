@@ -505,7 +505,9 @@ function ContentBadgeView({ block, lang, rate }: { block: BadgeRuleBlock; lang: 
                     <span className="font-black text-gray-900">{ex.en}</span>
                     {ex.transcription.trim() && <span className="font-mono text-xs text-gray-400">[{ex.transcription}]</span>}
                     <span className="text-gray-300">—</span>
-                    <SpoilerText text={ex.ru} title="Нажмите, чтобы показать перевод" />
+                    {/* Перевод показываем СРАЗУ: примеры — наглядный словарь урока,
+                        спойлер здесь мешал ученику видеть слово и перевод вместе */}
+                    {ex.ru.trim() && <span className="text-sm font-semibold text-gray-600">{ex.ru}</span>}
                   </div>
                 </div>
               ))}
@@ -561,6 +563,7 @@ function ContentQuizQuestionCard({
   lang,
   rate,
   solved,
+  isPenalty,
   onSolved,
   onWrong,
 }: {
@@ -570,6 +573,8 @@ function ContentQuizQuestionCard({
   lang: string
   rate: number
   solved: boolean
+  /** Штрафной вопрос — показан после ошибки в обычном (иная плашка в шапке) */
+  isPenalty: boolean
   onSolved: () => void
   onWrong: () => void
 }) {
@@ -609,10 +614,16 @@ function ContentQuizQuestionCard({
     <div className={`space-y-3 rounded-3xl border-2 p-4 shadow-sm transition ${done ? 'border-teal-300 bg-teal-50/40' : wrongFlash ? 'border-red-200 bg-red-50/30' : 'border-orange-100 bg-white'}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-amber-800">
-            <span aria-hidden>✨</span> Мини-проверка
-            {total > 1 && <span className="text-amber-600">· вопрос {index + 1} из {total}</span>}
-          </span>
+          {isPenalty ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-rose-700">
+              <span aria-hidden>⚠️</span> Штрафной вопрос — дополнительный за ошибку
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-amber-800">
+              <span aria-hidden>✨</span> Мини-проверка
+              {total > 1 && <span className="text-amber-600">· вопрос {index + 1} из {total}</span>}
+            </span>
+          )}
           <h3 className="pt-0.5 font-black leading-snug text-gray-900">
             <RichSpan text={question.text} />
           </h3>
@@ -647,9 +658,10 @@ function ContentQuizQuestionCard({
         <img src={question.imageUrl} alt="Иллюстрация вопроса" className="max-h-56 w-full rounded-2xl border border-orange-100 object-cover" />
       )}
 
-      {/* Тип «Выбор варианта»: радиокнопки, проверка сразу при клике */}
+      {/* Тип «Выбор варианта»: радиокнопки в ОДНУ колонку, проверка сразу при клике.
+          Раньше была сетка в 2 колонки — варианты липли друг к другу и «выглядели ужасно». */}
       {question.type === 'multiple_choice' && options.length > 0 && (
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Варианты ответа">
+        <div className="grid grid-cols-1 gap-2.5" role="radiogroup" aria-label="Варианты ответа">
           {options.map((opt) => {
             const isPicked = selected === opt
             const isRight = opt === question.correctAnswer.trim()
@@ -667,7 +679,7 @@ function ContentQuizQuestionCard({
                 aria-checked={isPicked}
                 disabled={answered}
                 onClick={() => pickMc(opt)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border-2 p-3.5 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
+                className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border-2 p-4 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
               >
                 <span>{opt}</span>
                 {(answered || done) && isRight && <span aria-hidden className="shrink-0 text-teal-500">✓</span>}
@@ -763,7 +775,10 @@ function ContentQuizQuestionCard({
   )
 }
 
-// ── Блок «Тест»: стопка вопросов из JSONB блока (без банка вопросов) ──────────
+// ── Блок «Тест»: вопросы идут ОДИН ЗА ДРУГИМ (не стопкой на одной странице) ────
+// Ученик отвечает на текущий вопрос → «Дальше» → следующий. При ОШИБКЕ в
+// обычном вопросе в очередь сразу вставляются штрафные вопросы блока
+// (penaltyQuestions): их нужно пройти, прежде чем тест продолжится.
 function ContentQuizView({
   block,
   lang,
@@ -780,24 +795,99 @@ function ContentQuizView({
   onWrong: () => void
 }) {
   // Незаполненные вопросы (учитель ещё не готовил) ученику не показываем
-  const answerable = block.questions.filter(inlineQuestionAnswerable)
-  if (answerable.length === 0) return null
+  const normal = useMemo(() => block.questions.filter(inlineQuestionAnswerable), [block.questions])
+  const penalties = useMemo(() => block.penaltyQuestions.filter(inlineQuestionAnswerable), [block.penaltyQuestions])
+  const byId = useMemo(() => {
+    const map = new Map<string, InlineQuizQuestion>()
+    for (const q of block.questions) map.set(q.id, q)
+    for (const q of block.penaltyQuestions) map.set(q.id, q)
+    return map
+  }, [block])
+  const penaltyIdSet = useMemo(() => new Set(penalties.map((p) => p.id)), [penalties])
+
+  // Очередь показа: обычные вопросы; штрафные вставляются на место ошибки
+  const [queue, setQueue] = useState<string[]>(() => normal.map((q) => q.id))
+  const [idx, setIdx] = useState(0)
+  // Каждый штрафной показывается максимум один раз: повторные ошибки не плодят копии
+  const insertedRef = useRef<Set<string>>(new Set())
+  const wrapRef = useRef<HTMLDivElement>(null)
+
+  if (normal.length === 0) return null
+
+  const safeIdx = Math.min(idx, queue.length - 1)
+  const currentId = queue[safeIdx]
+  const current = currentId ? byId.get(currentId) : undefined
+  if (!current) return null
+
+  const currentSolved = solvedIds.has(currentId)
+  const solvedCount = queue.filter((id) => solvedIds.has(id)).length
+  const queueDone = solvedCount >= queue.length
+
+  // Ошибка в обычном вопросе → вставляем ещё не показанные штрафные сразу после него.
+  // Ошибка в самом штрафном новых штрафных не порождает.
+  const handleWrong = (qId: string) => {
+    onWrong()
+    if (penalties.length === 0 || penaltyIdSet.has(qId)) return
+    const fresh = penalties.map((p) => p.id).filter((id) => !insertedRef.current.has(id))
+    if (!fresh.length) return
+    fresh.forEach((id) => insertedRef.current.add(id))
+    setQueue((prev) => {
+      const pos = prev.indexOf(qId)
+      if (pos < 0) return prev
+      const next = [...prev]
+      next.splice(pos + 1, 0, ...fresh)
+      return next
+    })
+  }
+
+  const goNext = () => {
+    setIdx((prev) => Math.min(prev + 1, queue.length - 1))
+    wrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   return (
-    <>
-      {answerable.map((q, i) => (
-        <ContentQuizQuestionCard
-          key={q.id}
-          question={q}
-          index={i}
-          total={answerable.length}
-          lang={lang}
-          rate={rate}
-          solved={solvedIds.has(q.id)}
-          onSolved={() => onQuestionSolved(q.id)}
-          onWrong={onWrong}
-        />
-      ))}
-    </>
+    <div ref={wrapRef} className="scroll-mt-24 space-y-3 rounded-3xl border border-amber-200/80 bg-gradient-to-b from-amber-50/80 to-white p-4 shadow-sm sm:p-5">
+      {/* Прогресс теста: один вопрос за раз, N/M решено */}
+      <div className="flex items-center gap-3">
+        <span className="shrink-0 text-xs font-black uppercase tracking-wider text-amber-700">🎯 Тест</span>
+        <div className="h-2 flex-1 overflow-hidden rounded-full bg-white">
+          <div className="h-full rounded-full bg-teal-500 transition-all duration-300" style={{ width: `${Math.round((solvedCount / queue.length) * 100)}%` }} />
+        </div>
+        <span className="shrink-0 text-xs font-black text-gray-500">
+          {solvedCount}/{queue.length}
+        </span>
+      </div>
+
+      <ContentQuizQuestionCard
+        key={currentId}
+        question={current}
+        index={safeIdx}
+        total={queue.length}
+        lang={lang}
+        rate={rate}
+        solved={currentSolved}
+        isPenalty={penaltyIdSet.has(currentId)}
+        onSolved={() => onQuestionSolved(currentId)}
+        onWrong={() => handleWrong(currentId)}
+      />
+
+      {/* Дальше — только когда текущий вопрос решён: штрафные нельзя обойти */}
+      {currentSolved && !queueDone && (
+        <button
+          type="button"
+          onClick={goNext}
+          className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-2xl bg-teal-500 py-3.5 text-sm font-black text-white transition hover:bg-teal-600"
+        >
+          Дальше →
+        </button>
+      )}
+      {queueDone && (
+        <div className="flex items-center gap-2 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3 text-sm font-black text-teal-800">
+          <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
+          Тест пройден — все вопросы верны!
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -902,7 +992,11 @@ export function LessonContentView({
                 block={block as QuizLessonBlock}
                 lang={speechLang}
                 rate={speechRate}
-                solvedIds={new Set((block as QuizLessonBlock).questions.filter((q) => solved[q.id]).map((q) => q.id))}
+                solvedIds={new Set(
+                  [...(block as QuizLessonBlock).questions, ...(block as QuizLessonBlock).penaltyQuestions]
+                    .filter((q) => solved[q.id])
+                    .map((q) => q.id),
+                )}
                 onQuestionSolved={(qId) => setSolved((prev) => ({ ...prev, [qId]: true }))}
                 onWrong={() => onWrong?.()}
               />
