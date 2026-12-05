@@ -125,3 +125,81 @@ export async function uploadLessonMedia(file: File, kind: MediaKind): Promise<Up
   const uploaded = resolvedKind === 'image' ? await api.uploadImage(file) : await api.uploadAudio(file)
   return { url: uploaded.url, path: uploaded.url, where: 'server', permanent: uploaded.permanent }
 }
+
+// ─── Медиа Глобального словаря ────────────────────────────────────────────────
+// Путь объекта строится из САМОГО СЛОВА (audio/vocabulary/hola.mp3): повторная
+// загрузка того же слова перезаписывает файл (upsert) — дубликатов в бакете нет,
+// а в урок уходит только публичная ссылка (audio_url).
+
+const VOCAB_AUDIO_EXT = /\.(mp3|wav|ogg|m4a|aac)$/i
+const VOCAB_IMAGE_EXT = /\.(jpe?g|png|webp|gif)$/i
+
+/** Имя объекта словаря из слова: «¿Qué tal?» → «que-tal» (как на сервере) */
+function vocabularySlug(word: string): string {
+  const slug = word
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+  return slug || 'slovo'
+}
+
+/**
+ * Загружает MP3/картинку слова словаря:
+ *  1) клиентский SDK → audio/vocabulary/<слово>.<ext> (upsert: true) + getPublicUrl;
+ *  2) фолбэк — /api/vocabulary/upload (service_role, тот же путь/бакет).
+ */
+export async function uploadVocabularyMedia(
+  file: File,
+  word: string,
+  kind: MediaKind,
+): Promise<UploadedMedia> {
+  const looksAudio = AUDIO_EXT.test(file.name) || file.type.startsWith('audio/')
+  const looksImage = IMAGE_EXT.test(file.name) || file.type.startsWith('image/')
+  const resolvedKind: MediaKind = kind === 'image' || looksImage ? 'image' : looksAudio ? 'audio' : kind
+  if (!looksImage && !looksAudio) {
+    throw new Error(resolvedKind === 'image' ? 'Нужна картинка: jpg, png, webp, gif' : 'Нужен аудиофайл: mp3, wav, ogg, m4a')
+  }
+
+  const extMatch = VOCAB_AUDIO_EXT.exec(file.name) ?? VOCAB_IMAGE_EXT.exec(file.name)
+  const ext = (extMatch?.[0] ?? (resolvedKind === 'audio' ? '.mp3' : '.jpg')).toLowerCase()
+  const path = `${resolvedKind === 'audio' ? 'audio' : 'images'}/vocabulary/${vocabularySlug(word)}${ext}`
+
+  // ── 1) Клиентский Supabase SDK (путь из слова, upsert перезаписывает файл) ──
+  if (clientStorageConfigured()) {
+    try {
+      const client = await getClient()
+      const { error } = await client.upload(path, file, {
+        contentType: file.type || 'application/octet-stream',
+        cacheControl: '3600',
+        upsert: true,
+      })
+      const url = publicUrlOf(path)
+      if (!error && (await publicUrlWorks(url))) {
+        return { url, path, where: 'supabase' }
+      }
+    } catch {
+      // сеть/ключи — пробуем серверный путь
+    }
+  }
+
+  // ── 2) Серверный эндпоинт словаря (service_role, тот же путь) ──
+  const form = new FormData()
+  form.append('file', file)
+  form.append('word', word)
+  form.append('kind', resolvedKind)
+  const res = await fetch('/api/vocabulary/upload', {
+    method: 'POST',
+    body: form,
+    headers: api.godAuthHeaders(),
+  })
+  const data: unknown = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const msg = (data as { error?: string })?.error || `Ошибка ${res.status}`
+    throw new Error(msg)
+  }
+  const uploaded = data as { url: string; storage?: string; permanent?: boolean }
+  return { url: uploaded.url, path: uploaded.url, where: 'server', permanent: uploaded.permanent }
+}

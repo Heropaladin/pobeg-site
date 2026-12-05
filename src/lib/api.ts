@@ -20,8 +20,19 @@ import type { FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
 import type { CustomShopAvatar } from './shop'
 
+// Слово Глобального словаря (таблица vocabulary): единое хранилище слов курса.
+// В блок «Карточки слов» урока копируются значения полей — аудио грузится один раз.
+export interface VocabularyEntryDto {
+  id: string
+  word: string
+  translation: string
+  transcription: string
+  audioUrl: string
+  imageUrl: string
+}
+
 // URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков)
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|import)/
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import)/
 
 // ─── Пуш аватара только при изменении ────────────────────────────────────────
 // Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
@@ -117,6 +128,25 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getCourses: () => json<{ courses: CourseWithUnits[] }>('/api/courses'),
+
+  // ─── Глобальный словарь (страница «Словарь курса» + модалка в редакторе) ───
+  // Чтение публичное; правки сервер закрывает god-режимом (заголовки прикладываются
+  // автоматически — vocabulary добавлен в CONTENT_MUTATION_RE).
+  getVocabulary: (q = '') =>
+    json<{ words: VocabularyEntryDto[]; total: number }>(
+      `/api/vocabulary${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`,
+    ),
+
+  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string }) =>
+    json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
+
+  updateVocabularyWord: (
+    id: string,
+    data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string },
+  ) => json<{ word: VocabularyEntryDto }>(`/api/vocabulary/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  deleteVocabularyWord: (id: string) =>
+    json<{ ok: boolean }>(`/api/vocabulary/${id}`, { method: 'DELETE' }),
 
   createCourse: (data: { name: string; emoji: string; speechLang: string; description?: string }) =>
     json<{ course: { id: string } }>('/api/courses', { method: 'POST', body: JSON.stringify(data) }),

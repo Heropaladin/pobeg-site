@@ -158,3 +158,81 @@ export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> 
   await writeFile(path.join(dir, filename), opts.buffer)
   return { url: `/api/media/${opts.folder}/${encodeURIComponent(filename)}`, where: 'disk' }
 }
+
+// ─── Медиа Глобального словаря: путь из САМОГО СЛОВА ──────────────────────────
+// audio/vocabulary/hola.mp3 — детерминированный путь: то же слово перезаписывает
+// свой файл (x-upsert), поэтому MP3 не дублируется в бакете при переиспользовании.
+
+/** Имя объекта словаря из слова: «¿Qué tal?» → «que-tal» (буквы/цифры, строчные) */
+export function vocabularySlug(word: string): string {
+  const slug = word
+    .toLowerCase()
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+  return slug || 'slovo'
+}
+
+const VOCAB_AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac'])
+const VOCAB_IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif'])
+
+export function vocabularyMediaExtOk(kind: 'audio' | 'image', ext: string): boolean {
+  return kind === 'audio' ? VOCAB_AUDIO_EXT.has(ext) : VOCAB_IMAGE_EXT.has(ext)
+}
+
+export interface SaveVocabularyOptions {
+  buffer: Buffer
+  /** Слово словаря — из него формируется путь объекта */
+  word: string
+  kind: 'audio' | 'image'
+  /** Расширение с точкой, строчное («.mp3») */
+  ext: string
+  contentType: string
+}
+
+/**
+ * Сохраняет MP3/картинку слова словаря в объект audio/vocabulary/<слово>.<ext>
+ * (или images/vocabulary/…) с upsert: то же слово → тот же путь → перезапись,
+ * никакого размножения файлов. Фолбэк — диск uploads/<folder>/ (как у saveUpload).
+ */
+export async function saveVocabularyMedia(opts: SaveVocabularyOptions): Promise<SavedUpload> {
+  const slug = vocabularySlug(opts.word)
+  const objectPath = `${opts.kind === 'audio' ? 'audio' : 'images'}/vocabulary/${slug}${opts.ext}`
+  const base = supabaseBase()
+  const key = serviceKey()
+
+  if (base && key) {
+    const ok = await ensureBucket(base, key)
+    if (ok) {
+      try {
+        const res = await fetch(`${base}/storage/v1/object/${BUCKET}/${objectPath}`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${key}`,
+            'Content-Type': opts.contentType || 'application/octet-stream',
+            'x-upsert': 'true',
+          },
+          body: new Uint8Array(opts.buffer),
+        })
+        if (res.ok) {
+          const url = publicUrl(base, objectPath)
+          if (await publicUrlWorks(url)) {
+            return { url, where: 'supabase' }
+          }
+        }
+      } catch {
+        // сеть/ключи — фолбэк на диск ниже
+      }
+    }
+  }
+
+  // ── Фолбэк: диск, раздача через /api/media/<folder>/<name> ──
+  const folder = opts.kind === 'audio' ? 'audio' : 'images'
+  const dir = path.join(process.cwd(), 'uploads', folder)
+  await mkdir(dir, { recursive: true })
+  const filename = `vocabulary-${slug}${opts.ext}`
+  await writeFile(path.join(dir, filename), opts.buffer)
+  return { url: `/api/media/${folder}/${encodeURIComponent(filename)}`, where: 'disk' }
+}

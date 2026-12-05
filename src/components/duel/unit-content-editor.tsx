@@ -37,6 +37,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { api } from '@/lib/api'
+import type { VocabularyEntryDto } from '@/lib/api'
 import { uploadLessonMedia, type MediaKind } from '@/lib/media'
 import {
   createLessonBlock,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/lesson-content'
 import type { UnitDetail } from '@/lib/types'
 import { AudioChip, LessonContentView } from './blocks-view'
+import { VocabularyPickerDialog } from './vocabulary-picker-dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -89,6 +91,7 @@ import {
   Pencil,
   Plus,
   Puzzle,
+  RefreshCw,
   Table as TableIcon,
   Trash2,
   Type,
@@ -110,7 +113,7 @@ const BLOCK_PALETTE: {
   { type: 'text', variant: 'standard', title: 'Текст / Теория', desc: 'Абзац с форматированием и озвучкой', icon: <Type className="h-4 w-4" />, color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: <AlertCircle className="h-4 w-4" />, color: 'bg-orange-50 text-orange-600 border-orange-200' },
   { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: <Layers className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
-  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Слово, транскрипция, фото, аудио и спойлер', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
+  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Карточки из Глобального словаря: слово, перевод, аудио и фото', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: <HelpCircle className="h-4 w-4" />, color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: <ImageIcon className="h-4 w-4" />, color: 'bg-rose-50 text-rose-600 border-rose-200' },
@@ -609,8 +612,75 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
   )
 }
 
-function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'vocabulary' }> }) {
+// ── Новая реализация VocabularyBlockBody (глобальный словарь) ──────────────────
+
+function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'vocabulary' }> }) {
   const adj = langAdj(courseName)
+  // ── Глобальный словарь: ручной ввод слова/перевода/транскрипции убран —
+  // слова добавляются из таблицы vocabulary через модалку «Выбрать из словаря»,
+  // MP3 и картинка едут из словаря (грузятся один раз, дублей в Storage нет).
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [dict, setDict] = useState<VocabularyEntryDto[] | null>(null)
+  useEffect(() => {
+    api
+      .getVocabulary()
+      .then((res) => setDict(res.words))
+      .catch(() => setDict([]))
+  }, [])
+
+  const findInDict = useCallback(
+    (word: string) => {
+      const key = word.trim().toLowerCase()
+      if (!key) return undefined
+      return dict?.find((e) => e.word.trim().toLowerCase() === key)
+    },
+    [dict],
+  )
+
+  // Слово из модалки → новая карточка блока: все поля и аудио приезжают из словаря
+  const pickWord = (entry: VocabularyEntryDto) => {
+    if (block.words.some((w) => w.word.trim().toLowerCase() === entry.word.trim().toLowerCase())) return
+    onUpdate({
+      ...block,
+      words: [
+        ...block.words,
+        {
+          id: uid('w'),
+          word: entry.word,
+          transcription: entry.transcription,
+          translation: entry.translation,
+          example: '',
+          imageUrl: entry.imageUrl,
+          audioUrl: entry.audioUrl,
+        },
+      ],
+    })
+  }
+
+  // Синхронизация карточки с глобальным словарём: учитель поправил слово на
+  // странице «Словарь курса» — карточка перечитывает перевод/транскрипцию/медиа.
+  // Данные берём СВЕЖИЕ с сервера (не из снапшота на монтировании), локальный
+  // пример употребления остаётся (он принадлежит уроку, не словарю).
+  const [syncingIdx, setSyncingIdx] = useState<number | null>(null)
+  const syncFromDict = async (wIdx: number) => {
+    const card = block.words[wIdx]
+    const key = card.word.trim().toLowerCase()
+    if (!key) return
+    setSyncingIdx(wIdx)
+    try {
+      const res = await api.getVocabulary(card.word)
+      const entry = res.words.find((e) => e.word.trim().toLowerCase() === key)
+      if (!entry) return
+      const next = [...block.words]
+      next[wIdx] = { ...card, transcription: entry.transcription, translation: entry.translation, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl }
+      onUpdate({ ...block, words: next })
+    } catch {
+      // сеть моргнула — кнопку можно нажать ещё раз
+    } finally {
+      setSyncingIdx(null)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <input
@@ -621,159 +691,135 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
         className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 px-3.5 py-2 text-sm font-bold text-gray-800 outline-none focus:border-[#00B49D]"
       />
 
+      <div className="flex items-start gap-2 rounded-2xl border border-[#A7E8DC] bg-[#E6F7F4]/50 px-3.5 py-2.5">
+        <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[#009682]" aria-hidden />
+        <p className="text-xs leading-relaxed text-[#00775F]">
+          Слова берутся из <b>Глобального словаря</b> — MP3 грузится один раз и переиспользуется во всех уроках.
+          Правки слов и загрузка аудио — на странице «Словарь курса» в Настройках.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {block.words.map((w, wIdx) => {
-          const imgUp = isUploading(`${block.id}:img:${w.id}`)
-          const audUp = isUploading(`${block.id}:aud:${w.id}`)
+          const dictEntry = findInDict(w.word)
+          const ghost = !w.word.trim() && !w.translation.trim() && !w.audioUrl && !w.imageUrl
           return (
             <div key={w.id} className="relative space-y-2.5 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/40 p-3.5">
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={w.word}
-                  onChange={(e) => {
-                    const next = [...block.words]
-                    next[wIdx] = { ...w, word: e.target.value }
-                    onUpdate({ ...block, words: next })
-                  }}
-                  placeholder={`Слово (${adj})`}
-                  className="flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm font-bold text-gray-900 outline-none focus:border-[#00B49D]"
-                />
-                <input
-                  type="text"
-                  value={w.transcription}
-                  onChange={(e) => {
-                    const next = [...block.words]
-                    next[wIdx] = { ...w, transcription: e.target.value }
-                    onUpdate({ ...block, words: next })
-                  }}
-                  placeholder="[транскрипция]"
-                  className="w-28 rounded-xl border border-[#EFECE6] bg-white px-2.5 py-1.5 font-mono text-xs text-gray-500 outline-none focus:border-[#00B49D]"
-                />
-                {(w.word.trim() || w.audioUrl) && (
-                  <span className="flex items-center gap-1">
-                    <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
-                    {w.audioUrl && (
-                      <AudioRemoveBtn
-                        onRemove={() => {
-                          const next = [...block.words]
-                          next[wIdx] = { ...w, audioUrl: '' }
-                          onUpdate({ ...block, words: next })
-                        }}
-                      />
-                    )}
+              {ghost ? (
+                /* Пустая карточка от старых уроков: данные в ней не заполнить руками — предложить словарь */
+                <div className="flex items-center justify-between gap-2 py-1">
+                  <span className="text-xs italic leading-snug text-gray-400">
+                    Пустая карточка — выберите слово из словаря или удалите её
                   </span>
-                )}
-              </div>
-
-              <input
-                type="text"
-                value={w.translation}
-                onChange={(e) => {
-                  const next = [...block.words]
-                  next[wIdx] = { ...w, translation: e.target.value }
-                  onUpdate({ ...block, words: next })
-                }}
-                placeholder="Перевод (скроется под спойлером в режиме ученика)"
-                className="w-full rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-700 outline-none focus:border-[#00B49D]"
-              />
-
-              <input
-                type="text"
-                value={w.example}
-                onChange={(e) => {
-                  const next = [...block.words]
-                  next[wIdx] = { ...w, example: e.target.value }
-                  onUpdate({ ...block, words: next })
-                }}
-                placeholder="Пример употребления (необязательно)"
-                className="w-full rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm italic text-gray-600 outline-none focus:border-[#00B49D]"
-              />
-
-              <div className="flex items-center justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  {w.imageUrl ? (
-                    <div className="relative h-10 w-10 overflow-hidden rounded-xl border border-[#EFECE6]">
-                      {/* Прямая ссылка Supabase Storage — NOT blob:, NOT base64 */}
-                      <img src={w.imageUrl} alt={w.word || 'Фото слова'} className="h-full w-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ ...block, words: block.words.filter((_, i) => i !== wIdx) })}
+                    className="p-1.5 text-gray-400 transition hover:text-rose-500"
+                    aria-label="Удалить пустую карточку"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2">
+                    <span className="min-w-0 flex-1 truncate text-sm font-black text-gray-900" title={w.word}>
+                      {w.word || <span className="font-normal italic text-gray-300">без слова</span>}
+                    </span>
+                    {w.transcription && <span className="shrink-0 font-mono text-xs text-gray-400">[{w.transcription}]</span>}
+                    <span className="flex shrink-0 items-center gap-1">
+                      {(w.word.trim() || w.audioUrl) && (
+                        <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+                      )}
+                      {dictEntry && (
+                        <button
+                          type="button"
+                          onClick={() => void syncFromDict(wIdx)}
+                          disabled={syncingIdx === wIdx}
+                          title="Обновить из словаря (перевод/транскрипция/аудио/картинка)"
+                          aria-label={`Обновить «${w.word}» из словаря`}
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E6F7F4] text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+                        >
+                          {syncingIdx === wIdx ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          const next = [...block.words]
-                          next[wIdx] = { ...w, imageUrl: '' }
-                          onUpdate({ ...block, words: next })
-                        }}
-                        className="absolute inset-0 flex items-center justify-center bg-black/50 text-white opacity-0 transition hover:opacity-100"
-                        aria-label="Убрать фото"
+                        onClick={() => onUpdate({ ...block, words: block.words.filter((_, i) => i !== wIdx) })}
+                        className="p-1.5 text-gray-400 transition hover:text-rose-500"
+                        aria-label={`Удалить слово ${w.word}`}
+                        title="Убрать слово из блока (в словаре оно останется)"
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </button>
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-dashed border-[#EFECE6] bg-white px-3 py-2 text-sm text-gray-700">
+                    {w.translation || <span className="italic text-gray-300">перевод не указан (заполните в словаре)</span>}
+                  </div>
+
+                  <input
+                    type="text"
+                    value={w.example}
+                    onChange={(e) => {
+                      const next = [...block.words]
+                      next[wIdx] = { ...w, example: e.target.value }
+                      onUpdate({ ...block, words: next })
+                    }}
+                    placeholder={`Пример употребления на ${adj} (необязательно, только для этого урока)`}
+                    className="w-full rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm italic text-gray-600 outline-none focus:border-[#00B49D]"
+                  />
+
+                  {w.imageUrl && (
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <img src={w.imageUrl} alt={w.word || 'Фото слова'} className="h-12 w-12 rounded-xl border border-[#EFECE6] object-cover" />
+                      <span className="text-[11px] text-gray-400">картинка из словаря</span>
                     </div>
-                  ) : null}
-
-                  <UploadBtn
-                    kind="image"
-                    label="Фото"
-                    doneLabel={w.imageUrl ? 'Сменить фото' : '+ Фото'}
-                    uploading={imgUp}
-                    onFile={(f) =>
-                      uploadFile(
-                        f,
-                        'image',
-                        (url) => {
-                          const next = [...block.words]
-                          next[wIdx] = { ...w, imageUrl: url }
-                          onUpdate({ ...block, words: next })
-                        },
-                        `${block.id}:img:${w.id}`,
-                      )
-                    }
-                  />
-
-                  <UploadBtn
-                    kind="audio"
-                    label="MP3"
-                    doneLabel={w.audioUrl ? 'MP3 ✓' : '+ MP3'}
-                    uploading={audUp}
-                    onFile={(f) =>
-                      uploadFile(
-                        f,
-                        'audio',
-                        (url) => {
-                          const next = [...block.words]
-                          next[wIdx] = { ...w, audioUrl: url }
-                          onUpdate({ ...block, words: next })
-                        },
-                        `${block.id}:aud:${w.id}`,
-                      )
-                    }
-                  />
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onUpdate({ ...block, words: block.words.filter((_, i) => i !== wIdx) })}
-                  className="p-1.5 text-gray-400 transition hover:text-rose-500"
-                  aria-label="Удалить слово"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
+                  )}
+                </>
+              )}
             </div>
           )
         })}
       </div>
 
-      <button
-        type="button"
-        onClick={() => onUpdate({ ...block, words: [...block.words, { id: uid('w'), word: '', transcription: '', translation: '', example: '', imageUrl: '', audioUrl: '' }] })}
-        className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
-      >
-        <Plus className="h-3.5 w-3.5" /> Добавить слово в карточку
-      </button>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          className="inline-flex items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#009682]"
+        >
+          <Plus className="h-3.5 w-3.5" /> Выбрать из словаря
+        </button>
+        <span className="text-xs text-gray-400">
+          {block.words.length
+            ? `${block.words.length} ${pluralRu(block.words.length, ['карточка', 'карточки', 'карточек'])} в блоке`
+            : 'Карточек пока нет — добавьте из словаря'}
+        </span>
+      </div>
+
+      <VocabularyPickerDialog
+        open={pickerOpen}
+        onOpenChange={(open) => {
+          setPickerOpen(open)
+          if (!open) {
+            // Словарь мог измениться (слово создали/поправили прямо в модалке) —
+            // перечитываем, чтобы кнопки «обновить из словаря» на карточках были честными
+            api
+              .getVocabulary()
+              .then((res) => setDict(res.words))
+              .catch(() => undefined)
+          }
+        }}
+        pickedWords={block.words.map((w) => w.word)}
+        onPick={pickWord}
+      />
     </div>
   )
 }
+
+// ── Конец VocabularyBlockBody ───────────────────────────────────────────────────
 
 // ── Блок «Тест»: инлайн-редактор вопросов (без модалок и банка вопросов) ──────
 // Вопросы хранятся прямо в JSONB блока (questions[]), каждый — карточка в стопке:

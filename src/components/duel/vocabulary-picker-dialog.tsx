@@ -1,0 +1,264 @@
+'use client'
+
+// ─── Модалка «Выбрать из словаря» в редакторе урока (блок «Карточки слов») ─────
+// Поиск по глобальному словарю (таблица vocabulary): учитель вводит слово —
+// «hola», тапает результат, и слово со ВСЕМИ полями (перевод, транскрипция,
+// аудио, картинка) добавляется в блок урока. Нет слова в базе — «Создать новое
+// слово» прямо из модалки: сохраняется в словарь и сразу попадает в урок.
+// MP3 при этом грузится один раз (audio/vocabulary/<слово>.mp3), дублей нет.
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { api, type VocabularyEntryDto } from '@/lib/api'
+import { useToast } from '@/hooks/use-toast'
+import { WordForm } from './vocabulary-word-form'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import {
+  BookOpen,
+  Check,
+  Loader2,
+  Music,
+  Plus,
+  Search,
+  X,
+} from 'lucide-react'
+
+export function VocabularyPickerDialog({
+  open,
+  onOpenChange,
+  /** Слова, уже лежащие в блоке урока (по ним показываем «уже в блоке») */
+  pickedWords,
+  onPick,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  pickedWords: string[]
+  onPick: (entry: VocabularyEntryDto) => void
+}) {
+  const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [query, setQuery] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const { toast } = useToast()
+
+  // Словарь загружаем при каждом открытии: свежие слова после правок на странице словаря
+  useEffect(() => {
+    if (!open) return
+    setQuery('')
+    setCreating(false)
+    setLoadError('')
+    api
+      .getVocabulary()
+      .then((res) => setWords(res.words))
+      .catch((e: unknown) => {
+        setLoadError(e instanceof Error ? e.message : 'Не удалось загрузить словарь')
+        setWords([])
+      })
+  }, [open])
+
+  // Поиск без учёта регистра по слову и переводу
+  const filtered = useMemo(() => {
+    if (!words) return []
+    const q = query.trim().toLowerCase()
+    if (!q) return words
+    return words.filter(
+      (w) => w.word.toLowerCase().includes(q) || w.translation.toLowerCase().includes(q),
+    )
+  }, [words, query])
+
+  /** Слово уже добавлено в блок урока? (сверка без учёта регистра) */
+  const isPicked = useCallback(
+    (w: VocabularyEntryDto) => pickedWords.some((p) => p.trim().toLowerCase() === w.word.trim().toLowerCase()),
+    [pickedWords],
+  )
+
+  const pick = (entry: VocabularyEntryDto) => {
+    if (isPicked(entry)) {
+      toast({ title: `«${entry.word}» уже в блоке`, description: 'Удалите карточку из блока, если хотите добавить заново.' })
+      return
+    }
+    onPick(entry)
+    toast({ title: `«${entry.word}» добавлена в блок`, description: 'Перевод, транскрипция, аудио и картинка приехали из словаря.' })
+  }
+
+  /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок */
+  const createAndPick = async (data: {
+    word: string
+    translation: string
+    transcription: string
+    audioUrl: string
+    imageUrl: string
+  }) => {
+    setSaving(true)
+    try {
+      const res = await api.createVocabularyWord(data)
+      onPick(res.word)
+      toast({ title: `«${res.word.word}» сохранена в словарь и добавлена в блок` })
+      onOpenChange(false)
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Не удалось сохранить слово'
+      // 409 «уже есть в словаре»: вместо ошибки честно добавляем существующее слово
+      if (msg.includes('уже есть')) {
+        const existing = words?.find(
+          (w) => w.word.trim().toLowerCase() === data.word.trim().toLowerCase(),
+        )
+        if (existing) {
+          if (isPicked(existing)) {
+            toast({ title: `«${existing.word}» уже в блоке` })
+          } else {
+            onPick(existing)
+            toast({ title: `«${existing.word}» уже была в словаре — добавлена в блок` })
+          }
+          onOpenChange(false)
+          return
+        }
+      }
+      toast({ title: msg, variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[92vh] overflow-hidden rounded-3xl border-[#EFECE6] p-0 sm:max-w-lg">
+        <div className="flex max-h-[92vh] flex-col">
+          <DialogHeader className="border-b border-[#EFECE6] px-5 pb-3 pt-5 text-left">
+            <DialogTitle className="flex items-center gap-2 text-lg font-black">
+              <BookOpen className="h-5 w-5 text-[#00B49D]" aria-hidden />
+              Выбрать из словаря
+            </DialogTitle>
+            <DialogDescription>
+              Слово добавится в блок со всеми полями и аудио из глобального словаря — MP3 отдельно загружать не нужно.
+            </DialogDescription>
+          </DialogHeader>
+
+          {creating ? (
+            // ── Форма нового слова прямо в модалке ──
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-sm font-black text-gray-800">Новое слово словаря</span>
+                <button
+                  type="button"
+                  onClick={() => setCreating(false)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#FAF6EC] px-2.5 py-1 text-xs font-bold text-gray-500 transition hover:text-gray-800"
+                >
+                  <X className="h-3.5 w-3.5" /> к поиску
+                </button>
+              </div>
+              <WordForm
+                mode="create"
+                busy={saving}
+                submitLabel="Сохранить и добавить в урок"
+                onSubmit={(data) => void createAndPick(data)}
+                onCancel={() => setCreating(false)}
+              />
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Поисковая строка */}
+              <div className="relative px-5 pt-4">
+                <Search className="pointer-events-none absolute left-8 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-300" aria-hidden />
+                <Input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Введите слово, напр. hola…"
+                  autoFocus
+                  className="h-11 rounded-2xl border-[#EFECE6] bg-white pl-9"
+                  aria-label="Поиск по словарю"
+                />
+              </div>
+
+              {/* Результаты */}
+              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3">
+                {words === null ? (
+                  <div className="grid place-items-center py-10 text-[#00B49D]">
+                    <Loader2 className="h-6 w-6 animate-spin" />
+                  </div>
+                ) : loadError ? (
+                  <p className="py-6 text-center text-sm font-semibold text-rose-500">{loadError}</p>
+                ) : filtered.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-[#E7D9C5] bg-[#FAF6EC]/50 p-5 text-center">
+                    <p className="text-sm font-bold text-gray-700">{query ? `«${query}» нет в словаре` : 'Словарь пока пуст'}</p>
+                    <p className="mt-1 text-xs text-gray-400">
+                      Создайте слово прямо здесь — оно сохранится в словарь и сразу попадёт в блок.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setCreating(true)}
+                      className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Создать новое слово
+                    </button>
+                  </div>
+                ) : (
+                  filtered.map((w) => {
+                    const picked = isPicked(w)
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        onClick={() => pick(w)}
+                        className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition ${
+                          picked
+                            ? 'border-[#A7E8DC] bg-[#E6F7F4]/60'
+                            : 'border-[#EFECE6] bg-white hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60'
+                        }`}
+                      >
+                        {w.imageUrl ? (
+                          <img src={w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
+                        ) : (
+                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
+                            {w.word.slice(0, 1).toUpperCase() || '•'}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-baseline gap-x-2">
+                            <span className="text-[15px] font-black text-gray-900">{w.word}</span>
+                            {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
+                          </span>
+                          <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
+                        </span>
+                        {w.audioUrl && (
+                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
+                            <Music className="h-4 w-4" aria-hidden />
+                          </span>
+                        )}
+                        {picked && (
+                          <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
+                            в блоке
+                          </span>
+                        )}
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+
+              {/* Подвал: создать новое слово + счётчик */}
+              <div className="flex items-center justify-between gap-3 border-t border-[#EFECE6] bg-[#FAF6EC]/50 px-5 py-3">
+                <span className="text-[11px] text-gray-400">
+                  {words === null ? '' : `${words.length} слов в словаре`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCreating(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Создать новое слово
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}

@@ -318,7 +318,9 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         id: newId('blk'),
         type: 'vocabulary',
         title: 'Новые слова для изучения',
-        words: [{ id: newId('w'), word: '', transcription: '', translation: '', example: '', imageUrl: '', audioUrl: '' }],
+        // Карточки добавляются из Глобального словаря («+ Выбрать из словаря»):
+        // MP3 грузится один раз в Supabase Storage и переиспользуется в уроках
+        words: [],
       }
     case 'quiz': {
       return {
@@ -816,7 +818,7 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'text', variant: 'standard', title: 'Текст / Теория', desc: 'Абзац с форматированием и озвучкой', icon: '📝', color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: '⚡', color: 'bg-orange-50 text-orange-600 border-orange-200' },
   { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: '🏷️', color: 'bg-teal-50 text-teal-600 border-teal-200' },
-  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Слово, транскрипция, фото, аудио и спойлер', icon: '📚', color: 'bg-sky-50 text-sky-600 border-sky-200' },
+  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Карточки из Глобального словаря: слово, перевод, аудио и фото', icon: '📚', color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: '🖼️', color: 'bg-rose-50 text-rose-600 border-rose-200' },

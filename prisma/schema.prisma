@@ -8,6 +8,24 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// ─── Глобальный словарь: централизованное хранилище слов курса ────────────────
+// Одно место для всех слов и их аудио: MP3 грузится ОДИН раз в Supabase Storage
+// (audio/vocabulary/<слово>.mp3) и переиспользуется в любом уроке — в блоке
+// «Карточки слов» хранятся только значения полей (audio_url и др.), поэтому
+// файлы больше не дублируются в бакете. Эквивалент SQL: prisma/sql/0001_global_vocabulary.sql
+model Vocabulary {
+  id            String   @id @default(uuid())
+  word          String   @unique // слово на изучаемом языке (напр. «hola»)
+  translation   String   @default("") // перевод («привет»)
+  transcription String   @default("") // транскрипция
+  audioUrl      String   @default("") @map("audio_url") // публичная ссылка Supabase Storage
+  imageUrl      String   @default("") @map("image_url") // опциональная картинка-подсказка
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("vocabulary")
+}
+
 // Курс — язык или любой другой навык (Испанский, Английский, ...)
 model Course {
   id          String   @id @default(cuid())

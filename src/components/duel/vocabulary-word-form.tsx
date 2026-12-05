@@ -1,0 +1,214 @@
+'use client'
+
+// ─── Форма слова Глобального словаря (добавление/правка) ───────────────────────
+// Общая для страницы «Словарь курса» и модалки «Выбрать из словаря» в редакторе
+// урока. Текстовые поля + MP3 + опциональная картинка; файлы уезжают в Supabase
+// Storage по пути из слова (audio/vocabulary/hola.mp3) — uploadVocabularyMedia.
+
+import { useEffect, useState, type ChangeEvent } from 'react'
+import type { VocabularyEntryDto } from '@/lib/api'
+import { uploadVocabularyMedia } from '@/lib/media'
+import { AudioChip } from './blocks-view'
+import { useToast } from '@/hooks/use-toast'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Check, Image as ImageIcon, Loader2, Music, X } from 'lucide-react'
+
+// Кнопка загрузки файла в форме слова (картинка/MP3 → Supabase Storage)
+function VocabUploadBtn({
+  kind,
+  label,
+  done,
+  uploading,
+  onFile,
+}: {
+  kind: 'image' | 'audio'
+  label: string
+  done: boolean
+  uploading: boolean
+  onFile: (file: File) => void
+}) {
+  return (
+    <label
+      className={`inline-flex cursor-pointer select-none items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+        done
+          ? 'border-[#A7E8DC] bg-[#E6F7F4] text-[#009682]'
+          : 'border-[#EFECE6] bg-white text-gray-600 hover:border-[#00B49D] hover:text-[#009682]'
+      }`}
+      title={kind === 'audio' ? 'MP3 уедет в Supabase Storage: audio/vocabulary/<слово>.mp3' : 'Картинка-подсказка (необязательно)'}
+    >
+      {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : kind === 'audio' ? <Music className="h-3.5 w-3.5" /> : <ImageIcon className="h-3.5 w-3.5" />}
+      <span>{uploading ? 'Загрузка…' : done ? 'Готово ✓' : label}</span>
+      <input
+        type="file"
+        accept={kind === 'audio' ? 'audio/*' : 'image/*'}
+        className="hidden"
+        onChange={(e: ChangeEvent<HTMLInputElement>) => {
+          const file = e.target.files?.[0]
+          if (file) onFile(file)
+          e.target.value = ''
+        }}
+      />
+    </label>
+  )
+}
+
+// Кнопка очистки загруженного файла из формы (ссылка просто убирается)
+function VocabClearBtn({ onClear, title }: { onClear: () => void; title: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClear}
+      title={title}
+      aria-label={title}
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-rose-50 text-rose-500 transition hover:bg-rose-100 hover:text-rose-600"
+    >
+      <X className="h-3.5 w-3.5" aria-hidden />
+    </button>
+  )
+}
+
+export interface WordFormValue {
+  word: string
+  translation: string
+  transcription: string
+  audioUrl: string
+  imageUrl: string
+}
+
+export function WordForm({
+  mode,
+  initial,
+  busy,
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  mode: 'create' | 'edit'
+  initial?: VocabularyEntryDto | null
+  busy: boolean
+  submitLabel?: string
+  onSubmit: (data: WordFormValue) => void
+  onCancel: () => void
+}) {
+  const [word, setWord] = useState(initial?.word ?? '')
+  const [translation, setTranslation] = useState(initial?.translation ?? '')
+  const [transcription, setTranscription] = useState(initial?.transcription ?? '')
+  const [audioUrl, setAudioUrl] = useState(initial?.audioUrl ?? '')
+  const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? '')
+  const [audioBusy, setAudioBusy] = useState(false)
+  const [imageBusy, setImageBusy] = useState(false)
+  const { toast } = useToast()
+
+  // Правку начали с другим словом — перечитываем форму
+  useEffect(() => {
+    setWord(initial?.word ?? '')
+    setTranslation(initial?.translation ?? '')
+    setTranscription(initial?.transcription ?? '')
+    setAudioUrl(initial?.audioUrl ?? '')
+    setImageUrl(initial?.imageUrl ?? '')
+  }, [initial])
+
+  const upload = async (file: File, kind: 'audio' | 'image') => {
+    // Путь объекта строится из слова: пока слово пустое — просим заполнить его первым
+    if (!word.trim()) {
+      toast({ title: 'Сначала введите слово', description: 'MP3 сохраняется как audio/vocabulary/<слово>.mp3 — нужно имя.' })
+      return
+    }
+    const setter = kind === 'audio' ? setAudioBusy : setImageBusy
+    setter(true)
+    try {
+      const res = await uploadVocabularyMedia(file, word.trim(), kind)
+      ;(kind === 'audio' ? setAudioUrl : setImageUrl)(res.url)
+      toast({ title: kind === 'audio' ? 'MP3 загружен в Supabase Storage' : 'Картинка загружена' })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить файл', variant: 'destructive' })
+    } finally {
+      setter(false)
+    }
+  }
+
+  const canSave = word.trim().length > 0 && !busy && !audioBusy && !imageBusy
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!canSave) return
+        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl })
+      }}
+      className="space-y-3"
+    >
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto]">
+        <div className="space-y-1">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Слово (на изучаемом языке)</label>
+          <Input
+            value={word}
+            onChange={(e) => setWord(e.target.value)}
+            placeholder="напр. hola"
+            autoFocus
+            className="h-10 rounded-xl font-bold"
+          />
+        </div>
+        <div className="space-y-1">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Транскрипция</label>
+          <Input
+            value={transcription}
+            onChange={(e) => setTranscription(e.target.value)}
+            placeholder="[ó-la]"
+            className="h-10 w-full rounded-xl font-mono text-sm sm:w-36"
+          />
+        </div>
+      </div>
+
+      <div className="space-y-1">
+        <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Перевод</label>
+        <Input
+          value={translation}
+          onChange={(e) => setTranslation(e.target.value)}
+          placeholder="напр. привет"
+          className="h-10 rounded-xl"
+        />
+      </div>
+
+      <div className="space-y-1.5 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-gray-400">MP3 (хранится один раз, путь из слова)</span>
+          {audioUrl && (
+            <span className="flex items-center gap-1.5">
+              <AudioChip audioUrl={audioUrl} text={word || 'audio'} lang="es-ES" />
+              <VocabClearBtn onClear={() => setAudioUrl('')} title="Убрать аудио" />
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <VocabUploadBtn kind="audio" label={audioUrl ? 'Заменить MP3' : '+ Загрузить MP3'} done={Boolean(audioUrl)} uploading={audioBusy} onFile={(f) => void upload(f, 'audio')} />
+          {audioUrl && <span className="truncate text-[11px] text-gray-400">{audioUrl.split('/').pop()}</span>}
+        </div>
+      </div>
+
+      <div className="space-y-1.5 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Картинка-подсказка (необязательно)</span>
+          {imageUrl && <VocabClearBtn onClear={() => setImageUrl('')} title="Убрать картинку" />}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {imageUrl ? (
+            <img src={imageUrl} alt={word || 'Картинка слова'} className="h-10 w-10 rounded-xl border border-[#EFECE6] object-cover" />
+          ) : null}
+          <VocabUploadBtn kind="image" label={imageUrl ? 'Заменить фото' : '+ Фото'} done={Boolean(imageUrl)} uploading={imageBusy} onFile={(f) => void upload(f, 'image')} />
+        </div>
+      </div>
+
+      <div className="flex justify-end gap-2 pt-1">
+        <Button type="button" variant="outline" onClick={onCancel} className="rounded-full">
+          Отмена
+        </Button>
+        <Button type="submit" disabled={!canSave} className="rounded-full bg-[#00B49D] text-white hover:bg-[#009682]">
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+          {submitLabel ?? (mode === 'create' ? 'Сохранить в словарь' : 'Сохранить')}
+        </Button>
+      </div>
+    </form>
+  )
+}

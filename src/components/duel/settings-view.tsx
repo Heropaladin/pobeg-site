@@ -23,6 +23,7 @@ import { api, type StorageInfo } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId, type NavButtonSetting } from '@/lib/player'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
+import { BookOpen } from 'lucide-react'
 import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import type { Tab } from './bottom-nav'
@@ -357,6 +358,29 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
             </div>
           )}
         </div>
+
+        {/* ── Словарь курса (god): глобальные слова + MP3 в одном месте ── */}
+        {isGodAccount(auth?.username) && (
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('galina:open-dictionary'))}
+            className="flex w-full items-center gap-3 rounded-3xl border border-teal-100 bg-white p-4 text-left shadow-sm transition hover:border-teal-300 hover:shadow"
+            aria-label="Открыть словарь курса"
+          >
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-teal-50">
+              <BookOpen className="h-5 w-5 text-teal-600" aria-hidden />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block font-black text-gray-900">Словарь курса</span>
+              <span className="block text-xs text-gray-400">
+                Все слова в одном месте: MP3 загружается один раз и переиспользуется в любом уроке
+              </span>
+            </span>
+            <span className="shrink-0 text-teal-500" aria-hidden>
+              →
+            </span>
+          </button>
+        )}
 
         {/* Аккаунт: один профиль на всех устройствах */}
         <div className="rounded-3xl border border-teal-200 bg-white p-4 shadow-sm">

@@ -13,6 +13,7 @@ import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
 import { FriendsPanel, useFriendsBadge } from './friends-panel'
 import { GameLogo } from './game-logo'
+import { DictionaryView } from './dictionary-view'
 import { warmUpVoices } from '@/lib/speech'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
@@ -65,6 +66,9 @@ export default function App() {
   const { toast } = useToast()
   // ── Панель «знакомы?» (друзья + все игроки) и бейджи на пилюле ──
   const [friendsOpen, setFriendsOpen] = useState(false)
+  // Страница «Словарь курса» (god): центральное хранилище слов и их MP3.
+  // Открывается из Настроек (событие galina:open-dictionary) поверх всего интерфейса.
+  const [dictionaryOpen, setDictionaryOpen] = useState(false)
   // Клик по уведомлению «новое сообщение»: открыть диалог с этим другом
   const [chatTarget, setChatTarget] = useState<string | null>(null)
   const profileId = usePlayer((s) => s.profile.id)
@@ -252,11 +256,14 @@ export default function App() {
       setChatTarget(peerId)
       setFriendsOpen(true)
     }
+    const onOpenDictionary = () => setDictionaryOpen(true)
     window.addEventListener('galina:open-friends', onOpenFriends)
     window.addEventListener('galina:open-friends-chat', onOpenChat)
+    window.addEventListener('galina:open-dictionary', onOpenDictionary)
     return () => {
       window.removeEventListener('galina:open-friends', onOpenFriends)
       window.removeEventListener('galina:open-friends-chat', onOpenChat)
+      window.removeEventListener('galina:open-dictionary', onOpenDictionary)
     }
   }, [])
 
@@ -337,6 +344,8 @@ export default function App() {
         initialMode={authDialog.mode}
         onOpenChange={(open) => setAuthDialog((s) => ({ ...s, open }))}
       />
+      {/* Страница «Словарь курса» (god): слова и MP3 в одном месте, переиспользуются в уроках */}
+      {mounted && dictionaryOpen && <DictionaryView onClose={() => setDictionaryOpen(false)} />}
       {/* Плашка «Отправляем прогресс… / Нет связи — повтор отправки… / Доставлено»: */}
       {/* честный статус доставки XP и бипок вместо молчаливых потерь */}
       {mounted && !showAuthGate && <XpSyncBanner lifted={hideNav} />}
