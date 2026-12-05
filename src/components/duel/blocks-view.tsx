@@ -7,7 +7,7 @@
 // решены верно (onComplete), каждая ошибка уходит в прогресс юнита (onWrong).
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Volume2, X } from 'lucide-react'
+import { Check, Loader2, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import {
   inlineQuestionAnswerable,
@@ -44,30 +44,46 @@ export function RichSpan({ text }: { text: string }) {
   )
 }
 
-// Кнопка-нота: mp3 автора, если есть, иначе синтез речи по тексту
+// Кнопка-нота: mp3 автора, если есть, иначе синтез речи по тексту.
+// Пока файл пользователя загружается/играет — вместо динамика спиннер:
+// учитель видит, что звучит ИМЕННО его файл, а не мгновенный синтез.
+// onFileError — файл не заиграл (не скачался/формат не поддержан):
+// редактор показывает честное предупреждение (у ученика тихий фолбэк на синтез).
 export function AudioChip({
   audioUrl,
   text,
   lang,
   rate = 0.85,
   big = false,
+  onFileError,
 }: {
   audioUrl?: string
   text: string
   lang: string
   rate?: number
   big?: boolean
+  onFileError?: () => void
 }) {
+  const [busyFile, setBusyFile] = useState(false)
   return (
     <button
       type="button"
       aria-label="Прослушать"
-      onClick={() => playQuestionAudio({ audioUrl, audioText: text }, lang, rate)}
+      onClick={() =>
+        playQuestionAudio({ audioUrl, audioText: text }, lang, rate, {
+          onFileStart: () => setBusyFile(true),
+          onFileEnd: () => setBusyFile(false),
+          onFileError: () => {
+            setBusyFile(false)
+            onFileError?.()
+          },
+        })
+      }
       className={`grid shrink-0 cursor-pointer place-items-center rounded-full bg-teal-50 font-black text-teal-600 transition hover:bg-teal-100 hover:text-teal-700 ${
         big ? 'h-11 w-11' : 'h-8 w-8'
       }`}
     >
-      <Volume2 className={big ? 'h-5 w-5' : 'h-4 w-4'} aria-hidden />
+      {busyFile ? <Loader2 className={`animate-spin ${big ? 'h-5 w-5' : 'h-4 w-4'}`} aria-hidden /> : <Volume2 className={big ? 'h-5 w-5' : 'h-4 w-4'} aria-hidden />}
     </button>
   )
 }
@@ -487,6 +503,7 @@ function ContentBadgeView({ block, lang, rate }: { block: BadgeRuleBlock; lang: 
                   <div className="flex flex-wrap items-center gap-2">
                     <AudioChip audioUrl={ex.audioUrl} text={ex.en} lang={lang} rate={rate} />
                     <span className="font-black text-gray-900">{ex.en}</span>
+                    {ex.transcription.trim() && <span className="font-mono text-xs text-gray-400">[{ex.transcription}]</span>}
                     <span className="text-gray-300">—</span>
                     <SpoilerText text={ex.ru} title="Нажмите, чтобы показать перевод" />
                   </div>

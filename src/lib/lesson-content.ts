@@ -12,10 +12,12 @@ import { blocksOfBody, newBlockId } from './blocks'
 
 export type LessonBlockType = 'text' | 'badge_rule' | 'vocabulary' | 'quiz' | 'table' | 'media'
 
-// Пример-фраза внутри плашки badge_rule: англ + рус + своя озвучка (mp3)
+// Пример-фраза внутри плашки badge_rule: англ + транскрипция + рус + своя озвучка (mp3)
 export interface BadgeExample {
   id: string
   en: string
+  /** Транскрипция примера (например «амиго») — показывается в скобках, необязательная */
+  transcription: string
   ru: string
   audioUrl: string
 }
@@ -235,7 +237,7 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
             id: newId('b'),
             badge: 'do',
             description: 'используется с I, you, we, they.',
-            examples: [{ id: newId('ex'), en: '', ru: '', audioUrl: '' }],
+            examples: [{ id: newId('ex'), en: '', transcription: '', ru: '', audioUrl: '' }],
           },
         ],
       }
@@ -315,7 +317,7 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
             examples: arr(it.examples, (ex) => {
               const e = obj(ex)
               if (!e) return null
-              return { id: str(e.id, 60) || newId('ex'), en: str(e.en, 500), ru: str(e.ru, 500), audioUrl: str(e.audioUrl, 2000) }
+              return { id: str(e.id, 60) || newId('ex'), en: str(e.en, 500), transcription: str(e.transcription, 200), ru: str(e.ru, 500), audioUrl: str(e.audioUrl, 2000) }
             }),
           }
         }),
@@ -445,7 +447,7 @@ function escapeHtml(s: string): string {
 function examplesToBadgeBlock(items: { text: string; translation?: string; audioUrl?: string }[]): LessonBlock | null {
   const examples = items
     .filter((e) => String(e.text ?? '').trim())
-    .map((e) => ({ id: newId('ex'), en: e.text, ru: e.translation ?? '', audioUrl: e.audioUrl ?? '' }))
+    .map((e) => ({ id: newId('ex'), en: e.text, transcription: '', ru: e.translation ?? '', audioUrl: e.audioUrl ?? '' }))
   if (!examples.length) return null
   return { id: newId('blk'), type: 'badge_rule', items: [{ id: newId('b'), badge: '💬', description: 'Примеры употребления', examples }] }
 }
@@ -613,7 +615,7 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
           return {
             id: b.id,
             type: 'badge_rule',
-            items: [{ id: newId('b'), badge: '💬', description: 'Пример употребления', examples: [{ id: newId('ex'), en: b.text, ru: b.translation, audioUrl: b.audioUrl ?? '' }] }],
+            items: [{ id: newId('b'), badge: '💬', description: 'Пример употребления', examples: [{ id: newId('ex'), en: b.text, transcription: '', ru: b.translation, audioUrl: b.audioUrl ?? '' }] }],
           }
         case 'wordCard':
           return {

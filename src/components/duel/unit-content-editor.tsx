@@ -134,6 +134,18 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
 }
 
+// ── Нумерация плашек шагов ───────────────────────────────────────────────────
+
+// Дефолтное имя шага («Шаг 1», «Шаг 2», …) — его можно свободно перенумеровывать.
+// Если учитель переименовал шаг («Знакомство», «Глагол to be»), своё название
+// сохраняется при перетаскивании и удалении соседей.
+const DEFAULT_STEP_LABEL_RE = /^Шаг\s*\d+$/i
+
+function relabelSteps(steps: ContentStep[]): ContentStep[] {
+  let n = 0
+  return steps.map((s) => (DEFAULT_STEP_LABEL_RE.test(s.label.trim()) ? { ...s, label: `Шаг ${++n}` } : s))
+}
+
 // ── Инлайн rich-text мини-редактор (contentEditable + тулбар) ──────────────────
 
 function RichTextField({ html, onChange, placeholder }: { html: string; onChange: (html: string) => void; placeholder?: string }) {
@@ -280,8 +292,10 @@ interface BlockCardProps {
   onDuplicate: () => void
   speechLang: string
   courseName: string
-  uploadFile: (file: File, kind: MediaKind, done: (url: string) => void) => void
+  uploadFile: (file: File, kind: MediaKind, done: (url: string) => void, uploadKey?: string) => void
   isUploading: (key: string) => boolean
+  /** MP3 файла не заиграл (сеть/формат) — честное предупреждение учителю */
+  onAudioError: () => void
 }
 
 function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
@@ -338,9 +352,9 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
 // ── Тела блоков по типам ───────────────────────────────────────────────────────
 
 // Общие пропсы тел блоков (без обёртки-карточки: onUpdate + утилиты загрузки)
-type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'uploadFile' | 'isUploading'>
+type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'uploadFile' | 'isUploading' | 'onAudioError'>
 
-function TextBlockBody({ block, onUpdate, uploadFile, isUploading }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'text' }> }) {
+function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'text' }> }) {
   const uploading = isUploading(`${block.id}:audio`)
   return (
     <div className="space-y-3">
@@ -370,9 +384,15 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading }: BlockBodyPr
             className="w-48 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/50 px-3 py-1.5 text-xs outline-none transition focus:border-[#00B49D] focus:bg-white sm:w-60"
           />
           {(block.audioText.trim() || block.audioUrl) && (
-            <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang="en-US" rate={0.9} />
+            <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang="en-US" rate={0.9} onFileError={onAudioError} />
           )}
-          <UploadBtn kind="audio" label="MP3" doneLabel={block.audioUrl ? 'MP3 ✓' : 'MP3'} uploading={uploading} onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }))} />
+          <UploadBtn
+            kind="audio"
+            label="MP3"
+            doneLabel={block.audioUrl ? 'MP3 ✓' : 'MP3'}
+            uploading={uploading}
+            onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }), `${block.id}:audio`)}
+          />
         </div>
       </div>
 
@@ -393,7 +413,7 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading }: BlockBodyPr
   )
 }
 
-function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'badge_rule' }> }) {
+function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'badge_rule' }> }) {
   return (
     <div className="space-y-4">
       {block.items.map((item, bIdx) => (
@@ -439,7 +459,7 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                 type="button"
                 onClick={() => {
                   const next = [...block.items]
-                  next[bIdx] = { ...item, examples: [...item.examples, { id: uid('ex'), en: '', ru: '', audioUrl: '' }] }
+                  next[bIdx] = { ...item, examples: [...item.examples, { id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '' }] }
                   onUpdate({ ...block, items: next })
                 }}
                 className="rounded-full bg-[#E6F7F4] px-2.5 py-1 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
@@ -463,7 +483,21 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                       onUpdate({ ...block, items: next })
                     }}
                     placeholder="Фраза на изучаемом языке"
-                    className="flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm font-bold text-gray-900 outline-none focus:border-[#00B49D]"
+                    className="min-w-[140px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm font-bold text-gray-900 outline-none focus:border-[#00B49D]"
+                  />
+                  <input
+                    type="text"
+                    value={ex.transcription}
+                    onChange={(e) => {
+                      const next = [...block.items]
+                      const nextEx = [...item.examples]
+                      nextEx[exIdx] = { ...ex, transcription: e.target.value }
+                      next[bIdx] = { ...item, examples: nextEx }
+                      onUpdate({ ...block, items: next })
+                    }}
+                    placeholder="[транскрипция]"
+                    className="w-24 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 px-2.5 py-1.5 font-mono text-xs text-gray-500 outline-none focus:border-[#00B49D] focus:bg-white sm:w-28"
+                    aria-label="Транскрипция примера"
                   />
                   <input
                     type="text"
@@ -476,16 +510,30 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                       onUpdate({ ...block, items: next })
                     }}
                     placeholder="Перевод (скроется под спойлером)"
-                    className="flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-600 outline-none focus:border-[#00B49D]"
+                    className="min-w-[140px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-600 outline-none focus:border-[#00B49D]"
                   />
-                  {(ex.en.trim() || ex.audioUrl) && <AudioChip audioUrl={ex.audioUrl} text={ex.en || 'audio'} lang={speechLang} rate={0.9} />}
-                  <UploadBtn kind="audio" label="MP3" doneLabel={ex.audioUrl ? '✓' : ''} uploading={uploading} onFile={(f) => uploadFile(f, 'audio', (url) => {
-                    const next = [...block.items]
-                    const nextEx = [...item.examples]
-                    nextEx[exIdx] = { ...ex, audioUrl: url }
-                    next[bIdx] = { ...item, examples: nextEx }
-                    onUpdate({ ...block, items: next })
-                  })} icon={<UploadCloud className="h-3.5 w-3.5" />} />
+                  {(ex.en.trim() || ex.audioUrl) && <AudioChip audioUrl={ex.audioUrl} text={ex.en || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
+                  <UploadBtn
+                    kind="audio"
+                    label="MP3"
+                    doneLabel={ex.audioUrl ? '✓' : ''}
+                    uploading={uploading}
+                    onFile={(f) =>
+                      uploadFile(
+                        f,
+                        'audio',
+                        (url) => {
+                          const next = [...block.items]
+                          const nextEx = [...item.examples]
+                          nextEx[exIdx] = { ...ex, audioUrl: url }
+                          next[bIdx] = { ...item, examples: nextEx }
+                          onUpdate({ ...block, items: next })
+                        },
+                        `${block.id}:${item.id}:${exIdx}`,
+                      )
+                    }
+                    icon={<UploadCloud className="h-3.5 w-3.5" />}
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -507,7 +555,7 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
 
       <button
         type="button"
-        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: 'new', description: 'Описание новой формы…', examples: [{ id: uid('ex'), en: '', ru: '', audioUrl: '' }] }] })}
+        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: 'new', description: 'Описание новой формы…', examples: [{ id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '' }] }] })}
         className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
       >
         <Plus className="h-3.5 w-3.5" /> Добавить плашку с правилом
@@ -516,7 +564,7 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
   )
 }
 
-function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'vocabulary' }> }) {
+function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'vocabulary' }> }) {
   const adj = langAdj(courseName)
   return (
     <div className="space-y-4">
@@ -557,7 +605,7 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
                   placeholder="[транскрипция]"
                   className="w-28 rounded-xl border border-[#EFECE6] bg-white px-2.5 py-1.5 font-mono text-xs text-gray-500 outline-none focus:border-[#00B49D]"
                 />
-                {(w.word.trim() || w.audioUrl) && <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} />}
+                {(w.word.trim() || w.audioUrl) && <AudioChip audioUrl={w.audioUrl} text={w.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
               </div>
 
               <input
@@ -605,17 +653,43 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
                     </div>
                   ) : null}
 
-                  <UploadBtn kind="image" label="Фото" doneLabel={w.imageUrl ? 'Сменить фото' : '+ Фото'} uploading={imgUp} onFile={(f) => uploadFile(f, 'image', (url) => {
-                    const next = [...block.words]
-                    next[wIdx] = { ...w, imageUrl: url }
-                    onUpdate({ ...block, words: next })
-                  })} />
+                  <UploadBtn
+                    kind="image"
+                    label="Фото"
+                    doneLabel={w.imageUrl ? 'Сменить фото' : '+ Фото'}
+                    uploading={imgUp}
+                    onFile={(f) =>
+                      uploadFile(
+                        f,
+                        'image',
+                        (url) => {
+                          const next = [...block.words]
+                          next[wIdx] = { ...w, imageUrl: url }
+                          onUpdate({ ...block, words: next })
+                        },
+                        `${block.id}:img:${w.id}`,
+                      )
+                    }
+                  />
 
-                  <UploadBtn kind="audio" label="MP3" doneLabel={w.audioUrl ? 'MP3 ✓' : '+ MP3'} uploading={audUp} onFile={(f) => uploadFile(f, 'audio', (url) => {
-                    const next = [...block.words]
-                    next[wIdx] = { ...w, audioUrl: url }
-                    onUpdate({ ...block, words: next })
-                  })} />
+                  <UploadBtn
+                    kind="audio"
+                    label="MP3"
+                    doneLabel={w.audioUrl ? 'MP3 ✓' : '+ MP3'}
+                    uploading={audUp}
+                    onFile={(f) =>
+                      uploadFile(
+                        f,
+                        'audio',
+                        (url) => {
+                          const next = [...block.words]
+                          next[wIdx] = { ...w, audioUrl: url }
+                          onUpdate({ ...block, words: next })
+                        },
+                        `${block.id}:aud:${w.id}`,
+                      )
+                    }
+                  />
                 </div>
 
                 <button
@@ -646,7 +720,7 @@ function VocabularyBlockBody({ block, onUpdate, uploadFile, isUploading, speechL
 // ── Блок «Тест»: инлайн-редактор вопросов (без модалок и банка вопросов) ──────
 // Вопросы хранятся прямо в JSONB блока (questions[]), каждый — карточка в стопке:
 // тип «Выбор варианта» (радио-кружок у правильного) или «Ввод текста» (перевод).
-function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }: BlockBodyProps & { block: QuizLessonBlock }) {
+function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
   // Развёрнутые карточки вопросов: новые добавляются сразу развёрнутыми
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(block.questions.map((q) => q.id)))
 
@@ -894,14 +968,14 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }:
                     label="+ Картинка"
                     doneLabel={q.imageUrl ? 'Сменить картинку' : '+ Картинка'}
                     uploading={imgUp}
-                    onFile={(f) => uploadFile(f, 'image', (url) => updateQuestion(q.id, { imageUrl: url }))}
+                    onFile={(f) => uploadFile(f, 'image', (url) => updateQuestion(q.id, { imageUrl: url }), `${q.id}:img`)}
                   />
                   <UploadBtn
                     kind="audio"
                     label="+ MP3"
                     doneLabel={q.audioUrl ? 'MP3 ✓' : '+ MP3'}
                     uploading={audUp}
-                    onFile={(f) => uploadFile(f, 'audio', (url) => updateQuestion(q.id, { audioUrl: url }))}
+                    onFile={(f) => uploadFile(f, 'audio', (url) => updateQuestion(q.id, { audioUrl: url }), `${q.id}:aud`)}
                   />
                   <input
                     type="text"
@@ -911,7 +985,7 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }:
                     className="min-w-[180px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-xs outline-none focus:border-[#00B49D]"
                     aria-label={`Озвучка вопроса ${qIdx + 1}`}
                   />
-                  {(q.audioText.trim() || q.audioUrl) && <AudioChip audioUrl={q.audioUrl} text={q.audioText || 'audio'} lang={speechLang} rate={0.9} />}
+                  {(q.audioText.trim() || q.audioUrl) && <AudioChip audioUrl={q.audioUrl} text={q.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
                   {q.imageUrl && (
                     <div className="relative inline-block w-full max-w-xs">
                       {/* Прямая ссылка Supabase Storage — NOT blob:, NOT base64 */}
@@ -1022,14 +1096,19 @@ function TableBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<L
   )
 }
 
-function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'media' }> }) {
+function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'media' }> }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const imgUp = isUploading(`${block.id}:img`)
   const audUp = isUploading(`${block.id}:aud`)
 
   const startUpload = (file: File) => {
     if (!file.type.startsWith('image/')) return
-    uploadFile(file, 'image', (url) => onUpdate({ ...block, imageUrl: url, storagePath: url }))
+    uploadFile(
+      file,
+      'image',
+      (url) => onUpdate({ ...block, imageUrl: url, storagePath: url }),
+      `${block.id}:img`,
+    )
   }
 
   return (
@@ -1079,15 +1158,21 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang }
             placeholder="Текст аудиодорожки…"
             className="flex-1 rounded-xl border border-[#EFECE6] px-3.5 py-2 text-sm outline-none focus:border-[#00B49D]"
           />
-          {(block.audioText.trim() || block.audioUrl) && <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang={speechLang} rate={0.9} />}
-          <UploadBtn kind="audio" label="MP3" doneLabel={block.audioUrl ? '✓' : ''} uploading={audUp} onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }))} />
+          {(block.audioText.trim() || block.audioUrl) && <AudioChip audioUrl={block.audioUrl} text={block.audioText || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />}
+          <UploadBtn
+            kind="audio"
+            label="MP3"
+            doneLabel={block.audioUrl ? '✓' : ''}
+            uploading={audUp}
+            onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }), `${block.id}:aud`)}
+          />
         </div>
       </div>
     </div>
   )
 }
 
-// ── Перетаскиваемая плашка шага (dnd-kit) ──────────────────────────────────────
+// ── Перетаскиваемая плашка шага (dnd-kit) с переименованием ────────────────────
 
 function SortableStepPill({
   step,
@@ -1095,6 +1180,7 @@ function SortableStepPill({
   isEditor,
   onActivate,
   onDelete,
+  onRename,
   children,
 }: {
   step: ContentStep
@@ -1102,9 +1188,70 @@ function SortableStepPill({
   isEditor: boolean
   onActivate: () => void
   onDelete: () => void
+  onRename?: (label: string) => void
   children: ReactNode
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: step.id })
+  // Переименование: карандаш → инлайн-поле прямо в плашке; Enter/blur — сохранить,
+  // Esc — отменить. Пока редактируем, перетаскивание выключено (иначе буквы таскают
+  // плашку), клик мимо поля — обычный blur-коммит.
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(step.label)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const startEdit = () => {
+    setDraft(step.label)
+    setEditing(true)
+    requestAnimationFrame(() => inputRef.current?.select())
+  }
+
+  const cancelEdit = () => {
+    setDraft(step.label)
+    setEditing(false)
+  }
+
+  const commitEdit = () => {
+    setEditing(false)
+    const v = draft.trim().slice(0, 40)
+    if (v && v !== step.label) onRename?.(v)
+  }
+
+  if (editing) {
+    return (
+      <div
+        ref={setNodeRef}
+        style={{ transform: CSS.Transform.toString(transform), transition }}
+        className={`inline-flex select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold shadow-sm transition-all ${active ? 'border-[#F97316] bg-[#F97316] text-white' : 'border-[#00B49D] bg-white text-gray-800'}`}
+      >
+        <input
+          ref={inputRef}
+          value={draft}
+          autoFocus
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitEdit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              commitEdit()
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              cancelEdit()
+            }
+          }}
+          maxLength={40}
+          aria-label="Название шага"
+          title="Введите новое название шага (Enter — сохранить, Esc — отменить)"
+          className={`w-28 bg-transparent text-xs font-bold outline-none sm:w-36 ${active ? 'text-white placeholder-white/70' : 'text-gray-900'}`}
+          placeholder="Название шага"
+        />
+        <span className="text-[10px] font-bold opacity-60" aria-hidden>
+          Enter
+        </span>
+      </div>
+    )
+  }
+
   let pillClass = 'bg-[#FAF8F3] text-gray-600 border-[#EFECE6] hover:border-[#00B49D]/50'
   if (active) pillClass = 'bg-[#F97316] text-white border-[#F97316] shadow-sm shadow-orange-200'
   else if (step.completed) pillClass = 'bg-[#E6F7F4] text-[#008C7A] border-[#00B49D]/30'
@@ -1119,6 +1266,21 @@ function SortableStepPill({
       className={`inline-flex select-none items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 py-2 text-xs font-bold transition-all ${pillClass} ${isDragging ? 'opacity-50 shadow-lg' : ''} ${isEditor ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'} touch-none`}
     >
       {children}
+      {isEditor && onRename && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation()
+            startEdit()
+          }}
+          className={`rounded-full p-0.5 transition ${active ? 'text-white/80 hover:bg-black/15 hover:text-white' : 'text-gray-400 hover:bg-black/10 hover:text-[#009682]'}`}
+          title="Переименовать шаг"
+          aria-label={`Переименовать ${step.label}`}
+        >
+          <Pencil className="h-3 w-3" />
+        </button>
+      )}
     </div>
   )
 }
@@ -1225,7 +1387,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     }
     mutate((c) => ({
       ...c,
-      steps: c.steps.filter((_, i) => i !== idx).map((s, i) => ({ ...s, label: `Шаг ${i + 1}` })),
+      // Нумерация обновляется только у дефолтных плашек («Шаг N»): своё название
+      // шага учитель не теряет при удалении соседа
+      steps: relabelSteps(c.steps.filter((_, i) => i !== idx)),
     }))
     setActiveStepIndex((prev) => Math.max(0, Math.min(prev, content.steps.length - 2)))
     showToast('Шаг удалён')
@@ -1245,7 +1409,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     if (from < 0 || to < 0) return
     mutate((c) => ({
       ...c,
-      steps: arrayMove(c.steps, from, to).map((s, i) => ({ ...s, label: `Шаг ${i + 1}` })),
+      // Дефолтные «Шаг N» перенумеровываются по новому порядку, переименованные
+      // шаги сохраняют своё название
+      steps: relabelSteps(arrayMove(c.steps, from, to)),
     }))
     setActiveStepIndex(to)
     showToast('Порядок шагов обновлён')
@@ -1295,9 +1461,12 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   }
 
   // ── Загрузка медиа: файл → Supabase Storage → publicUrl в стейт блока ──
+  // uploadKey — ключ из isUploading() на месте вызова: пока файл едет, кнопка
+  // загрузки показывает спиннер (раньше ключи не совпадали и спиннер не был виден,
+  // из-за чего клик по динамику до конца загрузки слышал старый звук/синтез).
   const uploadFile = useCallback(
-    (file: File, kind: MediaKind, done: (url: string) => void) => {
-      const key = `${file.name}:${file.size}:${Date.now()}`
+    (file: File, kind: MediaKind, done: (url: string) => void, uploadKey?: string) => {
+      const key = uploadKey || `${file.name}:${file.size}:${Date.now()}`
       setUploadKeys((prev) => ({ ...prev, [key]: true }))
       uploadLessonMedia(file, kind)
         .then(({ url, where }) => {
@@ -1398,6 +1567,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     courseName: unit.course.name,
     uploadFile,
     isUploading,
+    onAudioError: () => showToast('MP3 не заиграл: файл не скачался или не поддерживается браузером — загрузите его заново'),
   }
 
   return (
@@ -1476,6 +1646,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       setOpenPickerAt(null)
                     }}
                     onDelete={() => handleDeleteStep(idx)}
+                    onRename={mode === 'editor' ? (label) => updateStep(idx, { label }) : undefined}
                   >
                     {mode === 'editor' && <GripVertical className="h-3.5 w-3.5 opacity-60" />}
                     {step.completed && idx !== activeStepIndex && <span className="text-[#00B49D]" aria-hidden>✓</span>}
@@ -1512,7 +1683,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           </DndContext>
 
           {mode === 'editor' && (
-            <div className="text-[11px] text-gray-400">💡 Совет: перетаскивайте плашки шагов мышью, чтобы менять порядок прохождения урока.</div>
+            <div className="text-[11px] text-gray-400">
+              💡 Совет: перетаскивайте плашки шагов мышью, чтобы менять порядок прохождения урока. Карандаш на плашке — переименовать шаг (Enter — сохранить, Esc — отменить).
+            </div>
           )}
         </section>
 
