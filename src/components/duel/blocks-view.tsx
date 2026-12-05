@@ -562,6 +562,12 @@ function ContentVocabularyView({ block, lang, rate }: { block: VocabularyBlock; 
 
 // ── Карточка вопроса инлайн-теста: «Выбор варианта» или «Ввод текста» ──────────
 // Вопросы хранятся прямо в JSONB блока quiz (questions[]) — без банка вопросов.
+
+// Карточка-владелец цифровой клавиатуры (1–9): на шаге может быть несколько
+// тест-блоков, и цифра должна отвечать только в одной карточке (последней
+// зарегистрированной), иначе «1» нажала бы сразу во всех тестах шага.
+let activeKeypadCard: string | null = null
+
 function ContentQuizQuestionCard({
   question,
   index,
@@ -602,6 +608,31 @@ function ContentQuizQuestionCard({
       onWrong()
     }
   }
+
+  // Выбор варианта клавишами 1–9 (как в тесте слов и практике — запрос игрока).
+  // Работает, пока вопрос не отвечен и ни одно поле ввода не в фокусе.
+  // Без массива зависимостей: карточка перерегистрируется на каждом рендере —
+  // актуальный вопрос каждого тест-блока всегда готов принимать цифры.
+  useEffect(() => {
+    if (done || question.type !== 'multiple_choice' || options.length === 0) return
+    activeKeypadCard = question.id
+    const handler = (e: KeyboardEvent) => {
+      if (activeKeypadCard !== question.id) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const num = Number(e.key)
+      if (!Number.isInteger(num) || num < 1 || num > options.length) return
+      const opt = options[num - 1]
+      if (!opt) return
+      e.preventDefault()
+      pickMc(opt)
+    }
+    window.addEventListener('keydown', handler)
+    return () => {
+      window.removeEventListener('keydown', handler)
+      if (activeKeypadCard === question.id) activeKeypadCard = null
+    }
+  })
 
   const checkInput = () => {
     if (done || !typed.trim()) return
@@ -664,18 +695,27 @@ function ContentQuizQuestionCard({
         <img src={question.imageUrl} alt="Иллюстрация вопроса" className="max-h-56 w-full rounded-2xl border border-orange-100 object-cover" />
       )}
 
-      {/* Тип «Выбор варианта»: радиокнопки в ОДНУ колонку, проверка сразу при клике.
-          Раньше была сетка в 2 колонки — варианты липли друг к другу и «выглядели ужасно». */}
+      {/* Тип «Выбор варианта»: сетка в 2 КОЛОНКИ — по 2 варианта на строку (как раньше),
+          проверка сразу при клике. Кружок с цифрой — вариант выбирается и клавишей 1–9.
+          Результат виден мгновенно: правильный — заливка зелёным, ошибка — красным. */}
       {question.type === 'multiple_choice' && options.length > 0 && (
-        <div className="grid grid-cols-1 gap-2.5" role="radiogroup" aria-label="Варианты ответа">
-          {options.map((opt) => {
+        <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Варианты ответа">
+          {options.map((opt, optIdx) => {
             const isPicked = selected === opt
             const isRight = opt === question.correctAnswer.trim()
+            const answeredNow = answered || done
             let style = 'border-orange-100 bg-orange-50/60 text-gray-800 hover:border-teal-300 hover:bg-teal-50'
-            if (answered || done) {
-              if (isRight) style = 'border-teal-300 bg-teal-50 font-black text-teal-900'
-              else if (isPicked) style = 'border-red-300 bg-red-50 text-red-900'
-              else style = 'border-gray-100 bg-gray-50 text-gray-400 opacity-70'
+            let chipCls = 'bg-white text-gray-400 ring-1 ring-orange-100'
+            if (answeredNow) {
+              if (isRight) {
+                style = 'border-teal-500 bg-teal-500 font-black text-white shadow-md'
+                chipCls = 'bg-white/25 text-white'
+              } else if (isPicked) {
+                style = 'border-red-500 bg-red-500 font-black text-white shadow-md'
+                chipCls = 'bg-white/25 text-white'
+              } else {
+                style = 'border-gray-100 bg-gray-50 text-gray-400 opacity-70'
+              }
             }
             return (
               <button
@@ -685,11 +725,14 @@ function ContentQuizQuestionCard({
                 aria-checked={isPicked}
                 disabled={answered}
                 onClick={() => pickMc(opt)}
-                className={`flex cursor-pointer items-center justify-between gap-2 rounded-2xl border-2 p-4 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
+                className={`flex cursor-pointer items-center gap-2 rounded-2xl border-2 p-3 text-left text-[15px] font-bold transition disabled:cursor-default ${style}`}
               >
-                <span>{opt}</span>
-                {(answered || done) && isRight && <span aria-hidden className="shrink-0 text-teal-500">✓</span>}
-                {(answered || done) && isPicked && !isRight && <span aria-hidden className="shrink-0 text-red-400">✕</span>}
+                <span aria-hidden className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-black ${chipCls}`}>
+                  {optIdx + 1}
+                </span>
+                <span className="min-w-0 flex-1">{opt}</span>
+                {answeredNow && isRight && <Check className="h-4 w-4 shrink-0" aria-hidden />}
+                {answeredNow && isPicked && !isRight && <X className="h-4 w-4 shrink-0" aria-hidden />}
               </button>
             )
           })}
@@ -732,31 +775,15 @@ function ContentQuizQuestionCard({
         </div>
       )}
 
-      {(done || answered) && question.explanation.trim() && (
-        <div className={`flex items-start justify-between gap-3 rounded-2xl border p-4 ${done ? 'border-teal-200 bg-teal-50/60 text-teal-950' : 'border-orange-200 bg-orange-50 text-orange-950'}`}>
-          <div className="text-sm leading-relaxed">
-            <span className="mb-0.5 block font-black">{done ? '🎉 Верно!' : '💡 Почти! Посмотрите объяснение:'}</span>
-            <RichSpan text={question.explanation} />
-          </div>
-          {!done && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelected(null)
-                setTyped('')
-                setWrongFlash(false)
-              }}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white"
-            >
-              ↺ Заново
-            </button>
-          )}
-        </div>
-      )}
-
-      {wrongFlash && !question.explanation.trim() && !done && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-bold text-orange-950">
-          <span>Пока не то — попробуй ещё раз!</span>
+      {/* Статус ответа: яркое уведомление — правильно/неправильно видно МГНОВЕННО.
+          Ошибка — красная плашка (правильный вариант горит зелёным в сетке);
+          для «ввода текста» answered не наступает — ориентируемся на wrongFlash. */}
+      {!done && (answered || wrongFlash) && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border-2 border-red-300 bg-red-100 px-4 py-3">
+          <span className="flex items-center gap-2 text-sm font-black text-red-800">
+            <X className="h-4 w-4 shrink-0" aria-hidden />
+            {question.type === 'input' ? 'Пока не то — попробуй ещё раз!' : 'Неверно — правильный ответ подсвечен зелёным'}
+          </span>
           <button
             type="button"
             onClick={() => {
@@ -764,15 +791,40 @@ function ContentQuizQuestionCard({
               setTyped('')
               setWrongFlash(false)
             }}
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/80 px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-xs font-black text-gray-600 hover:bg-white/70"
           >
             ↺ Заново
           </button>
         </div>
       )}
+      {done && question.type === 'multiple_choice' && (
+        <div className="flex items-center gap-2 rounded-2xl border-2 border-teal-300 bg-teal-100 px-4 py-3 text-sm font-black text-teal-900">
+          <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
+          Верно!
+        </div>
+      )}
+
+      {done && question.explanation.trim() && (
+        <div className="flex items-start gap-2 rounded-2xl border border-teal-200 bg-teal-50/60 p-4 text-teal-950">
+          <span aria-hidden>💡</span>
+          <div className="text-sm leading-relaxed">
+            <RichSpan text={question.explanation} />
+          </div>
+        </div>
+      )}
+      {answered && !done && question.explanation.trim() && (
+        <div className="flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-red-950">
+          <span aria-hidden>💡</span>
+          <div className="text-sm leading-relaxed">
+            <RichSpan text={question.explanation} />
+          </div>
+        </div>
+      )}
 
       {!answered && !done && question.type === 'multiple_choice' && (
-        <p className="text-xs font-semibold text-gray-400">Выберите вариант — проверка произойдёт сразу</p>
+        <p className="text-xs font-semibold text-gray-400">
+          Выберите вариант мышкой или клавишами 1–{options.length} — проверка произойдёт сразу
+        </p>
       )}
       {!done && question.type === 'input' && (
         <p className="text-xs font-semibold text-gray-400">Регистр и пунктуация не важны{quizAcceptedAnswers(question).length > 1 ? ' — примется любой из вариантов учителя' : ''}</p>

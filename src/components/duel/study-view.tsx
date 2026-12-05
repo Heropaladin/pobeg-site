@@ -36,7 +36,7 @@ import { WordMistakesDialog } from './word-mistakes-dialog'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { AlertTriangle, BookMarked, BookOpen, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+import { BookMarked, BookOpen, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -70,19 +70,12 @@ interface StudyViewProps {
   onStartPractice: (courseId: string, unitId: string) => void
 }
 
-// Цветовые маркеры меню юнитов (запрос игрока): ошибки — 0 серый, много красный;
-// слова — частично жёлтый, все — зелёный
-export function errorsBadgeCls(n: number): string {
-  if (n <= 0) return 'bg-gray-100 text-gray-500'
-  if (n < 5) return 'bg-amber-50 text-amber-600'
-  if (n < 10) return 'bg-orange-100 text-orange-600'
-  return 'bg-red-100 text-red-600'
-}
-
-export function wordsBadgeCls(done: number, total: number): string {
-  if (total > 0 && done >= total) return 'bg-teal-100 text-teal-700'
-  if (done > 0) return 'bg-yellow-100 text-yellow-700'
-  return 'bg-gray-100 text-gray-500'
+// Цвет ТЕКСТА статистики юнита (маленькая строка в таблетке):
+// все слова — зелёный, частично — жёлтый, ноль — серый
+export function wordsTextCls(done: number, total: number): string {
+  if (total > 0 && done >= total) return 'text-teal-600'
+  if (done > 0) return 'text-yellow-600'
+  return 'text-gray-400'
 }
 
 interface UnitProgressInfo {
@@ -481,90 +474,98 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
       <WordMistakesDialog open={mistakesOpen} onOpenChange={setMistakesOpen} />
 
       <div className="space-y-3">
-        {course.units.map((u, i) => (
-          <div
-            key={u.id}
-            className="rounded-3xl border border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]"
-          >
-            <div className="flex items-start gap-3">
-              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl bg-teal-500 text-sm font-black text-white">
-                {i + 1}
-              </span>
-              <div className="min-w-0 flex-1">
-                <h2 className="font-black text-gray-900">{u.title}</h2>
-                {u.subtitle && <p className="truncate text-xs italic text-gray-400">{u.subtitle}</p>}
-                <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">
-                    <BookOpen className="h-3 w-3" /> {u.wordsCount}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">
-                    <Puzzle className="h-3 w-3" /> {u.grammarCount}
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-gray-500">
-                    <HelpCircle className="h-3 w-3" /> {u.questionsCount}
-                  </span>
-                  {/* Прогресс юнита: пройден + цветовые маркеры ошибок и слов */}
-                  {(() => {
-                    const prog = unitProgress[u.id]
-                    if (!prog) return null
-                    return (
-                      <>
-                        {prog.completed && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-teal-500 px-2 py-0.5 text-white">
-                            <CheckCircle2 className="h-3 w-3" /> Пройден
-                          </span>
-                        )}
-                        {prog.totalErrors > 0 && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${errorsBadgeCls(prog.totalErrors)}`}
-                            title="Суммарные ошибки за все прохождения урока"
-                          >
-                            <AlertTriangle className="h-3 w-3" /> ошибок {prog.totalErrors}
-                          </span>
-                        )}
-                        {u.wordsCount > 0 && (
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${wordsBadgeCls(prog.wordsDone.length, u.wordsCount)}`}
-                            title="Слова юнита, отвеченные верно в тестах слов"
-                          >
-                            <BookOpen className="h-3 w-3" /> слова {prog.wordsDone.length}/{u.wordsCount}
-                          </span>
-                        )}
-                      </>
-                    )
-                  })()}
-                </div>
-              </div>
-              {isGod && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setDeleteUnitId(u.id)}
-                  aria-label="Удалить юнит"
-                  className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
+        {course.units.map((u, i) => {
+          // Прогресс юнита: пройден — ВСЯ таблетка светится зелёным (запрос игрока);
+          // в маленькой строке статистики: ошибки красным, слова — зелёные/жёлтые/серые
+          const prog = unitProgress[u.id]
+          const completed = prog?.completed ?? false
+          return (
+            <div
+              key={u.id}
+              className={`rounded-3xl border p-4 transition ${
+                completed
+                  ? 'border-teal-300 bg-gradient-to-b from-teal-50 to-emerald-50/80 shadow-[0_0_26px_-6px_rgba(16,185,129,0.55)]'
+                  : 'border-orange-100 bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <span
+                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl text-sm font-black text-white ${
+                    completed ? 'bg-teal-500 ring-2 ring-white' : 'bg-teal-500'
+                  }`}
                 >
-                  <Trash2 className="h-4 w-4" />
+                  {i + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className={`font-black ${completed ? 'text-teal-900' : 'text-gray-900'}`}>{u.title}</h2>
+                  {u.subtitle && <p className="truncate text-xs italic text-gray-400">{u.subtitle}</p>}
+                  {/* Статистика юнита маленькими буквами (не перегружает, но всё видно):
+                      ошибки — красным, слова X/Y — зелёные (все) / жёлтые (частично) / серые (ноль) */}
+                  {prog && (
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-bold">
+                      {prog.totalErrors > 0 && (
+                        <span className="text-red-500" title="Суммарные ошибки за все прохождения урока">
+                          ошибки: {prog.totalErrors}
+                        </span>
+                      )}
+                      {u.wordsCount > 0 && (
+                        <span
+                          className={wordsTextCls(prog.wordsDone.length, u.wordsCount)}
+                          title="Слова юнита, отвеченные верно в тестах слов"
+                        >
+                          слова {prog.wordsDone.length}/{u.wordsCount}
+                        </span>
+                      )}
+                      {completed && (
+                        <span className="inline-flex items-center gap-1 text-teal-600">
+                          <CheckCircle2 className="h-3 w-3" /> пройден
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">
+                      <BookOpen className="h-3 w-3" /> {u.wordsCount}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">
+                      <Puzzle className="h-3 w-3" /> {u.grammarCount}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-gray-500">
+                      <HelpCircle className="h-3 w-3" /> {u.questionsCount}
+                    </span>
+                  </div>
+                </div>
+                {isGod && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setDeleteUnitId(u.id)}
+                    aria-label="Удалить юнит"
+                    className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <Button
+                  onClick={() => setUnitId(u.id)}
+                  variant="outline"
+                  className="h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50"
+                >
+                  <GraduationCap className="mr-1 h-4 w-4" /> Урок
                 </Button>
-              )}
+                <Button
+                  onClick={() => onStartPractice(course.id, u.id)}
+                  disabled={u.questionsCount === 0}
+                  className="h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
+                >
+                  <Zap className="mr-1 h-4 w-4" /> Практика
+                </Button>
+              </div>
             </div>
-            <div className="mt-3 flex gap-2">
-              <Button
-                onClick={() => setUnitId(u.id)}
-                variant="outline"
-                className="h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50"
-              >
-                <GraduationCap className="mr-1 h-4 w-4" /> Урок
-              </Button>
-              <Button
-                onClick={() => onStartPractice(course.id, u.id)}
-                disabled={u.questionsCount === 0}
-                className="h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40"
-              >
-                <Zap className="mr-1 h-4 w-4" /> Практика
-              </Button>
-            </div>
-          </div>
-        ))}
+          )
+        })}
 
         {isGod && (
           <button
