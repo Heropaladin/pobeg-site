@@ -150,7 +150,13 @@ export class ApiError extends Error {
   }
 }
 
-async function json<T>(url: string, init?: RequestInit): Promise<T> {
+// Таймаут по умолчанию для JSON-запросов: fetch в браузере НЕ имеет своего
+// таймаута — зависшее соединение (сонный Render, рваная мобильная сеть) висело
+// бы вечно, а спиннеры на экранах ждали бы ответа бесконечно. 30 секунд
+// достаточно даже холодному Render-инстансу с внешней базой.
+const DEFAULT_TIMEOUT_MS = 30_000
+
+async function json<T>(url: string, init?: RequestInit, opts?: { timeoutMs?: number }): Promise<T> {
   const method = init?.method ?? 'GET'
   // ── God-заголовки для правок контента ──
   // Сервер разрешает править контент (курсы/юниты/слова/вопросы/шаги/аудио)
@@ -159,21 +165,37 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   // Для всех остальных игроков правка честно отклоняется 403.
   const isContentMutation = method !== 'GET' && (CONTENT_MUTATION_RE.test(url) || url.startsWith('/api/audio/upload'))
   const godHeaders = isContentMutation ? api.godAuthHeaders() : {}
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...godHeaders,
-      // Ген аватара: сервер принимает пуш аватара только со свежим геном —
-      // иначе god-правка аватара другого игрока перетёрлась бы при его синке
-      'x-avatar-gen': String(usePlayer.getState().profile.avatarGen ?? 0),
-      // Часовой пояс ученика на каждом запросе: сервер держит его в БД,
-      // чтобы эффективный стрик бипок считал «сегодня/вчера» по календарю
-      // ученика, а не по устаревшему поясу последней бипки
-      'x-tz-offset': String(localTzOffset()),
-    },
-    cache: 'no-store',
-    ...filterAvatarPush(init),
-  })
+  // AbortController: по истечении таймаута рвём зависший запрос — вместо
+  // бесконечного «грузит» игрок честно получает ошибку и может повторить.
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), opts?.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await fetch(url, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...godHeaders,
+        // Ген аватара: сервер принимает пуш аватара только со свежим геном —
+        // иначе god-правка аватара другого игрока перетёрлась бы при его синке
+        'x-avatar-gen': String(usePlayer.getState().profile.avatarGen ?? 0),
+        // Часовой пояс ученика на каждом запросе: сервер держит его в БД,
+        // чтобы эффективный стрик бипок считал «сегодня/вчера» по календарю
+        // ученика, а не по устаревшему поясу последней бипки
+        'x-tz-offset': String(localTzOffset()),
+      },
+      cache: 'no-store',
+      signal: controller.signal,
+      ...filterAvatarPush(init),
+    })
+  } catch (e) {
+    // abort() прилетает сюда: сеть рвётся/зависает — понятная ошибка вместо вечной загрузки
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      throw new ApiError('Сервер долго не отвечает — проверьте связь и попробуйте ещё раз', 0)
+    }
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
   let data: unknown = null
   try {
     data = await res.json()
@@ -223,11 +245,12 @@ export const api = {
   // озвучку (Free Dictionary API → Edge TTS) и картинку (Pixabay), заливает
   // медиа в Supabase Storage и возвращает готовую карточку на проверку.
   // Сохранение в словарь — отдельный createVocabularyWord (дубликат-чек там).
+  // Конвейер длинный (LLM + словари + TTS + скачивание картинок) — таймаут 3 минуты.
   autoEnrichWord: (word: string, lang: string) =>
     json<SmartEnrichResult>('/api/vocabulary/auto-enrich', {
       method: 'POST',
       body: JSON.stringify({ word, lang }),
-    }),
+    }, { timeoutMs: 180_000 }),
 
   // ─── ГалИНКИ: колоды и интервальное повторение (SRS) ──────────────────────
 
@@ -475,6 +498,7 @@ export const api = {
     json<{ stats: { courses: number; units: number; words: number; grammar: number; questions: number } }>(
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
+      { timeoutMs: 180_000 }, // объёмный импорт курсов — не рвём по 30 секундам
     ),
 
   // ─── Прогресс по юнитам (меню юнитов: пройден / ошибки / слова 43/72) ────

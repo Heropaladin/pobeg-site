@@ -8,7 +8,7 @@
 //   3) тренировка — отдельный компонент GalinkiTrainer (во весь экран).
 // Прогресс SRS живёт в deck_items: одно слово в разных колодах учится независимо.
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type DeckDto, type DeckItemDto, type VocabularyEntryDto } from '@/lib/api'
 import { COURSE_LANGS, langLabel } from '@/lib/langs'
 import { levelLabel, dueLabel, isReview } from '@/lib/srs'
@@ -373,6 +373,13 @@ function DeckScreen({
   // Слова, по которым тапнули в пикере и запрос ещё летит: спиннер на строке,
   // повторные тапы игнорируются (иначе двойной тап быстрее сервера)
   const [pendingWords, setPendingWords] = useState<Set<string>>(new Set())
+  // Слова, удаление которых на сервере уже совершено/в пути: не дают фоновым
+  // перезагрузкам колоды «воскресить» их на экране (устаревший GET-ответ может
+  // прийти ПОСЛЕ успешного DELETE и затереть оптимистичное удаление)
+  const deletedVocabIds = useRef<Set<string>>(new Set())
+  // Слова, добавленные в этой сессии: если свежая загрузка сервера их ещё не
+  // отдаёт (устаревший ответ), показываем оптимистичную карточку вместо исчезновения
+  const optimisticAddedRef = useRef<Map<string, VocabularyEntryDto>>(new Map())
 
   const markPending = (word: string, on: boolean) => {
     const key = word.trim().toLowerCase()
@@ -391,7 +398,23 @@ function DeckScreen({
       .getDeck(deckId, profileId)
       .then((res) => {
         setDeck(res.deck)
-        setItems(res.items)
+        // Серверная правда + учёт локальных оптимистичных операций: удалённые
+        // слова скрываются даже если ответ «позже» удаления, только что
+        // добавленные — показываются, даже если ответ «раньше» добавления
+        const deleted = deletedVocabIds.current
+        const base = res.items.filter((i) => !deleted.has(i.vocabulary.id))
+        const have = new Set(base.map((i) => i.vocabulary.id))
+        const mocks = [...optimisticAddedRef.current.entries()]
+          .filter(([vid]) => !have.has(vid) && !deleted.has(vid))
+          .map(([vid, entry]) => ({
+            id: `optimistic-${vid}`,
+            masteryLevel: 1,
+            levelProgress: 0,
+            srsInterval: 0,
+            srsDue: new Date().toISOString(),
+            vocabulary: entry,
+          }))
+        setItems([...base, ...mocks])
         setLoadError('')
       })
       .catch((e: unknown) => {
@@ -413,7 +436,10 @@ function DeckScreen({
       onToast({ title: `Добавлено: ${res.added} ${pluralRu(res.added, ['слово', 'слова', 'слов'])}` })
       // Оптимистично показываем слова в колоде: бейдж «в колоде» в пикере должен
       // появиться МГНОВЕННО — иначе повторный тап (тоггл-удаление) промахнётся.
-      // Полную перезагрузку догоняет load() ниже
+      entries.forEach((e) => {
+        deletedVocabIds.current.delete(e.id) // слово вернули после удаления — больше не скрываем
+        optimisticAddedRef.current.set(e.id, e)
+      })
       if (res.added > 0) {
         setItems((prev) => {
           if (!prev) return prev
@@ -431,9 +457,14 @@ function DeckScreen({
           return [...prev, ...fresh]
         })
       }
-      await load()
       onChanged()
+      // Сверку с сервером гоняем ФОНОМ: спиннер на строке больше не ждёт
+      // перезагрузку колоды — на Render она занимала ещё несколько секунд после
+      // ответа, и строка выглядела «зависшей» с вечным спиннером.
+      void load()
     } catch (e) {
+      // откат оптимистичного состояния — слово не сохранилось
+      entries.forEach((e) => optimisticAddedRef.current.delete(e.id))
       onToast({
         title: e instanceof Error ? e.message : 'Не удалось добавить слова',
         variant: 'destructive',
@@ -448,13 +479,19 @@ function DeckScreen({
     setRemovingId(itemId)
     if (word) markPending(word, true)
     const snapshot = items
+    const vocabId = (items ?? []).find((i) => i.id === itemId)?.vocabulary.id
+    if (vocabId) deletedVocabIds.current.add(vocabId)
     // Оптимистично убираем из показа сразу: бейдж «в колоде» в пикере исчезает
     // мгновенно, не дожидаясь ответа сервера (при ошибке — откат)
-    setItems((prev) => (prev ? prev.filter((i) => i.id !== itemId) : prev))
+    setItems((prev) => (prev ? prev.filter((i) => i.id !== itemId && !deletedVocabIds.current.has(i.vocabulary.id)) : prev))
     try {
       await api.deleteDeckItem(deckId, itemId, profileId)
       onChanged()
+      // Серверная правда — фоном: удалённое слово не воскреснет даже если
+      // параллельно летел устаревший ответ колоды (deletedVocabIds держит фильтр)
+      void load()
     } catch (e) {
+      if (vocabId) deletedVocabIds.current.delete(vocabId)
       setItems(snapshot ?? null)
       onToast({
         title: e instanceof Error ? e.message : 'Не удалось убрать слово',
@@ -469,19 +506,41 @@ function DeckScreen({
   /** Тоггл в пикере: повторный тап по слову, которое уже в колоде, убирает его */
   const removeByWord = (word: string) => {
     if (removingId) return // предыдущее удаление ещё летит — не дёргаем список
+    const key = word.trim().toLowerCase()
     const target = (items ?? []).find(
-      (i) => i.vocabulary.word.trim().toLowerCase() === word.trim().toLowerCase(),
+      (i) => i.vocabulary.word.trim().toLowerCase() === key,
     )
     if (!target) return
-    if (target.id.startsWith('optimistic-')) {
-      // Слово только что добавили (сервер его уже сохранил), а перезагрузка колоды
-      // ещё не догнала — убираем из показа и синхронизируемся с сервером
-      markPending(word, true)
-      setItems((prev) => (prev ? prev.filter((i) => i.id !== target.id) : prev))
-      void load().finally(() => markPending(word, false))
+    if (!target.id.startsWith('optimistic-')) {
+      void removeItem(target.id, word)
       return
     }
-    void removeItem(target.id, word)
+    // Слово видно по оптимистичному моку (сервер его уже сохранил, фоновая
+    // перезагрузка ещё не догнала). Прежняя версия просто перезагружала колоду —
+    // слово ВОЗВРАЩАЛОСЬ на экран, и тоггл-удаление выглядело сломанным.
+    // Теперь: скрываем сразу (deletedVocabIds держит фильтр против устаревших
+    // ответов), сверяемся с сервером, находим настоящую карточку и удаляем её.
+    void (async () => {
+      markPending(word, true)
+      deletedVocabIds.current.add(target.vocabulary.id)
+      setItems((prev) => (prev ? prev.filter((i) => !deletedVocabIds.current.has(i.vocabulary.id)) : prev))
+      try {
+        const res = await api.getDeck(deckId, profileId)
+        const real = res.items.find((i) => i.vocabulary.word.trim().toLowerCase() === key)
+        if (real) await api.deleteDeckItem(deckId, real.id, profileId)
+        onChanged()
+        void load()
+      } catch (e: unknown) {
+        deletedVocabIds.current.delete(target.vocabulary.id)
+        onToast({
+          title: e instanceof Error ? e.message : 'Не удалось убрать слово',
+          variant: 'destructive',
+        })
+        void load() // при ошибке — синхронизируем список с сервером
+      } finally {
+        markPending(word, false)
+      }
+    })()
   }
 
   const deleteDeck = async () => {
@@ -631,6 +690,9 @@ function DeckScreen({
           pendingWords={Array.from(pendingWords)}
           language={deck.language}
           containerLabels={{ acc: 'колоду', prep: 'колоде' }}
+          // Слово отредактировали/удалили прямо в пикере — состав колоды мог
+          // измениться (удаление из словаря уносит карточку каскадом)
+          onDictionaryChanged={() => void load()}
         />
       )}
     </div>

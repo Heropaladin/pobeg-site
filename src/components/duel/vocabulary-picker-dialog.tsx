@@ -1,11 +1,15 @@
 'use client'
 
-// ─── Модалка «Выбрать из словаря» в редакторе урока (блок «Карточки слов») ─────
+// ─── Модалка «Выбрать из словаря» в редакторе урока и на экране колоды ──────────
 // Поиск по глобальному словарю (таблица vocabulary): учитель вводит слово —
 // «hola», тапает результат, и слово со ВСЕМИ полями (перевод, транскрипция,
-// аудио, картинка) добавляется в блок урока. Нет слова в базе — «Создать новое
-// слово» прямо из модалки: сохраняется в словарь и сразу попадает в урок.
-// MP3 при этом грузится один раз (audio/vocabulary/<слово>.mp3), дублей нет.
+// аудио, картинка) добавляется в блок урока / колоду ГалИНКИ. Нет слова в базе —
+// «Создать новое слово» прямо из модалки: сохраняется в словарь и сразу попадает
+// в урок. MP3 при этом грузится один раз (audio/vocabulary/<слово>.mp3), дублей нет.
+//
+// Владелец (god) прямо здесь же правит и удаляет слова общего списка: карандаш
+// открывает форму правки, корзина — подтверждение удаления. Слово исчезает из
+// словаря целиком (карточки уже собранных уроков остаются как были).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
@@ -22,6 +26,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Input } from '@/components/ui/input'
 import {
   BookOpen,
@@ -29,8 +43,10 @@ import {
   Folder,
   Loader2,
   Music,
+  Pencil,
   Plus,
   Search,
+  Trash2,
   X,
 } from 'lucide-react'
 
@@ -50,6 +66,9 @@ export function VocabularyPickerDialog({
   /** Слова, по которым тапнули и запрос ещё летит: на строке спиннер, тап игнорируется —
    *  иначе двойной тап быстрее сервера успевает добавить слово дважды */
   pendingWords,
+  /** Словарь изменился (слово отредактировано/удалено) — контейнеру нужно
+   *  перечитать состав (в колоде слово могло уехать каскадным удалением) */
+  onDictionaryChanged,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -59,6 +78,7 @@ export function VocabularyPickerDialog({
   containerLabels?: { acc: string; prep: string }
   onUnpick?: (entry: VocabularyEntryDto) => void
   pendingWords?: string[]
+  onDictionaryChanged?: () => void
 }) {
   const labels = containerLabels ?? { acc: 'блок', prep: 'блоке' }
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
@@ -66,6 +86,10 @@ export function VocabularyPickerDialog({
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
+  // Правка/удаление слова общего словаря (только владелец, god)
+  const [editing, setEditing] = useState<VocabularyEntryDto | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<VocabularyEntryDto | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const { toast } = useToast()
   // Кто перед нами: владелец (god) кладёт слова в основную папку словаря,
   // обычный игрок обязан назвать свою — сервер подпишет её его логином
@@ -80,6 +104,8 @@ export function VocabularyPickerDialog({
     if (!open) return
     setQuery('')
     setCreating(false)
+    setEditing(null)
+    setDeleteTarget(null)
     setLoadError('')
     api
       .getVocabulary('', language ?? '')
@@ -153,6 +179,8 @@ export function VocabularyPickerDialog({
         playerId: profileId,
         folderName: isGod ? undefined : data.folderName,
       })
+      // Слово сразу видно в списке модалки (и на странице словаря после открытия)
+      setWords((prev) => (prev ? [...prev, res.word].sort((a, b) => a.word.localeCompare(b.word, 'ru')) : prev))
       onPick(res.word)
       toast({
         title: `«${res.word.word}» сохранена в словарь и добавлена ${labels.acc === 'колоду' ? 'в колоду' : 'в блок'}`,
@@ -183,6 +211,52 @@ export function VocabularyPickerDialog({
     }
   }
 
+  /** Правка слова общего словаря (god): PATCH → обновляем строку на месте */
+  const saveEdit = async (data: {
+    word: string
+    translation: string
+    transcription: string
+    audioUrl: string
+    imageUrl: string
+    imageThumbUrl: string
+    language: string
+  }) => {
+    if (!editing) return
+    setSaving(true)
+    try {
+      const res = await api.updateVocabularyWord(editing.id, data)
+      setWords((prev) => (prev ? prev.map((w) => (w.id === res.word.id ? res.word : w)) : prev))
+      setEditing(null)
+      toast({ title: `«${res.word.word}» обновлена`, description: 'Изменения увидят все уроки, где слово будет выбрано заново из словаря.' })
+      // Состав колоды/блока мог «переименоваться» — контейнер перечитает слова
+      onDictionaryChanged?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось сохранить слово', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  /** Удаление слова из общего словаря (god): карточки в колодах уезжают каскадом */
+  const removeWord = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    try {
+      await api.deleteVocabularyWord(deleteTarget.id)
+      const gone = deleteTarget
+      setWords((prev) => (prev ? prev.filter((w) => w.id !== gone.id) : prev))
+      setDeleteTarget(null)
+      toast({ title: `«${gone.word}» удалена из словаря`, description: 'Из колод и блоков слово тоже исчезнет при следующей загрузке.' })
+      onDictionaryChanged?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось удалить слово', variant: 'destructive' })
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const formMode = editing ? 'edit' : 'create'
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92vh] overflow-hidden rounded-3xl border-[#EFECE6] p-0 sm:max-w-lg">
@@ -193,7 +267,9 @@ export function VocabularyPickerDialog({
               Выбрать из словаря
             </DialogTitle>
             <DialogDescription>
-              {language ? (
+              {editing ? (
+                <>Правка слова «{editing.word}». Изменения увидят все уроки, где это слово будет выбрано заново.</>
+              ) : language ? (
                 <>Словарь курса «{langLabel(language)}» — чужие языки скрыты. Слово добавится {labels.acc === 'колоду' ? 'в колоду' : 'в блок'} со всеми полями и аудио.</>
               ) : (
                 'Слово добавится в блок со всеми полями и аудио из глобального словаря — MP3 отдельно загружать не нужно.'
@@ -201,28 +277,38 @@ export function VocabularyPickerDialog({
             </DialogDescription>
           </DialogHeader>
 
-          {creating ? (
-            // ── Форма нового слова прямо в модалке ──
+          {creating || editing ? (
+            // ── Форма нового слова / правки существующего прямо в модалке ──
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
               <div className="mb-3 flex items-center justify-between">
-                <span className="text-sm font-black text-gray-800">Новое слово словаря</span>
+                <span className="text-sm font-black text-gray-800">
+                  {editing ? `Правка: ${editing.word}` : 'Новое слово словаря'}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setCreating(false)}
+                  onClick={() => {
+                    setCreating(false)
+                    setEditing(null)
+                  }}
                   className="inline-flex items-center gap-1 rounded-full bg-[#FAF6EC] px-2.5 py-1 text-xs font-bold text-gray-500 transition hover:text-gray-800"
                 >
                   <X className="h-3.5 w-3.5" /> к поиску
                 </button>
               </div>
               <WordForm
-                mode="create"
+                key={editing?.id ?? 'create'}
+                mode={formMode}
+                initial={editing}
                 busy={saving}
-                submitLabel="Сохранить и добавить в урок"
+                submitLabel={editing ? 'Сохранить изменения' : 'Сохранить и добавить в урок'}
                 fixedLanguage={language}
-                enableSmartEnrich
-                showFolderField={!isGod}
-                onSubmit={(data) => void createAndPick(data)}
-                onCancel={() => setCreating(false)}
+                enableSmartEnrich={!editing}
+                showFolderField={!isGod && !editing}
+                onSubmit={(data) => void (editing ? saveEdit(data) : createAndPick(data))}
+                onCancel={() => {
+                  setCreating(false)
+                  setEditing(null)
+                }}
               />
             </div>
           ) : (
@@ -271,49 +357,81 @@ export function VocabularyPickerDialog({
                     const picked = isPicked(w)
                     const pending = isPending(w)
                     return (
-                      <button
+                      <div
                         key={w.id}
-                        type="button"
-                        onClick={() => pick(w)}
-                        className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition ${
+                        className={`flex w-full items-center gap-1 rounded-2xl border p-3 transition ${
                           picked
                             ? 'border-[#A7E8DC] bg-[#E6F7F4]/60'
                             : 'border-[#EFECE6] bg-white hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60'
                         }`}
                       >
-                        {w.imageThumbUrl || w.imageUrl ? (
-                          <img src={w.imageThumbUrl || w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
-                        ) : (
-                          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
-                            {w.word.slice(0, 1).toUpperCase() || '•'}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-baseline gap-x-2">
-                            <span className="text-[15px] font-black text-gray-900">{w.word}</span>
-                            {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
-                          </span>
-                          <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
-                          {/* Папка игрока: сразу видно, кто и куда добавил слово */}
-                          {w.folder && (
-                            <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#A16207]">
-                              <Folder className="h-3 w-3 shrink-0" aria-hidden />
-                              <span className="truncate">{w.folder}</span>
+                        {/* Тап по слову — добавить/убрать (отдельная кнопка, чтобы
+                            карандаш и корзина не оказались ВНУТРИ кнопки) */}
+                        <button
+                          type="button"
+                          onClick={() => pick(w)}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                          aria-label={picked ? `Убрать слово ${w.word}` : `Добавить слово ${w.word}`}
+                        >
+                          {w.imageThumbUrl || w.imageUrl ? (
+                            <img src={w.imageThumbUrl || w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
+                          ) : (
+                            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
+                              {w.word.slice(0, 1).toUpperCase() || '•'}
                             </span>
                           )}
-                        </span>
-                        {w.audioUrl && (
-                          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
-                            <Music className="h-4 w-4" aria-hidden />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex flex-wrap items-baseline gap-x-2">
+                              <span className="text-[15px] font-black text-gray-900">{w.word}</span>
+                              {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
+                            </span>
+                            <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
+                            {/* Папка игрока: сразу видно, кто и куда добавил слово */}
+                            {w.folder && (
+                              <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#A16207]">
+                                <Folder className="h-3 w-3 shrink-0" aria-hidden />
+                                <span className="truncate">{w.folder}</span>
+                              </span>
+                            )}
                           </span>
-                        )}
-                        {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" aria-hidden />}
-                        {picked && !pending && (
-                          <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
-                            {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
-                          </span>
-                        )}
-                      </button>
+                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {w.audioUrl && (
+                            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
+                              <Music className="h-4 w-4" aria-hidden />
+                            </span>
+                          )}
+                          {/* Владелец правит и удаляет слова прямо из общего списка */}
+                          {isGod && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setEditing(w)}
+                                aria-label={`Править слово ${w.word}`}
+                                title="Править слово"
+                                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-[#E6F7F4] hover:text-[#009682]"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(w)}
+                                aria-label={`Удалить слово ${w.word}`}
+                                title="Удалить из словаря"
+                                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
+                          {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" aria-hidden />}
+                          {picked && !pending && (
+                            <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
+                              {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     )
                   })
                 )}
@@ -336,6 +454,33 @@ export function VocabularyPickerDialog({
           )}
         </div>
       </DialogContent>
+
+      {/* Подтверждение удаления слова из общего словаря (god) */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+        <AlertDialogContent className="rounded-3xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Удалить слово «{deleteTarget?.word}»?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Слово исчезнет из общего словаря и его больше нельзя будет выбрать в уроках и колодах. Карточки уже
+              собранных уроков останутся как есть. Аудиофайл и картинка в Storage не удаляются.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-full">Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                e.preventDefault()
+                void removeWord()
+              }}
+              disabled={deleting}
+              className="rounded-full bg-rose-500 text-white hover:bg-rose-600"
+            >
+              {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              Удалить
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </Dialog>
   )
 }
