@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { requireContentGod } from '@/lib/server/god'
+import { isAuthorizedGod } from '@/lib/server/god'
 import { normalizeLang } from '@/lib/langs'
 import type { Prisma } from '@prisma/client'
 
@@ -8,12 +8,18 @@ import type { Prisma } from '@prisma/client'
 // GET  /api/vocabulary?q=привет&lang=es — слова для страницы «Словарь курса» и
 //      модалки «Выбрать из словаря» в редакторе урока. lang — код языка курса:
 //      фильтр «только слова ЭТОГО языка» (+ слова без языка '' — видно везде).
-//      Чтение публичное (ученики и так видят слова уроков), мутации закрыты
-//      god-режимом.
+//      Чтение публичное (ученики и так видят слова уроков).
 // POST /api/vocabulary — новое слово { word, translation, transcription,
-//      audioUrl?, imageUrl?, imageThumbUrl?, language? } (только god). Слово
-//      уникально: дубликат (без учёта регистра) отклоняется 409, чтобы аудио
-//      грузилось один раз.
+//      audioUrl?, imageUrl?, imageThumbUrl?, language?, playerId?, folderName? }.
+//
+//      СОЗДАНИЕ СЛОВ ОТКРЫТО ВСЕМ ИГРОКАМ (раньше был god-гейт):
+//        • владелец (god-заголовки аккаунта Li) — добавляет в основную папку
+//          словаря (folder = ''), как раньше;
+//        • обычный игрок ОБЯЗАН назвать папку (folderName, напр. «Мои слова») —
+//          сервер подписывает её его логином: «Мои слова (Vasya)». Слова игрока
+//          всегда видны, из какой они папки, и не смешиваются с основной папкой.
+//      Слово уникально: дубликат (без учёта регистра) отклоняется 409, чтобы
+//      аудио грузилось один раз.
 
 const MAX_WORDS = 2000 // потолок выдачи: словарь курса — сотни слов
 
@@ -50,13 +56,50 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const gate = await requireContentGod(req)
-  if (gate) return gate
+  let body: Record<string, unknown> = {}
   try {
-    const body = (await req.json()) as Record<string, unknown>
+    body = (await req.json()) as Record<string, unknown>
+  } catch {
+    return NextResponse.json({ error: 'Некорректный запрос' }, { status: 400 })
+  }
+  try {
     const word = normalizeWord(body.word)
     if (!word) {
       return NextResponse.json({ error: 'Введите слово' }, { status: 400 })
+    }
+
+    // ── Папка слова ──
+    // Владелец (god) кладёт слова в основную папку (''). Игрок обязан назвать
+    // СВОЮ папку — сервер подписывает её логином автора: «Мои слова (Vasya)».
+    let folder = ''
+    const god = await isAuthorizedGod(req)
+    if (!god) {
+      const playerId = String(body.playerId ?? '').trim()
+      if (!playerId) {
+        return NextResponse.json(
+          { error: 'Не удалось определить игрока — откройте приложение под своим профилем' },
+          { status: 403 },
+        )
+      }
+      const player = await db.playerStats.findUnique({
+        where: { id: playerId },
+        select: { username: true, name: true },
+      })
+      if (!player) {
+        return NextResponse.json({ error: 'Игрок не найден — обновите страницу и попробуйте снова' }, { status: 403 })
+      }
+      const folderName = String(body.folderName ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 60)
+      if (!folderName) {
+        return NextResponse.json(
+          { error: 'Назовите папку для своих слов — например «Мои слова»' },
+          { status: 400 },
+        )
+      }
+      const author = (player.username || player.name || 'игрок').slice(0, 40)
+      folder = `${folderName} (${author})`
     }
 
     // Дубликаты без учёта регистра («hola» и «Hola» — одно слово): аудио
@@ -80,6 +123,7 @@ export async function POST(req: NextRequest) {
         imageUrl: String(body.imageUrl ?? '').trim().slice(0, 2000),
         imageThumbUrl: String(body.imageThumbUrl ?? '').trim().slice(0, 2000),
         language: normalizeLang(body.language),
+        folder,
       },
     })
     return NextResponse.json({ word: created }, { status: 201 })

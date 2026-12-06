@@ -34,6 +34,8 @@ export interface VocabularyEntryDto {
   /** сверхлёгкая миниатюра (≤6 КБ) для строк списков; пусто — показываем imageUrl */
   imageThumbUrl?: string
   language: string
+  /** Папка-подпись автора: «Мои слова (Vasya)» — слова, созданные игроками. '' — основная папка владельца */
+  folder?: string
 }
 
 // Результат «Умного добавления» (/api/vocabulary/auto-enrich): черновик слова
@@ -201,8 +203,21 @@ export const api = {
     )
   },
 
-  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string; language?: string }) =>
-    json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
+  // Создание слова. Владелец (god-заголовки прикладываются сами) кладёт слово
+  // в основную папку словаря; обычный игрок обязан назвать СВОЮ папку
+  // (folderName) и передать playerId — сервер подпишет папку его логином:
+  // «Мои слова (Vasya)». Дубликат слова сервер отклоняет 409.
+  createVocabularyWord: (data: {
+    word: string
+    translation?: string
+    transcription?: string
+    audioUrl?: string
+    imageUrl?: string
+    imageThumbUrl?: string
+    language?: string
+    playerId?: string
+    folderName?: string
+  }) => json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
 
   // «Умное добавление» (Smart Add): сервер сам ищет перевод, транскрипцию,
   // озвучку (Free Dictionary API → Edge TTS) и картинку (Pixabay), заливает

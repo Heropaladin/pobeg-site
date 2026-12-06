@@ -35,6 +35,7 @@ import {
   ArrowLeft,
   BookOpen,
   Check,
+  Folder,
   Image as ImageIcon,
   ImageDown,
   Loader2,
@@ -68,6 +69,9 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('')
   // Фильтр по языку курса: '' — все языки, иначе код (es|en|…)
   const [langFilter, setLangFilter] = useState('')
+  // Фильтр по папке: '' — все слова, иначе точное название папки
+  // (слова игроков подписаны «название (логин)», основная папка владельца — '')
+  const [folderFilter, setFolderFilter] = useState('')
   const { toast } = useToast()
 
   // Диалог добавления/правки + подтверждение удаления
@@ -109,16 +113,27 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
 
   // Поиск по слову и переводу, без учёта регистра (клиентский — словарь небольшой)
   // + фильтр по языку курса (слова без языка видны при любом фильтре)
+  // + фильтр по папке (слова игроков со своей папкой)
   const filtered = useMemo(() => {
     if (!words) return []
     let list = words
     if (langFilter) list = list.filter((w) => w.language === langFilter)
+    if (folderFilter) {
+      // '__owner__' — слова без папки (основная папка владельца), иначе — точная папка
+      list = folderFilter === '__owner__' ? list.filter((w) => !w.folder) : list.filter((w) => w.folder === folderFilter)
+    }
     const q = query.trim().toLowerCase()
     if (!q) return list
     return list.filter(
       (w) => w.word.toLowerCase().includes(q) || w.translation.toLowerCase().includes(q),
     )
-  }, [words, query, langFilter])
+  }, [words, query, langFilter, folderFilter])
+
+  // Список папок игроков для фильтра (из уже загруженных слов)
+  const folders = useMemo(
+    () => Array.from(new Set((words ?? []).map((w) => w.folder ?? '').filter(Boolean))).sort(),
+    [words],
+  )
 
   const openCreate = () => {
     setEditing(null)
@@ -332,6 +347,23 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
               </option>
             ))}
           </select>
+          {folders.length > 0 && (
+            <select
+              value={folderFilter}
+              onChange={(e) => setFolderFilter(e.target.value)}
+              aria-label="Фильтр по папке"
+              title="Слова, добавленные игроками, лежат в своих папках"
+              className="h-11 max-w-36 shrink-0 rounded-2xl border border-[#EFECE6] bg-white px-3 text-sm font-bold text-gray-700 outline-none focus:border-[#00B49D] sm:max-w-52"
+            >
+              <option value="">Все папки</option>
+              <option value="__owner__">Основная (без папки)</option>
+              {folders.map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Список слов */}
@@ -385,6 +417,13 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
                     {w.language && (
                       <span className="rounded-full bg-[#E6F7F4] px-1.5 py-0.5 text-[10px] font-black uppercase tracking-wide text-[#009682]" title={`Словарь курса: ${langLabel(w.language)}`}>
                         {langLabel(w.language)}
+                      </span>
+                    )}
+                    {/* Папка игрока: кто добавил слово и в какую папку */}
+                    {w.folder && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-[#A16207]" title={`Папка игрока: ${w.folder}`}>
+                        <Folder className="h-3 w-3" aria-hidden />
+                        {w.folder}
                       </span>
                     )}
                   </div>

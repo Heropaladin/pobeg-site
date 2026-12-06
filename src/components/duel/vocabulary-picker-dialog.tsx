@@ -10,6 +10,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
 import { langLabel } from '@/lib/langs'
+import { usePlayer } from '@/lib/player'
+import { useAuthState } from '@/lib/account'
+import { isGodAccount } from '@/lib/god-mode'
 import { useToast } from '@/hooks/use-toast'
 import { WordForm } from './vocabulary-word-form'
 import {
@@ -23,6 +26,7 @@ import { Input } from '@/components/ui/input'
 import {
   BookOpen,
   Check,
+  Folder,
   Loader2,
   Music,
   Plus,
@@ -40,6 +44,12 @@ export function VocabularyPickerDialog({
   language,
   /** Названия контейнера в склонениях: «в блок»/«в блоке» или «в колоду»/«в колоде» */
   containerLabels,
+  /** Повторный тап по слову, которое уже в контейнере, УБИРАЕТ его (тоггл).
+   *  Колода передаёт удаление из колоды; без пропа — просто тост «уже в …» */
+  onUnpick,
+  /** Слова, по которым тапнули и запрос ещё летит: на строке спиннер, тап игнорируется —
+   *  иначе двойной тап быстрее сервера успевает добавить слово дважды */
+  pendingWords,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -47,6 +57,8 @@ export function VocabularyPickerDialog({
   onPick: (entry: VocabularyEntryDto) => void
   language?: string
   containerLabels?: { acc: string; prep: string }
+  onUnpick?: (entry: VocabularyEntryDto) => void
+  pendingWords?: string[]
 }) {
   const labels = containerLabels ?? { acc: 'блок', prep: 'блоке' }
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
@@ -55,6 +67,11 @@ export function VocabularyPickerDialog({
   const [creating, setCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const { toast } = useToast()
+  // Кто перед нами: владелец (god) кладёт слова в основную папку словаря,
+  // обычный игрок обязан назвать свою — сервер подпишет её его логином
+  const auth = useAuthState((s) => s.auth)
+  const profileId = usePlayer((s) => s.profile.id)
+  const isGod = isGodAccount(auth?.username)
 
   // Словарь загружаем при каждом открытии: свежие слова после правок на странице
   // словаря. Фильтруем по языку курса НА СЕРВЕРЕ (lang=): в испанском курсе не
@@ -89,30 +106,58 @@ export function VocabularyPickerDialog({
     [pickedWords],
   )
 
+  /** Запрос по этому слову ещё летит — тапы игнорируются, строка показывает спиннер */
+  const isPending = useCallback(
+    (w: VocabularyEntryDto) => (pendingWords ?? []).some((p) => p.trim().toLowerCase() === w.word.trim().toLowerCase()),
+    [pendingWords],
+  )
+
   const pick = (entry: VocabularyEntryDto) => {
+    if (isPending(entry)) return // запрос уже летит — не дублируем
     if (isPicked(entry)) {
-      toast({ title: `«${entry.word}» уже ${labels.prep === 'колоде' ? 'в колоде' : 'в блоке'}`, description: `Удалите карточку ${labels.prep === 'колоде' ? 'из колоды' : 'из блока'}, если хотите добавить заново.` })
+      if (onUnpick) {
+        // Тоггл: слово уже в контейнере — повторный тап УБИРАЕТ его,
+        // закрывать модалку и искать крестик в списке не нужно
+        onUnpick(entry)
+        toast({ title: `«${entry.word}» убрана ${labels.acc === 'колоду' ? 'из колоды' : 'из блока'}` })
+      } else {
+        toast({
+          title: `«${entry.word}» уже ${labels.prep === 'колоде' ? 'в колоде' : 'в блоке'}`,
+          description: `Удалите карточку ${labels.prep === 'колоде' ? 'из колоды' : 'из блока'}, если хотите добавить заново.`,
+        })
+      }
       return
     }
     onPick(entry)
     toast({ title: `«${entry.word}» добавлена ${labels.prep === 'колоде' ? 'в колоду' : 'в блок'}`, description: 'Перевод, транскрипция, аудио и картинка приехали из словаря.' })
   }
 
-  /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок.
-   *  Язык курса подставляется автоматически — слово попадёт в свой словарь. */
+  /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок/колоду.
+   *  Язык берём из формы (она детектит русские слова и фиксирует язык курса) —
+   *  игроки сохраняют в свою папку, владелец — в основную. */
   const createAndPick = async (data: {
     word: string
     translation: string
     transcription: string
     audioUrl: string
     imageUrl: string
+    imageThumbUrl: string
     language: string
+    folderName: string
   }) => {
     setSaving(true)
     try {
-      const res = await api.createVocabularyWord({ ...data, language: language || data.language })
+      const res = await api.createVocabularyWord({
+        ...data,
+        language: data.language || language,
+        playerId: profileId,
+        folderName: isGod ? undefined : data.folderName,
+      })
       onPick(res.word)
-      toast({ title: `«${res.word.word}» сохранена в словарь и добавлена в блок` })
+      toast({
+        title: `«${res.word.word}» сохранена в словарь и добавлена ${labels.acc === 'колоду' ? 'в колоду' : 'в блок'}`,
+        description: res.word.folder ? `Папка: ${res.word.folder}` : undefined,
+      })
       onOpenChange(false)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Не удалось сохранить слово'
@@ -123,10 +168,10 @@ export function VocabularyPickerDialog({
         )
         if (existing) {
           if (isPicked(existing)) {
-            toast({ title: `«${existing.word}» уже в блоке` })
+            toast({ title: `«${existing.word}» уже ${labels.prep === 'колоде' ? 'в колоде' : 'в блоке'}` })
           } else {
             onPick(existing)
-            toast({ title: `«${existing.word}» уже была в словаре — добавлена в блок` })
+            toast({ title: `«${existing.word}» уже была в словаре — добавлена ${labels.prep === 'колоде' ? 'в колоду' : 'в блок'}` })
           }
           onOpenChange(false)
           return
@@ -175,6 +220,7 @@ export function VocabularyPickerDialog({
                 submitLabel="Сохранить и добавить в урок"
                 fixedLanguage={language}
                 enableSmartEnrich
+                showFolderField={!isGod}
                 onSubmit={(data) => void createAndPick(data)}
                 onCancel={() => setCreating(false)}
               />
@@ -223,6 +269,7 @@ export function VocabularyPickerDialog({
                 ) : (
                   filtered.map((w) => {
                     const picked = isPicked(w)
+                    const pending = isPending(w)
                     return (
                       <button
                         key={w.id}
@@ -247,13 +294,21 @@ export function VocabularyPickerDialog({
                             {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
                           </span>
                           <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
+                          {/* Папка игрока: сразу видно, кто и куда добавил слово */}
+                          {w.folder && (
+                            <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#A16207]">
+                              <Folder className="h-3 w-3 shrink-0" aria-hidden />
+                              <span className="truncate">{w.folder}</span>
+                            </span>
+                          )}
                         </span>
                         {w.audioUrl && (
                           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
                             <Music className="h-4 w-4" aria-hidden />
                           </span>
                         )}
-                        {picked && (
+                        {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" aria-hidden />}
+                        {picked && !pending && (
                           <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
                             {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
                           </span>

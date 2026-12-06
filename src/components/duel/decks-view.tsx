@@ -9,7 +9,7 @@
 // Прогресс SRS живёт в deck_items: одно слово в разных колодах учится независимо.
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, type DeckDto, type DeckItemDto } from '@/lib/api'
+import { api, type DeckDto, type DeckItemDto, type VocabularyEntryDto } from '@/lib/api'
 import { COURSE_LANGS, langLabel } from '@/lib/langs'
 import { levelLabel, dueLabel, isReview } from '@/lib/srs'
 import { pluralRu, usePlayer } from '@/lib/player'
@@ -42,6 +42,10 @@ export function DecksView() {
   const [decks, setDecks] = useState<DeckDto[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  // Удаление прямо из списка: первый тап по корзине показывает «Точно удалить?»,
+  // второй — удаляет. confirmId — какая колода ждёт подтверждения
+  const [confirmId, setConfirmId] = useState<string | null>(null)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   // Экран колоды
   const [deckId, setDeckId] = useState<string | null>(null)
@@ -66,8 +70,28 @@ export function DecksView() {
   }, [level, loadDecks])
 
   const openDeck = (id: string) => {
+    setConfirmId(null)
     setDeckId(id)
     setLevel('deck')
+  }
+
+  /** Удалить колоду прямо из списка (второй тап после «Точно удалить?») */
+  const deleteDeckFromList = async (deck: DeckDto) => {
+    if (deletingId) return
+    setDeletingId(deck.id)
+    try {
+      await api.deleteDeck(deck.id, profileId)
+      setDecks((prev) => (prev ? prev.filter((d) => d.id !== deck.id) : prev))
+      toast({ title: `Колода «${deck.name}» удалена` })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось удалить колоду',
+        variant: 'destructive',
+      })
+    } finally {
+      setDeletingId(null)
+      setConfirmId(null)
+    }
   }
 
   const backToDecks = () => {
@@ -137,11 +161,11 @@ export function DecksView() {
       ) : (
         <ul className="space-y-2.5">
           {decks.map((d) => (
-            <li key={d.id}>
+            <li key={d.id} className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => openDeck(d.id)}
-                className="flex w-full items-center gap-3 rounded-2xl border border-[#EFECE6] bg-white p-4 text-left transition hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl border border-[#EFECE6] bg-white p-4 text-left transition hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
                   {d.name.slice(0, 1).toUpperCase() || '•'}
@@ -166,6 +190,30 @@ export function DecksView() {
                   </span>
                 )}
               </button>
+              {confirmId === d.id ? (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={deletingId === d.id}
+                  onClick={() => void deleteDeckFromList(d)}
+                  title="Нажмите ещё раз — колода будет удалена со всеми словами"
+                  className="h-11 shrink-0 rounded-2xl px-3 text-xs font-black"
+                >
+                  {deletingId === d.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                  Точно?
+                </Button>
+              ) : (
+                <Button
+                  size="icon"
+                  variant="outline"
+                  onClick={() => setConfirmId(d.id)}
+                  aria-label={`Удалить колоду ${d.name}`}
+                  title="Удалить колоду"
+                  className="h-11 w-11 shrink-0 rounded-2xl text-gray-300 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
             </li>
           ))}
         </ul>
@@ -322,6 +370,19 @@ function DeckScreen({
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [removingId, setRemovingId] = useState<string | null>(null)
+  // Слова, по которым тапнули в пикере и запрос ещё летит: спиннер на строке,
+  // повторные тапы игнорируются (иначе двойной тап быстрее сервера)
+  const [pendingWords, setPendingWords] = useState<Set<string>>(new Set())
+
+  const markPending = (word: string, on: boolean) => {
+    const key = word.trim().toLowerCase()
+    setPendingWords((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }
 
   const now = useMemo(() => Date.now(), [items])
 
@@ -345,10 +406,31 @@ function DeckScreen({
 
   const dueCount = (items ?? []).filter((i) => i.srsDue && new Date(i.srsDue).getTime() <= Date.now()).length
 
-  const addWords = async (vocabularyIds: string[]) => {
+  const addWords = async (entries: VocabularyEntryDto[]) => {
+    entries.forEach((e) => markPending(e.word, true))
     try {
-      const res = await api.addDeckItems(deckId, profileId, vocabularyIds)
+      const res = await api.addDeckItems(deckId, profileId, entries.map((e) => e.id))
       onToast({ title: `Добавлено: ${res.added} ${pluralRu(res.added, ['слово', 'слова', 'слов'])}` })
+      // Оптимистично показываем слова в колоде: бейдж «в колоде» в пикере должен
+      // появиться МГНОВЕННО — иначе повторный тап (тоггл-удаление) промахнётся.
+      // Полную перезагрузку догоняет load() ниже
+      if (res.added > 0) {
+        setItems((prev) => {
+          if (!prev) return prev
+          const have = new Set(prev.map((i) => i.vocabulary.id))
+          const fresh = entries
+            .filter((e) => !have.has(e.id))
+            .map((e) => ({
+              id: `optimistic-${e.id}`,
+              masteryLevel: 1,
+              levelProgress: 0,
+              srsInterval: 0,
+              srsDue: new Date().toISOString(),
+              vocabulary: e,
+            }))
+          return [...prev, ...fresh]
+        })
+      }
       await load()
       onChanged()
     } catch (e) {
@@ -356,23 +438,50 @@ function DeckScreen({
         title: e instanceof Error ? e.message : 'Не удалось добавить слова',
         variant: 'destructive',
       })
+    } finally {
+      entries.forEach((e) => markPending(e.word, false))
     }
   }
 
-  const removeItem = async (itemId: string) => {
+  const removeItem = async (itemId: string, word?: string) => {
+    if (removingId) return
     setRemovingId(itemId)
+    if (word) markPending(word, true)
+    const snapshot = items
+    // Оптимистично убираем из показа сразу: бейдж «в колоде» в пикере исчезает
+    // мгновенно, не дожидаясь ответа сервера (при ошибке — откат)
+    setItems((prev) => (prev ? prev.filter((i) => i.id !== itemId) : prev))
     try {
       await api.deleteDeckItem(deckId, itemId, profileId)
-      setItems((prev) => (prev ? prev.filter((i) => i.id !== itemId) : prev))
       onChanged()
     } catch (e) {
+      setItems(snapshot ?? null)
       onToast({
         title: e instanceof Error ? e.message : 'Не удалось убрать слово',
         variant: 'destructive',
       })
     } finally {
       setRemovingId(null)
+      if (word) markPending(word, false)
     }
+  }
+
+  /** Тоггл в пикере: повторный тап по слову, которое уже в колоде, убирает его */
+  const removeByWord = (word: string) => {
+    if (removingId) return // предыдущее удаление ещё летит — не дёргаем список
+    const target = (items ?? []).find(
+      (i) => i.vocabulary.word.trim().toLowerCase() === word.trim().toLowerCase(),
+    )
+    if (!target) return
+    if (target.id.startsWith('optimistic-')) {
+      // Слово только что добавили (сервер его уже сохранил), а перезагрузка колоды
+      // ещё не догнала — убираем из показа и синхронизируемся с сервером
+      markPending(word, true)
+      setItems((prev) => (prev ? prev.filter((i) => i.id !== target.id) : prev))
+      void load().finally(() => markPending(word, false))
+      return
+    }
+    void removeItem(target.id, word)
   }
 
   const deleteDeck = async () => {
@@ -491,7 +600,7 @@ function DeckScreen({
                   size="icon"
                   variant="ghost"
                   disabled={removingId === it.id}
-                  onClick={() => void removeItem(it.id)}
+                  onClick={() => void removeItem(it.id, it.vocabulary.word)}
                   aria-label={`Убрать слово ${it.vocabulary.word} из колоды`}
                   className="h-9 w-9 shrink-0 rounded-full text-gray-300 hover:bg-rose-50 hover:text-rose-500"
                 >
@@ -517,7 +626,9 @@ function DeckScreen({
           open={pickerOpen}
           onOpenChange={setPickerOpen}
           pickedWords={pickedWords}
-          onPick={(entry) => void addWords([entry.id])}
+          onPick={(entry) => void addWords([entry])}
+          onUnpick={(entry) => removeByWord(entry.word)}
+          pendingWords={Array.from(pendingWords)}
           language={deck.language}
           containerLabels={{ acc: 'колоду', prep: 'колоде' }}
         />

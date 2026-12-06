@@ -21,12 +21,14 @@ model Vocabulary {
   audioUrl      String   @default("") @map("audio_url") // публичная ссылка Supabase Storage
   imageUrl      String   @default("") @map("image_url") // опциональная картинка-подсказка (сжатая, ≤15 КБ)
   imageThumbUrl String   @default("") @map("image_thumb_url") // сверхлёгкая миниатюра для списков (≤6 КБ)
-  language      String   @default("") // код языка курса: es|en|ja|de|fr ('' — не указан, видно во всех курсах). Пикер «Выбрать из словаря» в редакторе курса показывает только слова этого языка (плюс неуказанные)
+  language      String   @default("") // код языка курса: es|en|ja|de|fr|ru ('' — не указан, видно во всех курсах). Пикер «Выбрать из словаря» в редакторе курса показывает только слова этого языка (плюс неуказанные)
+  folder        String   @default("") @map("folder") // папка-подпись автора: «Мои слова (Vasya)» — слова, созданные самими игроками (имя папки выбирает игрок, сервер приписывает его логин). '' — основная папка владельца
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
   deckItems     DeckItem[]
 
   @@index([language])
+  @@index([folder])
   @@map("vocabulary")
 }
 

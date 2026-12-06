@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { requireContentGod } from '@/lib/server/god'
 import { saveVocabularyMedia } from '@/lib/server/storage'
 import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
@@ -19,6 +18,10 @@ export const runtime = 'nodejs'
 //   Шаг 2. Перевод на русский + практическая транскрипция через LLM
 //          (z-ai-web-dev-sdk, бэкенд-only). Для en определение словаря уходит
 //          в промпт контекстом. LLM же проверяет, что слово вообще существует.
+//          У LLM есть надёжный фолбэк: бесплатные веб-переводчики MyMemory и
+//          Google Translate (без ключей — работают на любом хостинге, включая
+//          Render, где конфига z-ai нет). Так карточка собирается даже там,
+//          где ИИ-модель недоступна.
 //   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (msedge-tts, бесплатно, без ключа,
 //          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
 //   Шаг 4. Картинка: Pixabay API (ключ в PIXABAY_API_KEY, env-only) — первое
@@ -32,9 +35,17 @@ export const runtime = 'nodejs'
 //          images/vocabulary/<слово>.webp и images/vocabulary/<слово>.thumb.webp (upsert).
 //
 // В БД ничего не пишем: фронт показывает заполненную карточку на проверку
-// и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и god-гейт).
+// и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и папка игрока).
+// Эндпоинт открыт ВСЕМ игрокам: медиа пишутся только для НОВЫХ слов (дубликат
+// отсекается 409 ещё до скачивания), так что чужие файлы перезаписать нельзя.
 // Ключи (PIXABAY_API_KEY) читаются только на сервере — в клиентский бандл не
 // попадают, в ответе не отдаются.
+//
+// РУССКИЕ СЛОВА: кириллица в поле «слово» определяется автоматически — слово
+// обогащается как русское (голос ru-RU, картинки с запросом на русском).
+// Переводом для русского служит короткий синоним/толкование (LLM); если ИИ
+// недоступен, поле остаётся пустым с предупреждением — веб-переводчики
+// «ru→ru» вернули бы то же слово.
 
 const DICT_API = 'https://api.dictionaryapi.dev/api/v2/entries'
 const PIXABAY_API = 'https://pixabay.com/api/'
@@ -59,6 +70,7 @@ const EDGE_VOICES: Record<string, string> = {
   ja: 'ja-JP-NanamiNeural',
   de: 'de-DE-KatjaNeural',
   fr: 'fr-FR-DeniseNeural',
+  ru: 'ru-RU-SvetlanaNeural',
 }
 
 const IMAGE_EXT: Record<string, string> = {
@@ -128,6 +140,12 @@ async function llmTranslate(
     const { default: ZAI } = await import('z-ai-web-dev-sdk')
     const zai = await ZAI.create()
     const context = definition ? `\nОпределение из англоязычного словаря (контекст): "${definition}"` : ''
+    // Для русского слова «перевод на русский» — это короткий синоним/толкование:
+    // тренировать «солнце → солнце» бессмысленно, а синоним годится в тест.
+    const translationRule =
+      lang === 'ru'
+        ? '- translation: короткий синоним или толкование на русском (1-3 слова), как словарная статья; НЕ повторяй само слово;'
+        : '- translation: самый употребимый перевод на русский, как словарная статья (1-3 слова);'
     const completion = await zai.chat.completions.create({
       messages: [
         {
@@ -142,7 +160,7 @@ async function llmTranslate(
             'Верни JSON строго вида:\n' +
             '{"found": boolean, "translation": "строка", "transcription": "строка"}\n' +
             '- found: true, только если это реально существующее слово языка ' + langName + ';\n' +
-            '- translation: самый употребимый перевод на русский, как словарная статья (1-3 слова);\n' +
+            translationRule + '\n' +
             '- transcription: упрощённая практическая транскрипция произношения, как в учебниках ' +
             '(например «ó-la» для испанского hola), ударение отмечай акутом. Пустая строка, если слово читается как пишется.',
         },
@@ -162,6 +180,53 @@ async function llmTranslate(
   } catch {
     return null
   }
+}
+
+/** Шаг 2-фолбэк: MyMemory — бесплатный переводчик без ключей (дневная квота на IP).
+ *  Работает там, где нет конфига z-ai (Render). null — не удалось */
+async function webTranslate(word: string, lang: string): Promise<{ source: string; text: string } | null> {
+  // «ru→ru» вернуло бы то же слово — переводом это не считается
+  if (lang === 'ru') return null
+  const clean = word.slice(0, 500)
+  const lowerWord = word.trim().toLowerCase()
+
+  // MyMemory: простой GET, ответ JSON { responseData: { translatedText }, responseStatus }
+  try {
+    const params = new URLSearchParams({ q: clean, langpair: `${lang}|ru` })
+    const res = await fetch(`https://api.mymemory.translated.net/get?${params}`, {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: AbortSignal.timeout(12000),
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      const data = (await res.json()) as { responseData?: { translatedText?: string }; responseStatus?: number }
+      const text = String(data.responseData?.translatedText ?? '').trim()
+      if (data.responseStatus === 200 && text && !/MYMEMORY WARNING/i.test(text) && text.toLowerCase() !== lowerWord) {
+        return { source: 'mymemory', text: text.slice(0, 300) }
+      }
+    }
+  } catch {
+    // сеть/таймаут — пробуем следующий источник
+  }
+
+  // Google Translate (публичный gtx-эндпоинт, без ключей): ответ — вложенные массивы чанков
+  try {
+    const params = new URLSearchParams({ client: 'gtx', sl: lang, tl: 'ru', dt: 't', q: clean })
+    const res = await fetch(`https://translate.googleapis.com/translate_a/single?${params}`, {
+      headers: { 'User-Agent': BROWSER_UA },
+      signal: AbortSignal.timeout(12000),
+      cache: 'no-store',
+    })
+    if (res.ok) {
+      const data: unknown = await res.json()
+      const chunks = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : []
+      const text = chunks.map((c) => (Array.isArray(c) ? String(c[0] ?? '') : '')).join('').trim()
+      if (text && text.toLowerCase() !== lowerWord) return { source: 'google', text: text.slice(0, 300) }
+    }
+  } catch {
+    // тоже не получилось — перевода не будет
+  }
+  return null
 }
 
 /** Скачивает бинарный файл (MP3 словаря / фото Pixabay) с браузерным UA */
@@ -269,12 +334,15 @@ function normalizeWord(raw: unknown): string {
 }
 
 export async function POST(req: NextRequest) {
-  const gate = await requireContentGod(req)
-  if (gate) return gate
+  // Эндпоинт открыт всем игрокам: в БД он ничего не пишет, а медиа сохраняются
+  // только для новых слов (дубликат отсекается ниже 409 ещё до скачивания) —
+  // перезаписать чужие файлы через этот роут нельзя.
   try {
     const body = (await req.json()) as Record<string, unknown>
     const word = normalizeWord(body.word)
-    const lang = normalizeLang(body.lang)
+    // Кириллица в поле слова → это русское слово: обогащаем как русское,
+    // даже если модалка курса фиксировала другой язык (es/en/…)
+    const lang = /[а-яё]/i.test(word) ? 'ru' : normalizeLang(body.lang)
     if (!word) {
       return NextResponse.json({ error: 'Введите слово' }, { status: 400 })
     }
@@ -296,7 +364,7 @@ export async function POST(req: NextRequest) {
 
     const warnings: string[] = []
     const langName =
-      ({ es: 'испанский', en: 'английский', ja: 'японский', de: 'немецкий', fr: 'французский' } as Record<string, string>)[lang] ?? lang
+      ({ es: 'испанский', en: 'английский', ja: 'японский', de: 'немецкий', fr: 'французский', ru: 'русский' } as Record<string, string>)[lang] ?? lang
 
     // ── Шаг 1: Free Dictionary API (только en — другие языки он не знает) ──
     const dict =
@@ -307,7 +375,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
     }
 
-    // ── Шаг 2: перевод + транскрипция (LLM; для en — с определением словаря) ──
+    // ── Шаг 2: перевод + транскрипция (LLM → MyMemory → Google → определение словаря) ──
     let translation = ''
     let transcription = dict.phonetic
     const llm = await llmTranslate(word, lang, langName, dict.definition)
@@ -318,10 +386,18 @@ export async function POST(req: NextRequest) {
     if (llm) {
       translation = llm.translation
       if (!transcription) transcription = llm.transcription
-    } else if (dict.definition) {
+    }
+    // LLM недоступен (нет конфига на хостинге) или вернул пустой перевод —
+    // бесплатные веб-переводчики без ключей: карточка собирается на любом хостинге
+    if (!translation) {
+      const web = await webTranslate(word, lang)
+      if (web) translation = web.text
+    }
+    if (!translation && dict.definition) {
       translation = dict.definition.slice(0, 300)
-      warnings.push('ИИ-перевод недоступен — подставлено английское определение, поправьте вручную')
-    } else {
+      warnings.push('Переводчики недоступны — подставлено английское определение, поправьте вручную')
+    }
+    if (!translation) {
       warnings.push('Перевод получить не удалось — заполните поле вручную')
     }
     if (!transcription && llm?.transcription) transcription = llm.transcription

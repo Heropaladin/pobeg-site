@@ -81,7 +81,9 @@ export interface WordFormValue {
   imageUrl: string
   /** сверхлёгкая миниатюра (≤6 КБ) для списков — идёт в паре с imageUrl */
   imageThumbUrl: string
-  language: string // код языка курса (es|en|…, '' — не указан: видно во всех курсах)
+  language: string // код языка курса (es|en|…|ru, '' — не указан: видно во всех курсах)
+  /** Название папки для СВОИХ слов (только для игроков; god сохраняет в основную папку) */
+  folderName: string
 }
 
 export function WordForm({
@@ -94,6 +96,8 @@ export function WordForm({
   fixedLanguage,
   /** Кнопка «Заполнить автоматически» (Smart Enrich из /api/vocabulary/auto-enrich) */
   enableSmartEnrich = false,
+  /** Поле «Папка для ваших слов» — только в режиме игрока (см. showFolderField) */
+  showFolderField = false,
 }: {
   mode: 'create' | 'edit'
   initial?: VocabularyEntryDto | null
@@ -104,6 +108,8 @@ export function WordForm({
   /** Язык фиксирован контекстом (модалка в редакторе курса): селектор скрыт, слово сохранится с этим языком */
   fixedLanguage?: string
   enableSmartEnrich?: boolean
+  /** Показать поле «Папка для ваших слов» (режим игрока): слово уедет в папку с подписью автора */
+  showFolderField?: boolean
 }) {
   const [word, setWord] = useState(initial?.word ?? '')
   const [translation, setTranslation] = useState(initial?.translation ?? '')
@@ -112,6 +118,8 @@ export function WordForm({
   const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? '')
   const [imageThumbUrl, setImageThumbUrl] = useState(initial?.imageThumbUrl ?? '')
   const [language, setLanguage] = useState(initial?.language ?? fixedLanguage ?? '')
+  // Название папки для СВОИХ слов (режим игрока): сервер подпишет её логином автора
+  const [folderName, setFolderName] = useState('Мои слова')
   const [audioBusy, setAudioBusy] = useState(false)
   const [imageBusy, setImageBusy] = useState(false)
   // «Заполнить автоматически»: конвейер сбора слова на сервере (перевод, MP3, картинка)
@@ -153,7 +161,7 @@ export function WordForm({
     }
   }
 
-  const canSave = word.trim().length > 0 && !busy && !audioBusy && !imageBusy && !enriching
+  const canSave = word.trim().length > 0 && (!showFolderField || folderName.trim().length > 0) && !busy && !audioBusy && !imageBusy && !enriching
 
   // Smart Enrich: по введённому слову сервер сам находит перевод, транскрипцию,
   // озвучку и картинку (Free Dictionary → Edge TTS → z-ai, картинка из Pixabay)
@@ -195,7 +203,20 @@ export function WordForm({
       onSubmit={(e) => {
         e.preventDefault()
         if (!canSave) return
-        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl, imageThumbUrl, language })
+        // Кириллица в поле «Слово» → это русское слово, даже если модалка курса
+        // фиксировала другой язык: сохраняем с языком ru, чтобы слово не попало
+        // в пул дистракторов чужого языка (сервер обогащения детектит так же)
+        const isRussianWord = /[а-яё]/i.test(word) && ['es', 'en', 'ja', 'de', 'fr'].includes(language)
+        onSubmit({
+          word: word.trim(),
+          translation: translation.trim(),
+          transcription: transcription.trim(),
+          audioUrl,
+          imageUrl,
+          imageThumbUrl,
+          language: isRussianWord ? 'ru' : language,
+          folderName: showFolderField ? folderName.trim() : '',
+        })
       }}
       className="space-y-3"
     >
@@ -244,6 +265,25 @@ export function WordForm({
           className="h-10 rounded-xl"
         />
       </div>
+
+      {/* Папка игрока: слово уезжает в отдельную группу с подписью автора —
+          основная папка словаря остаётся у владельца (god сохраняет без папки) */}
+      {showFolderField && (
+        <div className="space-y-1 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Папка для ваших слов</label>
+          <Input
+            value={folderName}
+            onChange={(e) => setFolderName(e.target.value)}
+            placeholder="напр. Мои слова"
+            maxLength={60}
+            className="h-10 rounded-xl font-bold"
+          />
+          <p className="text-[11px] text-gray-400">
+            В словаре папка подпишется вашим именем: «{folderName.trim() || '…'} (вы)». Слова с одинаковым названием
+            папки собираются вместе.
+          </p>
+        </div>
+      )}
 
       {/* Язык курса: в модалке редактора курса фиксируется (селектор скрыт),
           на странице словаря выбирается вручную. '' — видно во всех курсах. */}

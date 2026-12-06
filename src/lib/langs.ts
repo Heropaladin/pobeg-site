@@ -15,6 +15,9 @@ export const COURSE_LANGS: CourseLang[] = [
   { code: 'ja', label: 'Японский' },
   { code: 'de', label: 'Немецкий' },
   { code: 'fr', label: 'Французский' },
+  // Русский: слова вводят сами игроки (кириллица в поле «Слово»), например
+  // для колод «русский → перевод» и толковых карточек-синонимов
+  { code: 'ru', label: 'Русский' },
 ]
 
 /** Метка языка по коду (неизвестный код показываем как есть) */
@@ -49,6 +52,7 @@ export function speechLangFor(lang: string): string {
     ja: 'ja-JP',
     de: 'de-DE',
     fr: 'fr-FR',
+    ru: 'ru-RU',
   }
   return map[code] ?? 'es-ES'
 }
