@@ -19,7 +19,8 @@ model Vocabulary {
   translation   String   @default("") // перевод («привет»)
   transcription String   @default("") // транскрипция
   audioUrl      String   @default("") @map("audio_url") // публичная ссылка Supabase Storage
-  imageUrl      String   @default("") @map("image_url") // опциональная картинка-подсказка
+  imageUrl      String   @default("") @map("image_url") // опциональная картинка-подсказка (сжатая, ≤15 КБ)
+  imageThumbUrl String   @default("") @map("image_thumb_url") // сверхлёгкая миниатюра для списков (≤6 КБ)
   language      String   @default("") // код языка курса: es|en|ja|de|fr ('' — не указан, видно во всех курсах). Пикер «Выбрать из словаря» в редакторе курса показывает только слова этого языка (плюс неуказанные)
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")

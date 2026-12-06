@@ -36,6 +36,7 @@ import {
   BookOpen,
   Check,
   Image as ImageIcon,
+  ImageDown,
   Loader2,
   Pencil,
   Plus,
@@ -75,6 +76,8 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<VocabularyEntryDto | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // Пересжатие всех картинок словаря в лёгкие WebP (display ≤15 КБ + thumb ≤6 КБ)
+  const [compressing, setCompressing] = useState(false)
 
   // ── «Умное добавление» (Smart Add): автосбор карточки слова ──────────────
   // Слово + язык → сервер сам ищет перевод/транскрипцию, озвучку и картинку,
@@ -120,6 +123,25 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const openCreate = () => {
     setEditing(null)
     setFormOpen(true)
+  }
+
+  // Пересжать все картинки словаря: display ≤ ~15 КБ + миниатюры ≤ ~6 КБ.
+  // Повторный запуск безопасен: уже сжатые слова пропускаются на сервере.
+  const compressImages = async () => {
+    if (compressing) return
+    setCompressing(true)
+    try {
+      const res = await api.compressVocabularyImages()
+      toast({
+        title: `Сжато картинок: ${res.updated}`,
+        description: `Пропущено (уже лёгкие): ${res.skipped}${res.failed ? ` · ошибок: ${res.failed}` : ''}${res.errors.length ? ` — ${res.errors[0]}` : ''}`,
+      })
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось пересжать картинки', variant: 'destructive' })
+    } finally {
+      setCompressing(false)
+    }
   }
 
   const openEdit = (entry: VocabularyEntryDto) => {
@@ -184,6 +206,7 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
     transcription: string
     audioUrl: string
     imageUrl: string
+    imageThumbUrl: string
     language: string
   }) => {
     setSaving(true)
@@ -244,6 +267,16 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              onClick={() => void compressImages()}
+              disabled={compressing}
+              title="Пересжать все картинки словаря: ≤15 КБ для показа + миниатюры ≤6 КБ — тренировка грузится мгновенно"
+              className="rounded-full border border-[#EFECE6] bg-white text-gray-500 hover:border-[#00B49D]/50 hover:text-[#009682]"
+            >
+              {compressing ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageDown className="h-4 w-4" />}
+              <span className="hidden sm:inline">Сжать фото</span>
+            </Button>
             <Button
               type="button"
               onClick={openSmartAdd}
@@ -334,7 +367,11 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
                 className="flex items-center gap-3 rounded-2xl border border-[#EFECE6] bg-white p-3.5 shadow-[0_2px_10px_rgba(0,0,0,0.03)] transition hover:border-[#00B49D]/40"
               >
                 {w.imageUrl ? (
-                  <img src={w.imageUrl} alt={w.word} className="h-11 w-11 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
+                  <img
+                    src={w.imageThumbUrl || w.imageUrl}
+                    alt={w.word}
+                    className="h-11 w-11 shrink-0 rounded-xl border border-[#EFECE6] object-cover"
+                  />
                 ) : (
                   <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
                     {w.word.slice(0, 1).toUpperCase() || '•'}

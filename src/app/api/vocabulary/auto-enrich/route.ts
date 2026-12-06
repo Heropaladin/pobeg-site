@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
 import { saveVocabularyMedia } from '@/lib/server/storage'
+import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
 
 export const runtime = 'nodejs'
@@ -22,11 +23,13 @@ export const runtime = 'nodejs'
 //          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
 //   Шаг 4. Картинка: Pixabay API (ключ в PIXABAY_API_KEY, env-only) — первое
 //          фото в максимальном разрешении (largeImageURL → webformatURL).
+//          Скачанный кадр сжимается sharp'ом в ДВА лёгких WebP: display ≤ ~15 КБ
+//          (показ после ответа в «ГалИНКИ») и thumb ≤ ~6 КБ (миниатюры списков).
 //          Нет ключа / нет результатов / ошибка — поле картинки просто остаётся
 //          пустым (не ошибка), а в warnings уезжает объяснение.
-//   Шаг 5. Скачанные MP3 и картинка заливаются в Supabase Storage через
-//          saveVocabularyMedia — детерминированные пути audio/vocabulary/<слово>.mp3
-//          и images/vocabulary/<слово>.jpg (upsert: то же слово перезаписывает файл).
+//   Шаг 5. Скачанные MP3 и сжатые картинки заливаются в Supabase Storage через
+//          saveVocabularyMedia — детерминированные пути audio/vocabulary/<слово>.mp3,
+//          images/vocabulary/<слово>.webp и images/vocabulary/<слово>.thumb.webp (upsert).
 //
 // В БД ничего не пишем: фронт показывает заполненную карточку на проверку
 // и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и god-гейт).
@@ -355,29 +358,55 @@ export async function POST(req: NextRequest) {
       warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
     }
 
-    // ── Шаг 4: картинка из Pixabay (нет ключа или нет фото — поле пустое) ──
+    // ── Шаг 4: картинка из Pixabay → сжатие в display (≤15 КБ) + thumb (≤6 КБ) ──
     let imageUrl = ''
+    let imageThumbUrl = ''
     if (!process.env.PIXABAY_API_KEY) {
       warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
     } else {
       const photo = await pixabayPhoto(word, lang)
       if (photo) {
-        const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
-        const saved = await saveVocabularyMedia({
-          buffer: photo.buffer,
-          word,
-          kind: 'image',
-          ext,
-          contentType: photo.contentType || 'image/jpeg',
-        })
-        imageUrl = saved.url
+        // Скачанное фото (1280px, 100–300 КБ) сжимаем: крупный показ в тренажёре
+        // должен грузиться мгновенно, миниатюры списков — тем более
+        const compressed = await compressVocabularyImage(photo.buffer)
+        if (compressed.display.length > 0) {
+          const savedDisplay = await saveVocabularyMedia({
+            buffer: compressed.display,
+            word,
+            kind: 'image',
+            ext: '.webp',
+            contentType: 'image/webp',
+          })
+          imageUrl = savedDisplay.url
+          if (compressed.thumb.length > 0) {
+            const savedThumb = await saveVocabularyMedia({
+              buffer: compressed.thumb,
+              word,
+              kind: 'image',
+              ext: '.thumb.webp',
+              contentType: 'image/webp',
+            })
+            imageThumbUrl = savedThumb.url
+          }
+        } else {
+          // sharp не справился с кадром — сохраняем как есть, чтобы картинка всё же была
+          const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
+          const saved = await saveVocabularyMedia({
+            buffer: photo.buffer,
+            word,
+            kind: 'image',
+            ext,
+            contentType: photo.contentType || 'image/jpeg',
+          })
+          imageUrl = saved.url
+        }
       } else {
         warnings.push('Картинка не найдена — поле оставлено пустым')
       }
     }
 
     return NextResponse.json({
-      word: { word, translation, transcription, audioUrl, imageUrl, language: lang },
+      word: { word, translation, transcription, audioUrl, imageUrl, imageThumbUrl, language: lang },
       warnings,
       meta: { audioSource, dictionary: dict.status },
     })

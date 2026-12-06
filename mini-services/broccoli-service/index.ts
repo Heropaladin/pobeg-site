@@ -845,7 +845,8 @@ io.on('connection', (socket) => {
         courseName: '',
         courseEmoji: '',
         unitTitles: [],
-        totalWaves: TOTAL_WAVES,
+        // Число волн задаёт создатель комнаты (3–30); без значения — глобальный дефолт
+        totalWaves: clampNum(rawCfg.totalWaves, 3, 30, TOTAL_WAVES),
         difficulty,
         wordsPerWave: clampNum(rawCfg.wordsPerWave, 3, 20, preset.wordsPerWave),
         lanes: lanesRaw === 2 || lanesRaw === 6 ? lanesRaw : 4,

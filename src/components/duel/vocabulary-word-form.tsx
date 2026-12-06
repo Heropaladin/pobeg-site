@@ -79,6 +79,8 @@ export interface WordFormValue {
   transcription: string
   audioUrl: string
   imageUrl: string
+  /** сверхлёгкая миниатюра (≤6 КБ) для списков — идёт в паре с imageUrl */
+  imageThumbUrl: string
   language: string // код языка курса (es|en|…, '' — не указан: видно во всех курсах)
 }
 
@@ -108,6 +110,7 @@ export function WordForm({
   const [transcription, setTranscription] = useState(initial?.transcription ?? '')
   const [audioUrl, setAudioUrl] = useState(initial?.audioUrl ?? '')
   const [imageUrl, setImageUrl] = useState(initial?.imageUrl ?? '')
+  const [imageThumbUrl, setImageThumbUrl] = useState(initial?.imageThumbUrl ?? '')
   const [language, setLanguage] = useState(initial?.language ?? fixedLanguage ?? '')
   const [audioBusy, setAudioBusy] = useState(false)
   const [imageBusy, setImageBusy] = useState(false)
@@ -122,6 +125,7 @@ export function WordForm({
     setTranscription(initial?.transcription ?? '')
     setAudioUrl(initial?.audioUrl ?? '')
     setImageUrl(initial?.imageUrl ?? '')
+    setImageThumbUrl(initial?.imageThumbUrl ?? '')
     setLanguage(initial?.language ?? fixedLanguage ?? '')
   }, [initial, fixedLanguage])
 
@@ -135,8 +139,13 @@ export function WordForm({
     setter(true)
     try {
       const res = await uploadVocabularyMedia(file, word.trim(), kind)
-      ;(kind === 'audio' ? setAudioUrl : setImageUrl)(res.url)
-      toast({ title: kind === 'audio' ? 'MP3 загружен в Supabase Storage' : 'Картинка загружена' })
+      if (kind === 'audio') {
+        setAudioUrl(res.url)
+      } else {
+        setImageUrl(res.url)
+        setImageThumbUrl(res.thumbUrl ?? '')
+      }
+      toast({ title: kind === 'audio' ? 'MP3 загружен в Supabase Storage' : 'Картинка загружена (сжата до ~15 КБ)' })
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить файл', variant: 'destructive' })
     } finally {
@@ -167,6 +176,7 @@ export function WordForm({
       setTranscription(res.word.transcription)
       setAudioUrl(res.word.audioUrl)
       setImageUrl(res.word.imageUrl)
+      setImageThumbUrl(res.word.imageThumbUrl ?? '')
       if (res.word.language) setLanguage(res.word.language)
       toast(
         res.warnings.length
@@ -185,7 +195,7 @@ export function WordForm({
       onSubmit={(e) => {
         e.preventDefault()
         if (!canSave) return
-        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl, language })
+        onSubmit({ word: word.trim(), translation: translation.trim(), transcription: transcription.trim(), audioUrl, imageUrl, imageThumbUrl, language })
       }}
       className="space-y-3"
     >
@@ -276,11 +286,23 @@ export function WordForm({
       <div className="space-y-1.5 rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Картинка-подсказка (необязательно)</span>
-          {imageUrl && <VocabClearBtn onClear={() => setImageUrl('')} title="Убрать картинку" />}
+          {imageUrl && (
+            <VocabClearBtn
+              onClear={() => {
+                setImageUrl('')
+                setImageThumbUrl('')
+              }}
+              title="Убрать картинку"
+            />
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {imageUrl ? (
-            <img src={imageUrl} alt={word || 'Картинка слова'} className="h-10 w-10 rounded-xl border border-[#EFECE6] object-cover" />
+            <img
+              src={imageThumbUrl || imageUrl}
+              alt={word || 'Картинка слова'}
+              className="h-10 w-10 rounded-xl border border-[#EFECE6] object-cover"
+            />
           ) : null}
           <VocabUploadBtn kind="image" label={imageUrl ? 'Заменить фото' : '+ Фото'} done={Boolean(imageUrl)} uploading={imageBusy} onFile={(f) => void upload(f, 'image')} />
         </div>

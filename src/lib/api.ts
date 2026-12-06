@@ -31,6 +31,8 @@ export interface VocabularyEntryDto {
   transcription: string
   audioUrl: string
   imageUrl: string
+  /** сверхлёгкая миниатюра (≤6 КБ) для строк списков; пусто — показываем imageUrl */
+  imageThumbUrl?: string
   language: string
 }
 
@@ -44,6 +46,7 @@ export interface SmartEnrichResult {
     transcription: string
     audioUrl: string
     imageUrl: string
+    imageThumbUrl?: string
     language: string
   }
   warnings: string[]
@@ -198,7 +201,7 @@ export const api = {
     )
   },
 
-  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; language?: string }) =>
+  createVocabularyWord: (data: { word: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string; language?: string }) =>
     json<{ word: VocabularyEntryDto }>('/api/vocabulary', { method: 'POST', body: JSON.stringify(data) }),
 
   // «Умное добавление» (Smart Add): сервер сам ищет перевод, транскрипцию,
@@ -270,8 +273,16 @@ export const api = {
 
   updateVocabularyWord: (
     id: string,
-    data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; language?: string },
+    data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string; language?: string },
   ) => json<{ word: VocabularyEntryDto }>(`/api/vocabulary/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+
+  // Пересжатие всех картинок словаря в лёгкие WebP (display ≤15 КБ + thumb ≤6 КБ).
+  // Повторный запуск безопасен: уже сжатые слова пропускаются.
+  compressVocabularyImages: () =>
+    json<{ total: number; updated: number; skipped: number; failed: number; errors: string[] }>('/api/vocabulary/compress-images', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 
   deleteVocabularyWord: (id: string) =>
     json<{ ok: boolean }>(`/api/vocabulary/${id}`, { method: 'DELETE' }),

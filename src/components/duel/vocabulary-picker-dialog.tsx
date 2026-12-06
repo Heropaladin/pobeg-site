@@ -234,8 +234,8 @@ export function VocabularyPickerDialog({
                             : 'border-[#EFECE6] bg-white hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60'
                         }`}
                       >
-                        {w.imageUrl ? (
-                          <img src={w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
+                        {w.imageThumbUrl || w.imageUrl ? (
+                          <img src={w.imageThumbUrl || w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
                         ) : (
                           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
                             {w.word.slice(0, 1).toUpperCase() || '•'}

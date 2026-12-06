@@ -138,15 +138,17 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden rounded-3xl sm:max-w-lg">
+      {/* Ширина в vw (не rem): модалка не «сдувается» при уменьшении масштаба
+          страницы — занимает одну и ту же долю окна при любом зуме (17" ноутбук) */}
+      <DialogContent className="flex max-h-[88vh] w-[min(94vw,1200px)] flex-col overflow-hidden rounded-3xl sm:max-w-[min(94vw,1200px)]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-lg font-black text-gray-900">
             <BookMarked className="h-5 w-5 text-teal-600" aria-hidden />
             Слова курса «{courseName}»
           </DialogTitle>
-          <DialogDescription>
-            Отметьте слова или целые юниты и скачайте колоду для Anki (.apkg).
-            Слова со значком динамика уедут в колоду вместе со своей озвучкой.
+          <DialogDescription className="text-xs leading-snug">
+            Отметьте слова или целые юниты — скачайте колоду Anki (.apkg) или создайте колоду «ГалИНКИ».
+            Слова с динамиком уедут со своей озвучкой.
           </DialogDescription>
         </DialogHeader>
 
@@ -157,11 +159,11 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
         ) : (
           <>
             {/* Управление выбором */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-orange-100 pb-3">
-              <Button size="sm" variant="outline" onClick={() => setAll(true)} className="h-8 rounded-full text-xs font-bold">
+            <div className="flex flex-wrap items-center gap-2 border-b border-orange-100 pb-2">
+              <Button size="sm" variant="outline" onClick={() => setAll(true)} className="h-7 rounded-full px-3 text-xs font-bold">
                 Выделить все
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setAll(false)} className="h-8 rounded-full text-xs font-bold">
+              <Button size="sm" variant="outline" onClick={() => setAll(false)} className="h-7 rounded-full px-3 text-xs font-bold">
                 Снять все
               </Button>
               <span className="ml-auto rounded-full bg-teal-50 px-3 py-1 text-xs font-black text-teal-700">
@@ -169,8 +171,8 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
               </span>
             </div>
 
-            {/* Слова по юнитам (топикам) */}
-            <div className="max-h-96 overflow-y-auto pr-1">
+            {/* Слова по юнитам (топикам) — широкая модалка даёт больше строк в кадре */}
+            <div className="max-h-[52vh] overflow-y-auto pr-1">
               {data.units.map((unit) => {
                 const unitTotal = unit.words.length
                 const unitChecked = unitCheckedCount(unit.id)
@@ -212,8 +214,10 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                               }}
                             >
                               <Checkbox checked={on} onCheckedChange={(v) => toggleWord(w.id, v === true)} aria-label={`Слово: ${w.term}`} />
-                              <span className="min-w-0 flex-1">
-                                <span className="flex items-center gap-1.5">
+                              {/* Слово слева, перевод напротив (справа) — длинные списки
+                                  читаются быстрее, чем с переводом «под» словом */}
+                              <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                                <span className="flex min-w-0 items-center gap-1.5">
                                   <span className="min-w-0 truncate text-sm font-bold text-gray-800">{w.term}</span>
                                   {w.audioUrl && (
                                     <Volume2
@@ -222,7 +226,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                                     />
                                   )}
                                 </span>
-                                <span className="block truncate text-xs text-gray-500">
+                                <span className="min-w-0 shrink truncate text-right text-sm text-gray-500">
                                   {w.translation.split('|').map((t) => t.trim()).filter(Boolean).join(' / ')}
                                 </span>
                               </span>
@@ -238,12 +242,14 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
 
             {error && <p className="mt-2 text-xs font-bold text-red-500">{error}</p>}
 
-            {/* Низ: скачивание колоды Anki */}
-            <div className="mt-3 border-t border-orange-100 pt-3">
+            {/* Низ: скачивание Anki + создание колоды ГалИНКИ в один ряд —
+                компактнее на 17" ноутбуке (пользователь: «кнопки слишком большие,
+                расстояние слишком большое») */}
+            <div className="mt-2 flex flex-col gap-2 border-t border-orange-100 pt-2 sm:flex-row">
               <Button
                 onClick={download}
                 disabled={checked.size === 0 || downloading}
-                className="h-11 w-full rounded-full bg-teal-500 font-black text-white hover:bg-teal-600"
+                className="h-9 flex-1 rounded-full bg-teal-500 text-sm font-black text-white hover:bg-teal-600"
               >
                 {downloading ? (
                   <>
@@ -256,10 +262,23 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                   </>
                 )}
               </Button>
+              <Button
+                onClick={() => setGalinkiInputOpen(true)}
+                disabled={allWords.length === 0}
+                className="h-9 flex-1 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-sm font-black text-white hover:from-orange-600 hover:to-amber-600"
+              >
+                <Zap className="h-4 w-4" aria-hidden />
+                Создать колоду ГалИНКИ
+                {checked.size > 0
+                  ? ` — ${checked.size} ${pluralRu(checked.size, ['слово', 'слова', 'слов'])}`
+                  : allWords.length > 0
+                    ? ` — все ${allWords.length} слов`
+                    : ''}
+              </Button>
             </div>
 
             {/* Низ: создать колоду ГалИНКИ (интервальное повторение по времени ответа) */}
-            <div className="mt-2 border-t border-orange-100 pt-3">
+            <div className="mt-2 pb-1">
               {galinkiInputOpen ? (
                 <form
                   onSubmit={(e) => {
@@ -275,40 +294,27 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                     autoFocus
                     maxLength={80}
                     aria-label="Название колоды ГалИНКИ"
-                    className="h-11 rounded-xl font-bold"
+                    className="h-9 rounded-xl font-bold"
                   />
                   <div className="flex gap-2">
                     <Button
                       type="submit"
                       disabled={galinkiBusy || !galinkiName.trim()}
-                      className="h-11 flex-1 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 font-black text-white hover:from-orange-600 hover:to-amber-600"
+                      className="h-9 flex-1 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-sm font-black text-white hover:from-orange-600 hover:to-amber-600"
                     >
                       {galinkiBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
                       Создать колоду — {galinkiWordIds.length} {pluralRu(galinkiWordIds.length, ['слово', 'слова', 'слов'])}
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => setGalinkiInputOpen(false)} className="h-11 rounded-full">
+                    <Button type="button" variant="outline" onClick={() => setGalinkiInputOpen(false)} className="h-9 rounded-full">
                       Отмена
                     </Button>
                   </div>
                 </form>
               ) : (
-                <Button
-                  onClick={() => setGalinkiInputOpen(true)}
-                  disabled={allWords.length === 0}
-                  className="h-11 w-full rounded-full bg-gradient-to-r from-orange-500 to-amber-500 font-black text-white hover:from-orange-600 hover:to-amber-600"
-                >
-                  <Zap className="h-4 w-4" aria-hidden />
-                  Создать колоду ГалИНКИ
-                  {checked.size > 0
-                    ? ` — ${checked.size} ${pluralRu(checked.size, ['слово', 'слова', 'слов'])}`
-                    : allWords.length > 0
-                      ? ` — все ${allWords.length} слов`
-                      : ''}
-                </Button>
+                <p className="text-center text-[11px] text-gray-400">
+                  Колода появится на вкладке «ГалИНКИ» — интервальное повторение: оценка сама по времени ответа.
+                </p>
               )}
-              <p className="mt-1.5 text-center text-[11px] text-gray-400">
-                Колода появится на вкладке «ГалИНКИ» — интервальное повторение: оценка сама по времени ответа.
-              </p>
             </div>
           </>
         )}

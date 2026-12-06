@@ -22,11 +22,12 @@ interface BroccoliViewProps {
 }
 
 // Пресеты сложности: сервер клампит те же диапазоны — см. DIFFICULTY_PRESETS
-// в mini-services/broccoli-service/index.ts (значения должны совпадать)
+// в mini-services/broccoli-service/index.ts (значения должны совпадать).
+// totalWaves у всех пресетов одинаковый — число волн задаётся отдельно.
 const DIFFICULTY_PRESETS: Record<'easy' | 'medium' | 'hard', BroccoliCreateSettings> = {
-  easy: { difficulty: 'easy', wordsPerWave: 4, lanes: 2, baseTravelSec: 22, speedupPercent: 8 },
-  medium: { difficulty: 'medium', wordsPerWave: 6, lanes: 4, baseTravelSec: 15, speedupPercent: 10 },
-  hard: { difficulty: 'hard', wordsPerWave: 9, lanes: 6, baseTravelSec: 11, speedupPercent: 14 },
+  easy: { difficulty: 'easy', wordsPerWave: 4, lanes: 2, baseTravelSec: 22, speedupPercent: 8, totalWaves: 10 },
+  medium: { difficulty: 'medium', wordsPerWave: 6, lanes: 4, baseTravelSec: 15, speedupPercent: 10, totalWaves: 10 },
+  hard: { difficulty: 'hard', wordsPerWave: 9, lanes: 6, baseTravelSec: 11, speedupPercent: 14, totalWaves: 10 },
 }
 
 const DIFFICULTY_LABELS: { id: BroccoliCreateSettings['difficulty']; label: string; icon: string }[] = [
@@ -42,6 +43,63 @@ function clampField(v: string, min: number, max: number, fallback: number): numb
   return v !== '' && Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback
 }
 
+/**
+ * Числовое поле настроек со СВОБОДНЫМ вводом.
+ * Раньше onChange сразу клампил значение — при наборе «10» поле мгновенно
+ * подставляло минимум («1» → «3»), а очистка мгновенно возвращала дефолт —
+ * «не дает изменить настройки волн, сам подставляет какие-то значения».
+ * Теперь печатаем что угодно (черновик строки), а кламп происходит только
+ * при blur/Enter — пользователь видит, что вводит.
+ */
+function CfgNumberField({
+  label,
+  value,
+  min,
+  max,
+  fallback,
+  ariaLabel,
+  onCommit,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  fallback: number
+  ariaLabel: string
+  onCommit: (n: number) => void
+}) {
+  // null — показываем проп value; строка — живой черновик ввода
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft ?? String(value)
+  const commit = () => {
+    if (draft === null) return
+    onCommit(clampField(draft, min, max, fallback))
+    setDraft(null)
+  }
+  return (
+    <div className="space-y-1">
+      <Label className="text-[11px] font-bold text-gray-500">{label}</Label>
+      <Input
+        type="number"
+        min={min}
+        max={max}
+        inputMode="numeric"
+        value={shown}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            ;(e.target as HTMLInputElement).blur()
+          }
+        }}
+        className="h-10 rounded-2xl bg-white"
+        aria-label={ariaLabel}
+      />
+    </div>
+  )
+}
+
 // Короткая сводка настроек комнаты для лобби и подсказок
 function settingsSummary(s: BroccoliLobby['settings']): string {
   const label =
@@ -52,7 +110,7 @@ function settingsSummary(s: BroccoliLobby['settings']): string {
         : s.difficulty === 'custom'
           ? '🛠️ Свой'
           : '⚔️ Средний'
-  const parts = [label, `дорожек: ${s.lanes ?? 4}`]
+  const parts = [label, `волн: ${s.totalWaves}`, `дорожек: ${s.lanes ?? 4}`]
   if (s.wordsPerWave) parts.push(`слов в волне: ${s.wordsPerWave}`)
   if (s.baseTravelMs) parts.push(`слово едет ~${Math.round(s.baseTravelMs / 1000)} с`)
   if (typeof s.speedupPercent === 'number') parts.push(`+${s.speedupPercent}% за волну`)
@@ -126,6 +184,7 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
           lanes: p.lanes === 2 || p.lanes === 6 ? p.lanes : 4,
           baseTravelSec: clampField(String(p.baseTravelSec ?? ''), 5, 90, 15),
           speedupPercent: clampField(String(p.speedupPercent ?? ''), 0, 40, 10),
+          totalWaves: clampField(String(p.totalWaves ?? ''), 3, 30, 10),
         }
       }
     } catch {
@@ -928,21 +987,45 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
             ))}
           </div>
 
+          {/* Свободный ввод: кламп только при blur/Enter — печатать можно что угодно */}
           <div className="mt-3 grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <Label className="text-[11px] font-bold text-gray-500">Слов в волне (3–20)</Label>
-              <Input
-                type="number"
-                min={3}
-                max={20}
-                inputMode="numeric"
-                value={gameCfg.wordsPerWave}
-                onChange={(e) => patchCfg({ wordsPerWave: clampField(e.target.value, 3, 20, 6) })}
-                className="h-10 rounded-2xl bg-white"
-                aria-label="Количество слов в волне"
-              />
-            </div>
-            <div className="space-y-1">
+            <CfgNumberField
+              label="Слов в волне (3–20)"
+              value={gameCfg.wordsPerWave}
+              min={3}
+              max={20}
+              fallback={6}
+              ariaLabel="Количество слов в волне"
+              onCommit={(n) => patchCfg({ wordsPerWave: n })}
+            />
+            <CfgNumberField
+              label="Волн всего (3–30)"
+              value={gameCfg.totalWaves}
+              min={3}
+              max={30}
+              fallback={10}
+              ariaLabel="Общее количество волн в игре"
+              onCommit={(n) => patchCfg({ totalWaves: n })}
+            />
+            <CfgNumberField
+              label="Время до центра, с (5–90)"
+              value={gameCfg.baseTravelSec}
+              min={5}
+              max={90}
+              fallback={15}
+              ariaLabel="Время, за которое слово первой волны доезжает до центра, секунд"
+              onCommit={(n) => patchCfg({ baseTravelSec: n })}
+            />
+            <CfgNumberField
+              label="Ускорение волн, % (0–40)"
+              value={gameCfg.speedupPercent}
+              min={0}
+              max={40}
+              fallback={10}
+              ariaLabel="На сколько процентов каждая следующая волна быстрее"
+              onCommit={(n) => patchCfg({ speedupPercent: n })}
+            />
+            <div className="col-span-2 space-y-1">
               <Label className="text-[11px] font-bold text-gray-500">Дорожек (конвееров)</Label>
               <div className="flex gap-1.5">
                 {[2, 4, 6].map((n) => (
@@ -960,32 +1043,6 @@ export function BroccoliView({ onBusyChange }: BroccoliViewProps) {
                   </button>
                 ))}
               </div>
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[11px] font-bold text-gray-500">Время до центра, с (5–90)</Label>
-              <Input
-                type="number"
-                min={5}
-                max={90}
-                inputMode="numeric"
-                value={gameCfg.baseTravelSec}
-                onChange={(e) => patchCfg({ baseTravelSec: clampField(e.target.value, 5, 90, 15) })}
-                className="h-10 rounded-2xl bg-white"
-                aria-label="Время, за которое слово первой волны доезжает до центра, секунд"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className="text-[11px] font-bold text-gray-500">Ускорение волн, % (0–40)</Label>
-              <Input
-                type="number"
-                min={0}
-                max={40}
-                inputMode="numeric"
-                value={gameCfg.speedupPercent}
-                onChange={(e) => patchCfg({ speedupPercent: clampField(e.target.value, 0, 40, 10) })}
-                className="h-10 rounded-2xl bg-white"
-                aria-label="На сколько процентов каждая следующая волна быстрее"
-              />
             </div>
           </div>
 

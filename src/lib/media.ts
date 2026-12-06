@@ -84,6 +84,8 @@ export interface UploadedMedia {
   where: 'supabase' | 'server'
   /** false — файл в рантайм-хранилище сервера: живёт до редеплоя Render */
   permanent?: boolean
+  /** Сверхлёгкая миниатюра (картинки словаря): для строк списков */
+  thumbUrl?: string
 }
 
 /**
@@ -150,11 +152,17 @@ function vocabularySlug(word: string): string {
  * Загружает MP3/картинку слова словаря:
  *  1) клиентский SDK → audio/vocabulary/<слово>.<ext> (upsert: true) + getPublicUrl;
  *  2) фолбэк — /api/vocabulary/upload (service_role, тот же путь/бакет).
+ *
+ * Картинки перед загрузкой сжимаются прямо в браузере (canvas → WebP): display
+ * ≤ ~15 КБ для крупного показа и thumb ≤ ~6 КБ для строк списков — тяжёлые
+ * кадры с телефона (5 МБ) грузились в тренировке слишком долго.
  */
 export async function uploadVocabularyMedia(
   file: File,
   word: string,
   kind: MediaKind,
+  opts?: { /** Суффикс имени объекта (thumb: '.thumb') — чтобы не перезаписать display */
+    filenameSuffix?: string },
 ): Promise<UploadedMedia> {
   const looksAudio = AUDIO_EXT.test(file.name) || file.type.startsWith('audio/')
   const looksImage = IMAGE_EXT.test(file.name) || file.type.startsWith('image/')
@@ -165,29 +173,91 @@ export async function uploadVocabularyMedia(
 
   const extMatch = VOCAB_AUDIO_EXT.exec(file.name) ?? VOCAB_IMAGE_EXT.exec(file.name)
   const ext = (extMatch?.[0] ?? (resolvedKind === 'audio' ? '.mp3' : '.jpg')).toLowerCase()
-  const path = `${resolvedKind === 'audio' ? 'audio' : 'images'}/vocabulary/${vocabularySlug(word)}${ext}`
+
+  // ── Сжатие картинок в браузере: display ≤ ~15 КБ (640px) + thumb ≤ ~6 КБ ──
+  // Не получилось (старый браузер/битый кадр) — грузим исходник как есть
+  let payload: Blob = file
+  let payloadExt = ext
+  let payloadType = file.type || 'application/octet-stream'
+  let thumbBlob: Blob | null = null
+  if (resolvedKind === 'image') {
+    const compressed = await compressImageInBrowser(file)
+    if (compressed) {
+      payload = compressed.display
+      payloadExt = '.webp'
+      payloadType = 'image/webp'
+      thumbBlob = compressed.thumb
+    }
+  }
+
+  const suffix = opts?.filenameSuffix ?? ''
+  const path = `${resolvedKind === 'audio' ? 'audio' : 'images'}/vocabulary/${vocabularySlug(word + suffix)}${payloadExt}`
+  const payloadName = `${vocabularySlug(word + suffix)}${payloadExt}`
+  const payloadFile = new File([payload], payloadName, { type: payloadType })
 
   // ── 1) Клиентский Supabase SDK (путь из слова, upsert перезаписывает файл) ──
   if (clientStorageConfigured()) {
     try {
       const client = await getClient()
-      const { error } = await client.upload(path, file, {
-        contentType: file.type || 'application/octet-stream',
+      const { error } = await client.upload(path, payloadFile, {
+        contentType: payloadType,
         cacheControl: '3600',
         upsert: true,
       })
       const url = publicUrlOf(path)
       if (!error && (await publicUrlWorks(url))) {
-        return { url, path, where: 'supabase' }
+        // Миниатюра — вторым объектом images/vocabulary/<слово>-thumb.webp
+        // (не критично: нет миниатюры → списки покажут display, он тоже ≤15 КБ)
+        let thumbUrl: string | undefined
+        if (thumbBlob) {
+          try {
+            const thumbPath = `images/vocabulary/${vocabularySlug(word + '.thumb')}.webp`
+            const thumbFile = new File([thumbBlob], `${vocabularySlug(word + '.thumb')}.webp`, { type: 'image/webp' })
+            const thumbError = await (await getClient()).upload(thumbPath, thumbFile, {
+              contentType: 'image/webp',
+              cacheControl: '3600',
+              upsert: true,
+            })
+            if (!thumbError.error && (await publicUrlWorks(publicUrlOf(thumbPath)))) {
+              thumbUrl = publicUrlOf(thumbPath)
+            }
+          } catch {
+            // миниатюра не удалась — не ломаем основную загрузку
+          }
+        }
+        return { url, path, where: 'supabase', thumbUrl }
       }
     } catch {
       // сеть/ключи — пробуем серверный путь
     }
   }
 
+  // Миниатюра для серверного пути: слово с суффиксом «.thumb» → отдельный объект
+  // (маршрут строит путь из слова: images/vocabulary-<слово>-thumb.webp)
+  const uploadThumbServer = async (): Promise<string | undefined> => {
+    if (!thumbBlob) return undefined
+    try {
+      const thumbName = `${vocabularySlug(word + '.thumb')}.webp`
+      const form = new FormData()
+      form.append('file', new File([thumbBlob], thumbName, { type: 'image/webp' }))
+      form.append('word', `${word}.thumb`)
+      form.append('kind', 'image')
+      const thumbRes = await fetch('/api/vocabulary/upload', {
+        method: 'POST',
+        body: form,
+        headers: api.godAuthHeaders(),
+      })
+      const thumbData: unknown = await thumbRes.json().catch(() => ({}))
+      if (thumbRes.ok) return (thumbData as { url?: string }).url
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+
   // ── 2) Серверный эндпоинт словаря (service_role, тот же путь) ──
   const form = new FormData()
-  form.append('file', file)
+  form.append('file', payloadFile)
   form.append('word', word)
   form.append('kind', resolvedKind)
   const res = await fetch('/api/vocabulary/upload', {
@@ -201,5 +271,51 @@ export async function uploadVocabularyMedia(
     throw new Error(msg)
   }
   const uploaded = data as { url: string; storage?: string; permanent?: boolean }
-  return { url: uploaded.url, path: uploaded.url, where: 'server', permanent: uploaded.permanent }
+  const thumbUrl = await uploadThumbServer()
+  return { url: uploaded.url, path: uploaded.url, where: 'server', permanent: uploaded.permanent, thumbUrl }
+}
+
+/**
+ * Сжимает картинку в браузере (canvas → WebP): display ≤ ~15 КБ (ширина ≤ 640)
+ * и thumb ≤ ~6 КБ (ширина ≤ 200). null — браузер не умеет (старый Safari и т.п.).
+ */
+async function compressImageInBrowser(file: File): Promise<{ display: Blob; thumb: Blob } | null> {
+  try {
+    if (typeof createImageBitmap === 'undefined' || typeof document === 'undefined') return null
+    let bitmap: ImageBitmap
+    try {
+      bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    } catch {
+      bitmap = await createImageBitmap(file)
+    }
+    const qualities = [0.72, 0.6, 0.5, 0.4, 0.3]
+    const encode = async (maxWidth: number, maxBytes: number): Promise<Blob | null> => {
+      let best: Blob | null = null
+      let width = Math.min(bitmap.width, maxWidth)
+      for (let round = 0; round < 4; round++) {
+        const height = Math.max(1, Math.round((bitmap.height / bitmap.width) * width))
+        for (const q of qualities) {
+          const canvas = document.createElement('canvas')
+          canvas.width = width
+          canvas.height = height
+          const ctx = canvas.getContext('2d')
+          if (!ctx) return best
+          ctx.drawImage(bitmap, 0, 0, width, height)
+          const blob: Blob | null = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', q))
+          if (!blob) continue
+          if (!best || blob.size < best.size) best = blob
+          if (blob.size <= maxBytes) return best
+        }
+        width = Math.round(width * 0.8)
+        if (width < 120) break
+      }
+      return best
+    }
+    const [display, thumb] = await Promise.all([encode(640, 15 * 1024), encode(200, 6 * 1024)])
+    bitmap.close()
+    if (!display) return null
+    return thumb ? { display, thumb } : { display, thumb: display }
+  } catch {
+    return null
+  }
 }

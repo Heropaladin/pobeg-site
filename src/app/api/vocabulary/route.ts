@@ -11,8 +11,9 @@ import type { Prisma } from '@prisma/client'
 //      Чтение публичное (ученики и так видят слова уроков), мутации закрыты
 //      god-режимом.
 // POST /api/vocabulary — новое слово { word, translation, transcription,
-//      audioUrl?, imageUrl?, language? } (только god). Слово уникально: дубликат
-//      (без учёта регистра) отклоняется 409, чтобы аудио грузилось один раз.
+//      audioUrl?, imageUrl?, imageThumbUrl?, language? } (только god). Слово
+//      уникально: дубликат (без учёта регистра) отклоняется 409, чтобы аудио
+//      грузилось один раз.
 
 const MAX_WORDS = 2000 // потолок выдачи: словарь курса — сотни слов
 
@@ -77,6 +78,7 @@ export async function POST(req: NextRequest) {
         transcription: String(body.transcription ?? '').trim().slice(0, 100),
         audioUrl: String(body.audioUrl ?? '').trim().slice(0, 2000),
         imageUrl: String(body.imageUrl ?? '').trim().slice(0, 2000),
+        imageThumbUrl: String(body.imageThumbUrl ?? '').trim().slice(0, 2000),
         language: normalizeLang(body.language),
       },
     })

@@ -26,13 +26,14 @@ export interface BroccoliLobbyPlayer {
 
 // Настройки комнаты: пресет сложности или полностью свои значения.
 // Сервер клампит диапазоны: wordsPerWave 3–20, lanes 2/4/6, baseTravelSec 5–90,
-// speedupPercent 0–40.
+// speedupPercent 0–40, totalWaves 3–30.
 export interface BroccoliCreateSettings {
   difficulty: 'easy' | 'medium' | 'hard' | 'custom'
   wordsPerWave: number
   lanes: number
   baseTravelSec: number
   speedupPercent: number
+  totalWaves: number
 }
 
 export interface BroccoliRoomSettings {

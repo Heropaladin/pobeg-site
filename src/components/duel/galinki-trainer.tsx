@@ -14,6 +14,11 @@
 // Картинка и озвучка показываются В КОНЦЕ (после ответа): вопрос — только слово,
 // чтобы медиа не подсказывали ответ. Клик по варианту: вспышка зелёным/красным,
 // картинка проявляется, аудио звучит — и авто-переход дальше, без кнопки «Далее».
+//
+// ИСКЛЮЧЕНИЕ — тишина дольше 10 секунд: человек мог отойти от компьютера.
+// Тогда карточка НЕ листается сама: правильный ответ подсвечивается, картинка
+// проявляется, слово звучит — можно запомнить в спокойном темпе; кнопка «Далее»
+// под карточкой ждёт, пока игрок сам не решит продолжить (Enter/Space тоже работают).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type DeckTrainItemDto } from '@/lib/api'
@@ -31,7 +36,7 @@ import { loadDeckSnapshot, patchDeckSnapshotItem, saveDeckSnapshot, type DeckSna
 import { langLabel, speechLangFor } from '@/lib/langs'
 import { speak } from '@/lib/speech'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Eye, Loader2, Zap } from 'lucide-react'
+import { ArrowLeft, Eye, Loader2, Volume2, Zap } from 'lucide-react'
 
 type TrainItem = DeckTrainItemDto
 
@@ -73,7 +78,8 @@ function buildOptions(correct: string, pool: { id: string; translation: string }
   return all
 }
 
-/** Картинка-подсказка: ленивая загрузка и плавное проявление (в конце раунда) */
+/** Картинка-подсказка: ленивая загрузка и плавное проявление (в конце раунда).
+ *  Показывается крупно (сжатый вариант ≤15 КБ грузится мгновенно) */
 function FadeImg({ src, alt }: { src: string; alt: string }) {
   const [loaded, setLoaded] = useState(false)
   // ref-колбэк: закэшированная картинка (Cache-Control immutable) может завершить
@@ -88,7 +94,7 @@ function FadeImg({ src, alt }: { src: string; alt: string }) {
       alt={alt}
       loading="lazy"
       onLoad={() => setLoaded(true)}
-      className={`h-28 w-28 rounded-2xl border border-[#EFECE6] object-cover shadow-sm transition-opacity duration-500 ${
+      className={`h-36 w-36 rounded-3xl border border-[#EFECE6] object-cover shadow-sm transition-opacity duration-500 sm:h-44 sm:w-44 ${
         loaded ? 'opacity-100' : 'opacity-0'
       }`}
     />
@@ -123,7 +129,7 @@ function TimerBar({ elapsedMs, frozen, timedOut }: { elapsedMs: number; frozen: 
 
 /** Бейдж оценки в конце раунда: цвет зоны совпадает со шкалой таймера */
 function ratingBadge(flash: NonNullable<FlashState>): { text: string; cls: string } {
-  if (flash.timedOut) return { text: 'Опоздал — прошло больше 10 с', cls: 'bg-rose-100 text-rose-600' }
+  if (flash.timedOut) return { text: 'Время вышло — не спешите', cls: 'bg-rose-100 text-rose-600' }
   if (flash.rating === 'again') return { text: 'Не знаю', cls: 'bg-rose-100 text-rose-600' }
   if (flash.rating === 'easy') return { text: `Отлично! +${RATING_POINTS.easy}`, cls: 'bg-emerald-100 text-emerald-700' }
   if (flash.rating === 'good') return { text: `Нормально +${RATING_POINTS.good}`, cls: 'bg-amber-100 text-amber-700' }
@@ -282,8 +288,10 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
       setFlash({ chosen: info.chosen, correctIndex, correct, reveal: info.chosen < 0, rating, levelUp, graduated, timedOut: info.timedOut })
 
       // Пауза показа: с медиа — дать увидеть картинку и услышать слово,
-      // без медиа — короткая вспышка по ТЗ
+      // без медиа — короткая вспышка по ТЗ. НО если время истёкло само (человек
+      // отошёл) — НЕ листаем дальше: пусть рассмотрит слово и нажмёт «Далее» сам.
       const hasMedia = Boolean(current.audioUrl || current.imageUrl)
+      if (info.timedOut) return // карточка остаётся на экране до нажатия «Далее»
       const pause = hasMedia ? REVEAL_MEDIA_MS : correct ? REVEAL_CORRECT_MS : REVEAL_WRONG_MS
       flashTimer.current = window.setTimeout(() => {
         setFlash(null)
@@ -293,6 +301,15 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
     },
     [current, options, flash, phase, deckId, playerId],
   )
+
+  // «Далее» после истёкшего времени: SRS «Опоздал» уже применён при заморозке —
+  // просто убираем вспышку и показываем следующую карточку
+  const advanceAfterTimeout = useCallback(() => {
+    if (!flash?.timedOut) return
+    setFlash(null)
+    setFlashCard(null)
+    setCardNonce((n) => n + 1)
+  }, [flash])
 
   const clickOption = useCallback(
     (index: number) => {
@@ -309,7 +326,9 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
     answerCard('again', { chosen: -1, timedOut: false })
   }, [answerCard, current, flash, phase])
 
-  // 10 секунд истекли — шкала кончилась: «Опоздал» засчитывается сам
+  // 10 секунд тишины — человек мог отойти: замораживаем карточку с подсвеченным
+  // правильным ответом и медиа; «Опоздал» (Again) засчитываем сразу, но ДАЛЬШЕ
+  // не листаем — игрок продолжит кнопкой «Далее» (или Enter/Space)
   const timedOutAnswer = useCallback(() => {
     answerCard('again', { chosen: -1, timedOut: true })
   }, [answerCard])
@@ -356,15 +375,40 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
     speak(item.word, speechLangFor(language), 0.85)
   }, [flashCard, language])
 
-  // Клавиши 1–4 — как в мини-тестах уроков
+  // Повтор аудио в состоянии «время вышло»: вернувшийся с работы/кухни может
+  // пропустить автопроигрывание — пусть послушает ещё раз кнопкой
+  const replayAudio = useCallback(() => {
+    const el = audioCurrentRef.current
+    if (!el) {
+      if (flashCard) speak(flashCard.item.word, speechLangFor(language), 0.85)
+      return
+    }
+    try {
+      el.currentTime = 0
+    } catch {
+      // не загрузился — играем как получится
+    }
+    el.play().catch(() => {
+      if (flashCard) speak(flashCard.item.word, speechLangFor(language), 0.85)
+    })
+  }, [flashCard, language])
+
+  // Клавиши 1–4 — как в мини-тестах уроков; Enter/Space/→ — «Далее» после таймаута
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const n = Number(e.key)
-      if (n >= 1 && n <= 4) clickOption(n - 1)
+      if (n >= 1 && n <= 4) {
+        clickOption(n - 1)
+        return
+      }
+      if (flash?.timedOut && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight')) {
+        e.preventDefault()
+        advanceAfterTimeout()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [clickOption])
+  }, [clickOption, flash, advanceAfterTimeout])
 
   // ── Экраны ──
   if (phase === 'loading') {
@@ -540,17 +584,44 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
             })}
           </div>
 
-          {/* Не знаю — мгновенный провал + показать правильный ответ */}
-          <div className="mt-3 flex justify-center">
-            <button
-              type="button"
-              onClick={dontKnow}
-              disabled={flash !== null}
-              className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-gray-400 transition hover:text-rose-500 disabled:opacity-40"
-            >
-              <Eye className="h-3.5 w-3.5" aria-hidden />
-              Не знаю
-            </button>
+          {/* Не знаю — мгновенный провал; после истёкшего времени — «Далее» вручную:
+              человек мог отойти, даем запомнить слово в спокойном темпе */}
+          <div className="mt-3 flex flex-col items-center gap-2">
+            {flash?.timedOut ? (
+              <>
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  {viewCard.audioUrl && (
+                    <button
+                      type="button"
+                      onClick={replayAudio}
+                      className="flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-4 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#D9F2EC]"
+                    >
+                      <Volume2 className="h-4 w-4" aria-hidden />
+                      Послушать ещё раз
+                    </button>
+                  )}
+                  <Button
+                    onClick={advanceAfterTimeout}
+                    className="h-10 min-w-44 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]"
+                  >
+                    Далее
+                  </Button>
+                </div>
+                <p className="max-w-sm text-center text-[11px] font-semibold leading-snug text-gray-400">
+                  Слово подождёт: рассмотрите его, запомните и продолжайте, когда будете готовы (Enter — тоже работает)
+                </p>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={dontKnow}
+                disabled={flash !== null}
+                className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-gray-400 transition hover:text-rose-500 disabled:opacity-40"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden />
+                Не знаю
+              </button>
+            )}
           </div>
         </>
       )}
