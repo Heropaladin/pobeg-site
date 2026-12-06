@@ -1,20 +1,19 @@
 import path from 'path'
 import { NextRequest, NextResponse } from 'next/server'
-import { requireContentGod } from '@/lib/server/god'
 import { saveVocabularyMedia, vocabularyMediaExtOk, supabaseStorageConfigured } from '@/lib/server/storage'
 
 // POST /api/vocabulary/upload — MP3/картинка слова Глобального словаря
-// (multipart: file, word, kind=audio|image; только god). Файл уезжает в
-// Supabase Storage по пути из САМОГО СЛОВА — audio/vocabulary/hola.mp3 —
-// поэтому повторная загрузка того же слова перезаписывает объект (upsert),
-// а не плодит дубликаты. Без ключей сервиса — фолбэк на uploads/ (диск).
+// (multipart: file, word, kind=audio|image). Файл уезжает в Supabase Storage
+// по пути из САМОГО СЛОВА — audio/vocabulary/hola.mp3 — поэтому повторная
+// загрузка того же слова перезаписывает объект (upsert), а не плодит дубликаты.
+// Без ключей сервиса — фолбэк на uploads/ (диск).
+// Эндпоинт открыт всем игрокам: слова теперь создают и сами игроки (POST
+// /api/vocabulary без god-гейта), им нужна и ручная озвучка/картинка.
 // В урок block хранится только полученный audio_url — источников правды один.
 
 const MAX_BYTES = 15 * 1024 * 1024 // 15 МБ
 
 export async function POST(req: NextRequest) {
-  const gate = await requireContentGod(req)
-  if (gate) return gate
   try {
     const form = await req.formData()
     const file = form.get('file')
