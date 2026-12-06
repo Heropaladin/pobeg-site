@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
       ext,
       contentType: file.type || (kind === 'audio' ? 'audio/*' : 'image/*'),
     })
-    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || supabaseStorageConfigured() })
+    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || where === 'db' || supabaseStorageConfigured() })
   } catch {
     return NextResponse.json({ error: 'Не удалось загрузить файл словаря' }, { status: 500 })
   }

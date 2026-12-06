@@ -140,7 +140,8 @@ export async function POST(req: NextRequest) {
                   vocabularyId,
                   // новые слова «пора показывать» сразу: попадают в бейдж и первую тренировку
                   srsDue: new Date(),
-                  learningStep: 0,
+                  masteryLevel: 1,
+                  levelProgress: 0,
                 })),
               }
             : undefined,

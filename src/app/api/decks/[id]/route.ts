@@ -25,8 +25,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
-        learningStep: true,
-        isRelearning: true,
+        masteryLevel: true,
+        levelProgress: true,
         srsInterval: true,
         srsDue: true,
         vocabulary: {
@@ -46,8 +46,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       deck: { id: deck.id, name: deck.name, language: deck.language, createdAt: deck.createdAt.toISOString() },
       items: items.map((it) => ({
         id: it.id,
-        learningStep: it.learningStep,
-        isRelearning: it.isRelearning,
+        masteryLevel: it.masteryLevel,
+        levelProgress: it.levelProgress,
         srsInterval: it.srsInterval,
         srsDue: it.srsDue ? it.srsDue.toISOString() : null,
         vocabulary: it.vocabulary,

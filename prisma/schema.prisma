@@ -555,23 +555,42 @@ model Deck {
 
 // Слово в колоде со своим SRS-прогрессом. КРИТИЧНО: прогресс живёт в deck_items,
 // а не в самом слове — одно и то же слово в разных колодах учится независимо.
-// learning_step: 0 — новое, 1-3 — шаги обучения (30 сек / 5 мин / 1 час),
-// 4 — долгосрочное повторение (Review). is_relearning — слово провалилось из
-// Review и заново проходит шаги.
+// Система УРОВНЕЙ МАСТЕРСТВА (см. src/lib/srs.ts): mastery_level 1–5 растёт от
+// набранных очков скорости ответа (level_progress: 10/15/20/25 очков на переход),
+// после 5-го уровня слово уходит в долгосрочное повторение (Review).
+// srs_interval — текущий интервал в СЕКУНДАХ; ≥ 86 400 — режим «Повторение».
 model DeckItem {
-  id           String     @id @default(cuid())
-  deckId       String     @map("deck_id")
-  deck         Deck       @relation(fields: [deckId], references: [id], onDelete: Cascade)
-  vocabularyId String     @map("vocabulary_id")
-  vocabulary   Vocabulary @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
-  srsDue       DateTime?  @map("srs_due") // когда пора показать (новым словам ставится момент создания)
-  srsInterval  Int        @default(0) @map("srs_interval") // текущий интервал Review, дни
-  learningStep Int        @default(0) @map("learning_step")
-  isRelearning Boolean    @default(false) @map("is_relearning")
-  createdAt    DateTime   @default(now()) @map("created_at")
+  id            String     @id @default(cuid())
+  deckId        String     @map("deck_id")
+  deck          Deck       @relation(fields: [deckId], references: [id], onDelete: Cascade)
+  vocabularyId  String     @map("vocabulary_id")
+  vocabulary    Vocabulary @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
+  srsDue        DateTime?  @map("srs_due") // когда пора показать (новым словам ставится момент создания)
+  srsInterval   Int        @default(0) @map("srs_interval") // текущий интервал, СЕКУНДЫ (0 — новое слово)
+  masteryLevel  Int        @default(1) @map("mastery_level") // уровень мастерства 1–5
+  levelProgress Int        @default(0) @map("level_progress") // очки, набранные к следующему уровню
+  createdAt     DateTime   @default(now()) @map("created_at")
 
   @@unique([deckId, vocabularyId]) // слово не дублируется внутри колоды
   @@index([deckId])
   @@index([srsDue])
   @@map("deck_items")
+}
+
+// ─── Медиафайлы в БД: надёжный фолбэк хранения ─────────────────────────────────
+// Supabase Storage требует ключей в env — без них saveUpload/saveVocabularyMedia
+// писали файл на ДИСК (uploads/), а диск Render эфемерный: после редеплоя файл
+// пропадал и /api/media отдавал 404 («ни картинки, ни аудио»). Postgres (Supabase)
+// переживает редеплои, поэтому теперь фолбэк-цепочка: Supabase Storage → БД → диск.
+// path совпадает с дисковым путём («audio/vocabulary/hola.mp3»), URL — тот же
+// /api/media/<path>, раздачу ведёт src/app/api/media/[folder]/[name]/route.ts.
+model MediaFile {
+  id          String   @id @default(cuid())
+  path        String   @unique // «audio/<имя>» | «images/<имя>» — как uploads/<folder>/<name>
+  bytes       Bytes
+  contentType String   @map("content_type")
+  size        Int // размер в байтах (для лимита и отладки)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("media_files")
 }

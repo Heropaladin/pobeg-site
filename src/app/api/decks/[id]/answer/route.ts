@@ -3,12 +3,14 @@ import { db } from '@/lib/db'
 import { applySrs, type SrsRating } from '@/lib/srs'
 
 // ─── ГалИНКИ: ответ на карточку (SRS) ────────────────────────────────────────────
-// POST /api/decks/[id]/answer { playerId, itemId, rating }
+// POST /api/decks/[id]/answer { playerId, itemId, rating, lapseDrop? }
 // rating: 'again' | 'hard' | 'good' | 'easy' — клиент считает его из времени ответа
 // (см. ratingFromLatency в src/lib/srs.ts) и присылает готовым: сервер не знает,
 // была ли нажата «Не знаю». Оценка применяется тем же алгоритмом applySrs, что и
 // на клиенте (оптимистично), но серверная запись — правда: тренажёр сверится с ней
 // при следующем запуске. Запрос уходит фоном (fire-and-forget).
+// lapseDrop — жребий понижения уровня при провале: монету бросает клиент и присылает
+// сюда, чтобы оптимистичный показ («уровень упал / остался») совпал с записью БД.
 
 const RATINGS: SrsRating[] = ['again', 'hard', 'good', 'easy']
 
@@ -18,6 +20,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const playerId = String(body.playerId ?? '').trim()
     const itemId = String(body.itemId ?? '').trim()
     const rating = String(body.rating ?? '').trim() as SrsRating
+    const lapseDrop = typeof body.lapseDrop === 'boolean' ? body.lapseDrop : undefined
     const { id } = await params
     if (!playerId) return NextResponse.json({ error: 'Укажите playerId' }, { status: 400 })
     if (!itemId) return NextResponse.json({ error: 'Укажите itemId' }, { status: 400 })
@@ -31,30 +34,31 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
     const updated = applySrs(
       {
-        learningStep: item.learningStep,
-        isRelearning: item.isRelearning,
+        masteryLevel: item.masteryLevel,
+        levelProgress: item.levelProgress,
         srsInterval: item.srsInterval,
         srsDue: item.srsDue ? item.srsDue.getTime() : 0,
       },
       rating,
       Date.now(),
+      lapseDrop,
     )
 
     const saved = await db.deckItem.update({
       where: { id: item.id },
       data: {
-        learningStep: updated.learningStep,
-        isRelearning: updated.isRelearning,
+        masteryLevel: updated.masteryLevel,
+        levelProgress: updated.levelProgress,
         srsInterval: updated.srsInterval,
         srsDue: new Date(updated.srsDue),
       },
-      select: { id: true, learningStep: true, isRelearning: true, srsInterval: true, srsDue: true },
+      select: { id: true, masteryLevel: true, levelProgress: true, srsInterval: true, srsDue: true },
     })
     return NextResponse.json({
       item: {
         id: saved.id,
-        learningStep: saved.learningStep,
-        isRelearning: saved.isRelearning,
+        masteryLevel: saved.masteryLevel,
+        levelProgress: saved.levelProgress,
         srsInterval: saved.srsInterval,
         srsDue: saved.srsDue.toISOString(),
       },

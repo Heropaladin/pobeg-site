@@ -63,9 +63,9 @@ export interface DeckDto {
 }
 
 export interface SrsItemDto {
-  learningStep: number // 0 — новое, 1–3 — шаги обучения, 4 — Review
-  isRelearning: boolean
-  srsInterval: number // дни
+  masteryLevel: number // 1–5
+  levelProgress: number // очки к следующему уровню
+  srsInterval: number // секунды (≥ 86 400 — режим «Повторение»)
   srsDue: string // ISO
 }
 
@@ -76,8 +76,8 @@ export interface DeckItemDto extends SrsItemDto {
 
 export interface DeckTrainItemDto {
   id: string
-  learningStep: number
-  isRelearning: boolean
+  masteryLevel: number
+  levelProgress: number
   srsInterval: number
   srsDue: number // epoch ms
   word: string
@@ -247,11 +247,19 @@ export const api = {
     ),
 
   // Ответ на карточку: rating уже посчитан клиентом из времени ответа
-  // (ratingFromLatency). Уходит фоном (fire-and-forget) — серверная правда.
-  answerDeckItem: (deckId: string, playerId: string, itemId: string, rating: 'again' | 'hard' | 'good' | 'easy') =>
+  // (ratingFromLatency). lapseDrop — жребий понижения уровня при провале (клиент
+  // бросает монету и присылает её, чтобы оптимистичный показ совпал с БД).
+  // Уходит фоном (fire-and-forget) — серверная правда.
+  answerDeckItem: (
+    deckId: string,
+    playerId: string,
+    itemId: string,
+    rating: 'again' | 'hard' | 'good' | 'easy',
+    lapseDrop?: boolean,
+  ) =>
     json<{ item: SrsItemDto }>(`/api/decks/${encodeURIComponent(deckId)}/answer`, {
       method: 'POST',
-      body: JSON.stringify({ playerId, itemId, rating }),
+      body: JSON.stringify({ playerId, itemId, rating, lapseDrop }),
     }),
 
   // Payload тренировки одним запросом: карточки + SRS + пул дистракторов языка

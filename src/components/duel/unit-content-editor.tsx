@@ -1975,9 +1975,11 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           showToast(
             where === 'supabase'
               ? 'Файл загружен в Supabase Storage'
-              : permanent
-                ? 'Файл загружен (серверное хранилище)'
-                : 'Файл загружен (временное хранилище сервера — добавьте ключи Supabase в Render)',
+              : where === 'db'
+                ? 'Файл загружен в постоянное хранилище (БД) — переживёт редеплой'
+                : permanent
+                  ? 'Файл загружен (серверное хранилище)'
+                  : 'Файл загружен (временное хранилище сервера — добавьте ключи Supabase в Render)',
           )
         })
         .catch((e: unknown) => showToast(e instanceof Error ? e.message : 'Не удалось загрузить файл'))

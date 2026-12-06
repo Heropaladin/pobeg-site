@@ -1,15 +1,16 @@
-// ─── Алгоритм SRS «ГалИНКИ» ─────────────────────────────────────────────────────
+// ─── Алгоритм SRS «ГалИНКИ»: уровни мастерства ─────────────────────────────────
 // Интервальное повторение по ВРЕМЕНИ ОТВЕТА: ученик не оценивает себя сам,
 // оценка ставится автоматически по задержке в миллисекундах:
-//   Again (>10 сек или «Не знаю») / Hard (5–10 сек) / Good (2–5 сек) / Easy (<2 сек).
+//   Легко (<2 сек) · Нормально (2–5 сек) · Трудно (5–10 сек) · Опоздал (>10 сек).
 //
-// Шаги обучения (защита от «ложного лёгкого» — слово не улетает на день вперёд,
-// если его только что показали):
-//   Шаг 1 — 30 секунд → Шаг 2 — 5 минут → Шаг 3 — 1 час → Review (1 день).
-//   Again сбрасывает слово в Шаг 1 (из Review — через is_relearning);
-//   Hard держит слово на текущем шаге;
-//   Good ведёт на шаг вперёд (3 → Review);
-//   Easy заблокирован до Шага 3: на первых шагах максимум — Good.
+// Вместо жёстких шагов — система УРОВНЕЙ МАСТЕРСТВА с накоплением очков:
+//   Уровень 1 (30 сек) → 2 (5 мин) → 3 (30 мин) → 4 (2 часа) → 5 (12 часов)
+//   → долгосрочное повторение (1 день → 3 → 7 → 16 дней…).
+//   Легко: +3 очка, множитель интервала 1.5 · Нормально: +2, ×1.0 ·
+//   Трудно: +1, ×0.8 · Опоздал/«Не знаю»: прогресс уровня в 0, шанс 50%
+//   уронить уровень (но не ниже 1) и быстрая перепроверка через 30 секунд.
+//   Набрал порог очков уровня (10/15/20/25) → уровень +1, прогресс в 0.
+//   «Легко» не перескакивает уровни — только копит очки и удлиняет интервал.
 //
 // Файл изоморфный: используется и на клиенте (тренажёр, оптимистичные
 // обновления), и на сервере (/api/decks/[id]/answer — серверная правда).
@@ -17,29 +18,39 @@
 /** Оценка ответа (по времени или кнопкой «Не знаю») */
 export type SrsRating = 'again' | 'hard' | 'good' | 'easy'
 
-/** Шаги обучения в секундах: Шаг 1 — 30 с, Шаг 2 — 5 мин, Шаг 3 — 1 час */
-export const STEP_DELAYS_SEC: Record<number, number> = { 1: 30, 2: 300, 3: 3600 }
+/** Очки к уровню за скорость ответа */
+export const RATING_POINTS: Record<Exclude<SrsRating, 'again'>, number> = { easy: 3, good: 2, hard: 1 }
 
-/** learning_step: 0 — новое слово, 1–3 — шаги обучения, 4 — долгосрочное повторение */
-export const REVIEW_STEP = 4
+/** Множитель интервала за скорость ответа (Новый интервал = Базовый × множитель) */
+export const RATING_INTERVAL_FACTOR: Record<Exclude<SrsRating, 'again'>, number> = { easy: 1.5, good: 1.0, hard: 0.8 }
 
-/** Срок показа после выпуска в Review (дни) */
-export const GRADUATE_INTERVAL_DAYS = 1
-/** Срок после Easy на Шаге 3 (мгновенный выпуск «с лёгкостью») */
-export const EASY_GRADUATE_INTERVAL_DAYS = 3
-/** Провал из Review: интервал сжимается до 70% (минимум 1 день) */
-const LAPSE_INTERVAL_FACTOR = 0.7
-/** Потолок интервала, дни */
+export const MAX_LEVEL = 5
+
+/** Очки, нужные для перехода с уровня N (у 5-го — для выпуска в долгосрочное повторение) */
+export const LEVEL_POINTS: Record<number, number> = { 1: 10, 2: 15, 3: 20, 4: 25, 5: 25 }
+
+/** Базовые интервалы уровней, секунды: 30 с / 5 мин / 30 мин / 2 ч / 12 ч */
+export const LEVEL_INTERVALS_SEC: Record<number, number> = { 1: 30, 2: 300, 3: 1800, 4: 7200, 5: 43200 }
+
+/** Классическая схема после выпуска: 1 день → 3 → 7 → 16 → 35 → 70 → 140 (потолок 365) */
+const REVIEW_SEQ_DAYS = [1, 3, 7, 16, 35, 70, 140]
 export const MAX_INTERVAL_DAYS = 365
 
-const DAY_MS = 86_400_000
+/** Интервал от суток и больше — слово в режиме «Повторение» */
+export const REVIEW_INTERVAL_SEC = 86_400
+
+/** Провал («Не знаю»/опоздание): быстрая перепроверка через 30 секунд */
+export const RELEARN_DELAY_SEC = 30
+
+const SEC_MS = 1000
+const DAY_SEC = 86_400
 
 export interface SrsFields {
-  /** 0 — новое, 1–3 — шаги обучения, 4 — Review */
-  learningStep: number
-  /** слово провалилось из Review и заново идёт по шагам */
-  isRelearning: boolean
-  /** текущий интервал долгосрочного повторения, дни */
+  /** уровень мастерства 1–5 */
+  masteryLevel: number
+  /** очки, набранные к следующему уровню */
+  levelProgress: number
+  /** текущий интервал, СЕКУНДЫ (0 — новое; ≥ 86 400 — «Повторение») */
   srsInterval: number
   /** время следующего показа (epoch ms) */
   srsDue: number
@@ -54,74 +65,77 @@ export function ratingFromLatency(elapsedMs: number, dontKnow: boolean): SrsRati
   return 'easy'
 }
 
-function stepDue(step: number, nowMs: number): number {
-  return nowMs + (STEP_DELAYS_SEC[step] ?? STEP_DELAYS_SEC[1]) * 1000
+/** Слово в режиме долгосрочного повторения? */
+export function isReview(item: Pick<SrsFields, 'srsInterval'>): boolean {
+  return item.srsInterval >= REVIEW_INTERVAL_SEC
+}
+
+/** Следующий интервал классической схемы: ближайший из 1/3/7/16/35/70/140 дней, дальше — удвоение до 365 */
+function nextReviewIntervalSec(currentSec: number): number {
+  const days = currentSec / DAY_SEC
+  const next = REVIEW_SEQ_DAYS.find((d) => d > days + 0.001)
+  const nextDays = next ?? Math.min(MAX_INTERVAL_DAYS, Math.round(days * 2))
+  return nextDays * DAY_SEC
 }
 
 /**
  * Применяет оценку к карточке, возвращает новые SRS-поля.
  * Чистая функция — одинаковый результат на клиенте и сервере.
+ * @param lapseDrop жребий понижения уровня при провале: клиент кидает монету
+ * сам и присылает её на сервер — чтобы оптимистичный показ совпал с правдой БД
+ * (false = остаться на уровне, true = уронить на 1; undefined — случайный шанс 50%).
  */
-export function applySrs(item: SrsFields, rating: SrsRating, nowMs: number): SrsFields {
-  const inReview = item.learningStep >= REVIEW_STEP && !item.isRelearning
-
-  // Again: сброс в Шаг 1 (30 секунд). Провал из Review — флаг relearning,
-  // прежний интервал сжимается, чтобы после переучивания не вернуться на тот же срок
+export function applySrs(item: SrsFields, rating: SrsRating, nowMs: number, lapseDrop?: boolean): SrsFields {
+  // ── Провал: прогресс уровня в ноль, 50% уронить уровень, быстрая перепроверка ──
   if (rating === 'again') {
+    const drop = lapseDrop ?? Math.random() < 0.5
+    const level = drop && item.masteryLevel > 1 ? item.masteryLevel - 1 : item.masteryLevel
     return {
-      learningStep: 1,
-      isRelearning: inReview || item.isRelearning,
-      srsInterval: inReview ? Math.max(1, Math.round((item.srsInterval || 1) * LAPSE_INTERVAL_FACTOR)) : item.srsInterval,
-      srsDue: stepDue(1, nowMs),
+      masteryLevel: level,
+      levelProgress: 0,
+      srsInterval: LEVEL_INTERVALS_SEC[level] ?? LEVEL_INTERVALS_SEC[1],
+      srsDue: nowMs + RELEARN_DELAY_SEC * SEC_MS,
     }
   }
 
-  // Easy заблокирован до Шага 3: на Шагах 1–2 (и у новых слов) максимум — Good
-  const eff: SrsRating = rating === 'easy' && item.learningStep < 3 ? 'good' : rating
-
-  // Слово в цепочке обучения (новое / Шаги 1–3 / relearning)
-  if (item.learningStep < REVIEW_STEP || item.isRelearning) {
-    // Новое слово (0) после первого ответа входит в Шаг 1 (30 секунд):
-    // даже «лёгкий» ответ не уводит его сразу в долгий срок
-    const fresh = item.learningStep === 0
-    const step = fresh ? 1 : item.learningStep
-
-    // Hard: остаётся на текущем шаге с задержкой этого шага
-    if (eff === 'hard') {
-      return { learningStep: step, isRelearning: item.isRelearning, srsInterval: item.srsInterval, srsDue: stepDue(step, nowMs) }
-    }
-
-    // Good / Easy(на Шаге 3): шаг вперёд; с Шага 3 — выпуск в Review
-    const graduate = eff === 'easy' && step === 3
-    if (step === 3 || graduate) {
-      const interval = item.isRelearning
-        ? Math.max(1, item.srsInterval || 1) // после провала — уже сжатый интервал
-        : graduate
-          ? EASY_GRADUATE_INTERVAL_DAYS
-          : Math.max(GRADUATE_INTERVAL_DAYS, item.srsInterval || GRADUATE_INTERVAL_DAYS)
-      return { learningStep: REVIEW_STEP, isRelearning: false, srsInterval: interval, srsDue: nowMs + interval * DAY_MS }
-    }
-
-    const next = fresh ? 1 : step + 1
-    return { learningStep: next, isRelearning: item.isRelearning, srsInterval: item.srsInterval, srsDue: stepDue(next, nowMs) }
+  // ── Долгосрочное повторение: классическая схема интервалов ──
+  if (isReview(item)) {
+    const intervalSec = nextReviewIntervalSec(item.srsInterval)
+    return { masteryLevel: item.masteryLevel, levelProgress: item.levelProgress, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
   }
 
-  // Review: интервал растёт по оценке (Hard чуть-чуть, Good вдвое, Easy в 2.5 раза)
-  const iv = Math.max(1, item.srsInterval || 1)
-  const nextIv =
-    eff === 'easy'
-      ? Math.min(MAX_INTERVAL_DAYS, Math.round(iv * 2.5))
-      : eff === 'good'
-        ? Math.min(MAX_INTERVAL_DAYS, Math.round(iv * 2))
-        : Math.max(1, Math.round(iv * 1.2))
-  return { learningStep: REVIEW_STEP, isRelearning: false, srsInterval: nextIv, srsDue: nowMs + nextIv * DAY_MS }
+  // ── Обучение: очки к уровню + интервал = базовый уровня × множитель скорости ──
+  const points = RATING_POINTS[rating]
+  const factor = RATING_INTERVAL_FACTOR[rating]
+  const progress = item.levelProgress + points
+  const threshold = LEVEL_POINTS[item.masteryLevel] ?? 25
+
+  if (progress >= threshold) {
+    // Порог набран: 1–4 уровни — переход вверх (прогресс в 0)…
+    if (item.masteryLevel < MAX_LEVEL) {
+      const level = item.masteryLevel + 1
+      const intervalSec = Math.round((LEVEL_INTERVALS_SEC[level] ?? LEVEL_INTERVALS_SEC[1]) * factor)
+      return { masteryLevel: level, levelProgress: 0, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+    }
+    // …а 5-й уровень — выпуск в долгосрочное повторение (1 день)
+    const intervalSec = REVIEW_SEQ_DAYS[0] * DAY_SEC
+    return { masteryLevel: item.masteryLevel, levelProgress: 0, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+  }
+
+  const intervalSec = Math.round((LEVEL_INTERVALS_SEC[item.masteryLevel] ?? LEVEL_INTERVALS_SEC[1]) * factor)
+  return { masteryLevel: item.masteryLevel, levelProgress: progress, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
 }
 
-/** Подпись шага для интерфейса: «Новое», «Шаг 1/3», «Повторение», «Повторение · шаг 1/3» */
-export function stepLabel(item: Pick<SrsFields, 'learningStep' | 'isRelearning'>): string {
-  if (item.learningStep >= REVIEW_STEP && !item.isRelearning) return 'Повторение'
-  if (item.learningStep >= 1) return item.isRelearning ? `Повторение · шаг ${item.learningStep}/3` : `Шаг ${item.learningStep}/3`
-  return item.isRelearning ? 'Повторение' : 'Новое'
+/** Подпись уровня для интерфейса: «Уровень 1», «Повторение» */
+export function levelLabel(item: Pick<SrsFields, 'masteryLevel' | 'srsInterval'>): string {
+  if (isReview(item)) return 'Повторение'
+  return `Уровень ${item.masteryLevel}`
+}
+
+/** Прогресс уровня для полоски: { набрано, нужно } (null — режим «Повторение», полоска не нужна) */
+export function masteryProgress(item: Pick<SrsFields, 'masteryLevel' | 'levelProgress' | 'srsInterval'>): { done: number; need: number } | null {
+  if (isReview(item)) return null
+  return { done: Math.min(item.levelProgress, LEVEL_POINTS[item.masteryLevel] ?? 25), need: LEVEL_POINTS[item.masteryLevel] ?? 25 }
 }
 
 /** Человеческий срок до показа: «через 30 сек», «через 5 мин», «через 1 ч», «через 2 дня» */

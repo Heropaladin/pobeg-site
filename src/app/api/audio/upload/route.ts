@@ -48,7 +48,7 @@ export async function POST(req: NextRequest) {
       folder: 'audio',
     })
 
-    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || supabaseStorageConfigured() })
+    return NextResponse.json({ url, storage: where, permanent: where === 'supabase' || where === 'db' || supabaseStorageConfigured() })
   } catch {
     return NextResponse.json({ error: 'Не удалось загрузить аудио' }, { status: 500 })
   }

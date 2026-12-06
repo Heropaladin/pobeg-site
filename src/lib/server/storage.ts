@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from 'fs/promises'
 import path from 'path'
+import { db } from '@/lib/db'
 
 // ─── Хранилище загружаемых медиафайлов ─────────────────────────────────────────
 // Приоритет — Supabase Storage: файлы переживают редеплои на Render (диск там
@@ -67,8 +68,41 @@ export interface SaveUploadOptions {
 
 export interface SavedUpload {
   url: string
-  /** supabase — постоянное хранилище; disk — файл в uploads/ (раздаётся /api/media) */
-  where: 'supabase' | 'disk'
+  /** supabase — Storage; db — таблица media_files (Postgres); disk — uploads/ (раздаётся /api/media) */
+  where: 'supabase' | 'db' | 'disk'
+}
+
+// ─── Медиа в БД (media_files): долговечный фолбэк без ключей Supabase ────────────
+// Диск Render эфемерный — файл пропадал после редеплоя и /api/media отдавал 404
+// («ни картинки, ни аудио»). Postgres (Supabase) переживает редеплои.
+
+/** Лимит размера файла для хранения в БД (больше — только диск) */
+const DB_MEDIA_LIMIT = 10 * 1024 * 1024
+
+/** Записать байты в таблицу media_files по дисковому пути («audio/<имя>») */
+export async function saveMediaToDb(objectPath: string, contentType: string, buffer: Buffer): Promise<boolean> {
+  if (buffer.length > DB_MEDIA_LIMIT) return false
+  try {
+    await db.mediaFile.upsert({
+      where: { path: objectPath },
+      create: { path: objectPath, bytes: buffer, contentType: contentType || 'application/octet-stream', size: buffer.length },
+      update: { bytes: buffer, contentType: contentType || 'application/octet-stream', size: buffer.length },
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Прочитать байты из media_files (null — файла нет) */
+export async function loadMediaFromDb(objectPath: string): Promise<{ bytes: Buffer; contentType: string; size: number } | null> {
+  try {
+    const row = await db.mediaFile.findUnique({ where: { path: objectPath } })
+    if (!row) return null
+    return { bytes: Buffer.from(row.bytes), contentType: row.contentType, size: row.size }
+  } catch {
+    return null
+  }
 }
 
 /** Публичный URL объекта Supabase Storage */
@@ -151,10 +185,16 @@ export async function saveUpload(opts: SaveUploadOptions): Promise<SavedUpload> 
     }
   }
 
-  // ── Фолбэк: диск (uploads/) + публичная раздача через /api/media/... ──
+  // ── Фолбэк 1: БД (media_files) — долговечно на Render без ключей Supabase ──
   const dir = path.join(process.cwd(), 'uploads', opts.folder)
-  await mkdir(dir, { recursive: true })
   const filename = `${Date.now()}-${opts.filename}`
+  const dbPath = `${opts.folder}/${filename}`
+  if (await saveMediaToDb(dbPath, opts.contentType, opts.buffer)) {
+    return { url: `/api/media/${opts.folder}/${encodeURIComponent(filename)}`, where: 'db' }
+  }
+
+  // ── Фолбэк 2: диск (uploads/) + публичная раздача через /api/media/... ──
+  await mkdir(dir, { recursive: true })
   await writeFile(path.join(dir, filename), opts.buffer)
   return { url: `/api/media/${opts.folder}/${encodeURIComponent(filename)}`, where: 'disk' }
 }
@@ -228,11 +268,17 @@ export async function saveVocabularyMedia(opts: SaveVocabularyOptions): Promise<
     }
   }
 
-  // ── Фолбэк: диск, раздача через /api/media/<folder>/<name> ──
+  // ── Фолбэк 1: БД (media_files) — путь и URL те же, что и у диска: то же слово
+  // → тот же объект (upsert), при появлении ключей Supabase Storage перезапишет ──
   const folder = opts.kind === 'audio' ? 'audio' : 'images'
+  const filename = `vocabulary-${slug}${opts.ext}`
+  if (await saveMediaToDb(`${folder}/${filename}`, opts.contentType, opts.buffer)) {
+    return { url: `/api/media/${folder}/${encodeURIComponent(filename)}`, where: 'db' }
+  }
+
+  // ── Фолбэк 2: диск, раздача через /api/media/<folder>/<name> ──
   const dir = path.join(process.cwd(), 'uploads', folder)
   await mkdir(dir, { recursive: true })
-  const filename = `vocabulary-${slug}${opts.ext}`
   await writeFile(path.join(dir, filename), opts.buffer)
   return { url: `/api/media/${folder}/${encodeURIComponent(filename)}`, where: 'disk' }
 }

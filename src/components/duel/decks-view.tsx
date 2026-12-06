@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type DeckDto, type DeckItemDto } from '@/lib/api'
 import { COURSE_LANGS, langLabel } from '@/lib/langs'
-import { stepLabel, dueLabel, REVIEW_STEP } from '@/lib/srs'
+import { levelLabel, dueLabel, isReview } from '@/lib/srs'
 import { pluralRu, usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { GalinkiTrainer } from './galinki-trainer'
@@ -474,11 +474,11 @@ function DeckScreen({
                   <span className="block truncate text-sm text-gray-500">{it.vocabulary.translation || 'без перевода'}</span>
                   <span
                     className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${
-                      isDue ? 'bg-orange-100 text-orange-600' : 'bg-teal-50 text-teal-600'
+                      isDue ? 'bg-orange-100 text-orange-600' : isReview(it) ? 'bg-violet-50 text-violet-600' : 'bg-teal-50 text-teal-600'
                     }`}
                   >
-                    {stepLabel(it)}
-                    {it.learningStep >= REVIEW_STEP && !isDue && it.srsDue
+                    {levelLabel(it)}
+                    {isReview(it) && !isDue && it.srsDue
                       ? ` · ${dueLabel(dueMs, now)}`
                       : isDue
                         ? ' · пора'

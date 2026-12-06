@@ -26,7 +26,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         deckId: id,
         vocabularyId,
         srsDue: new Date(), // новые слова «пора показывать» сразу
-        learningStep: 0,
+        masteryLevel: 1,
+        levelProgress: 0,
       })),
       skipDuplicates: true,
     })

@@ -18,13 +18,14 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     })
     if (!deck) return NextResponse.json({ error: 'Колода не найдена' }, { status: 404 })
 
+    // Слова без перевода в тест не попадают: правильный вариант был бы пустой кнопкой
     const items = await db.deckItem.findMany({
-      where: { deckId: id },
+      where: { deckId: id, vocabulary: { translation: { not: '' } } },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,
-        learningStep: true,
-        isRelearning: true,
+        masteryLevel: true,
+        levelProgress: true,
         srsInterval: true,
         srsDue: true,
         vocabulary: {
@@ -52,8 +53,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       deck,
       items: items.map((it) => ({
         id: it.id,
-        learningStep: it.learningStep,
-        isRelearning: it.isRelearning,
+        masteryLevel: it.masteryLevel,
+        levelProgress: it.levelProgress,
         srsInterval: it.srsInterval,
         srsDue: it.srsDue ? it.srsDue.getTime() : 0,
         word: it.vocabulary.word,

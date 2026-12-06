@@ -12,9 +12,9 @@
 
 export interface DeckSnapshotItem {
   id: string
-  learningStep: number
-  isRelearning: boolean
-  srsInterval: number
+  masteryLevel: number
+  levelProgress: number
+  srsInterval: number // секунды (≥ 86 400 — «Повторение»)
   srsDue: number // epoch ms
   word: string
   translation: string
@@ -94,7 +94,7 @@ export async function loadDeckSnapshot(deckId: string): Promise<DeckSnapshot | n
 export async function patchDeckSnapshotItem(
   deckId: string,
   itemId: string,
-  patch: Pick<DeckSnapshotItem, 'learningStep' | 'isRelearning' | 'srsInterval' | 'srsDue'>,
+  patch: Pick<DeckSnapshotItem, 'masteryLevel' | 'levelProgress' | 'srsInterval' | 'srsDue'>,
 ): Promise<void> {
   try {
     const snapshot = await loadDeckSnapshot(deckId)

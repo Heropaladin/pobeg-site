@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { readFile, stat } from 'fs/promises'
 import path from 'path'
+import { loadMediaFromDb } from '@/lib/server/storage'
 
 // GET /api/media/<folder>/<name> — публичная раздача загруженных файлов уроков.
-// Фолбэк-хранилище (uploads/<folder>/) пишется в РАНТАЙМЕ, а в production
-// Next.js не раздаёт файлы, появившиеся в public/ после сборки — раньше такие
-// ссылки (/audio/x.mp3) отдавали 404 и «MP3 не заиграл». Этот маршрут читает
-// диск на каждый запрос, поэтому работает и в production на Render.
-// Также обслуживает легаси-файлы из public/<folder>/ (зашитые в репозиторий).
-// Маршрут ПУБЛИЧНЫЙ: браузер грузит <audio>/<img> без god-заголовков.
+// Порядок: рантайм-хранилище uploads/ → легаси public/ → БД (media_files).
+// Фолбэки пишутся в РАНТАЙМЕ, а в production Next.js не раздаёт файлы, появившиеся
+// в public/ после сборки — раньше такие ссылки (/audio/x.mp3) отдавали 404 и
+// «MP3 не заиграл». Диск Render эфемерный — файл после редеплоя пропадал; теперь
+// недостающий файл добирается из БД (записан saveUpload/saveVocabularyMedia без
+// ключей Supabase). Маршрут ПУБЛИЧНЫЙ: браузер грузит <audio>/<img> без god-заголовков.
 
 const FOLDERS = new Set(['audio', 'images'])
 // Имя файла: буквы/цифры любого алфавита (sanitizeName сохраняет кириллицу),
@@ -80,6 +81,20 @@ export async function GET(
     } catch {
       // файла нет в этом месте — пробуем следующее
     }
+  }
+
+  // Последний источник — БД (media_files): файл пережил редеплои и записан без ключей Supabase
+  const fromDb = await loadMediaFromDb(`${folder}/${name}`)
+  if (fromDb && fromDb.bytes.length > 0) {
+    return new NextResponse(new Uint8Array(fromDb.bytes), {
+      status: 200,
+      headers: {
+        'Content-Type': fromDb.contentType || contentType,
+        'Content-Length': String(fromDb.bytes.length),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Accept-Ranges': 'none',
+      },
+    })
   }
 
   return NextResponse.json({ error: 'Файл не найден' }, { status: 404 })
