@@ -90,6 +90,8 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [smartStage, setSmartStage] = useState<'input' | 'loading' | 'error'>('input')
   const [smartWord, setSmartWord] = useState('')
   const [smartLang, setSmartLang] = useState('es')
+  // Язык транскрипции: 'ru' — практическая («о́-ла»), 'en' — международная IPA
+  const [smartTransLang, setSmartTransLang] = useState<'ru' | 'en'>('ru')
   const [smartError, setSmartError] = useState('')
   const [smartStep, setSmartStep] = useState(0)
   // Черновик Smart Add: форма слова открывается уже заполненной — проверить и сохранить
@@ -193,7 +195,7 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
     let timer: ReturnType<typeof setInterval> | null = null
     try {
       timer = setInterval(() => setSmartStep((s) => Math.min(s + 1, SMART_STEPS.length - 1)), 1800)
-      const res = await api.autoEnrichWord(word, smartLang)
+      const res = await api.autoEnrichWord(word, smartLang, smartTransLang)
       if (runId !== smartRunRef.current) return // окно закрыли — результат не нужен
       setSmartOpen(false)
       setSmartStage('input')
@@ -546,6 +548,38 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
                     </option>
                   ))}
                 </select>
+              </div>
+              {/* Язык транскрипции: русская практическая или международная IPA */}
+              <div className="space-y-1">
+                <span className="text-xs font-bold uppercase tracking-wider text-gray-400">Язык транскрипции</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSmartTransLang('ru')}
+                    aria-pressed={smartTransLang === 'ru'}
+                    title="Русская практическая: о́-ла, соль, буэнос"
+                    className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      smartTransLang === 'ru'
+                        ? 'bg-[#00B49D] text-white'
+                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                    }`}
+                  >
+                    Русская «о́-ла»
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartTransLang('en')}
+                    aria-pressed={smartTransLang === 'en'}
+                    title="Международная фонетическая: [ˈo.la], [ˈkɒpi]"
+                    className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+                      smartTransLang === 'en'
+                        ? 'bg-[#00B49D] text-white'
+                        : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                    }`}
+                  >
+                    IPA [ˈo.la]
+                  </button>
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <Button type="button" variant="outline" onClick={() => closeSmart(false)} className="rounded-full">

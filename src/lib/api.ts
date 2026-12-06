@@ -245,11 +245,12 @@ export const api = {
   // озвучку (Free Dictionary API → Edge TTS) и картинку (Pixabay), заливает
   // медиа в Supabase Storage и возвращает готовую карточку на проверку.
   // Сохранение в словарь — отдельный createVocabularyWord (дубликат-чек там).
+  // transcriptionLang: 'ru' — русская практическая («о́-ла»), 'en' — IPA.
   // Конвейер длинный (LLM + словари + TTS + скачивание картинок) — таймаут 3 минуты.
-  autoEnrichWord: (word: string, lang: string) =>
+  autoEnrichWord: (word: string, lang: string, transcriptionLang: 'ru' | 'en' = 'ru') =>
     json<SmartEnrichResult>('/api/vocabulary/auto-enrich', {
       method: 'POST',
-      body: JSON.stringify({ word, lang }),
+      body: JSON.stringify({ word, lang, transcriptionLang }),
     }, { timeoutMs: 180_000 }),
 
   // ─── ГалИНКИ: колоды и интервальное повторение (SRS) ──────────────────────

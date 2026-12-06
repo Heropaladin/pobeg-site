@@ -3,52 +3,49 @@ import { db } from '@/lib/db'
 import { saveVocabularyMedia } from '@/lib/server/storage'
 import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
+import { ipaToRuPractical, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
 
 export const runtime = 'nodejs'
 
 // ─── «Умное добавление слова» (Smart Add) ──────────────────────────────────────
-// POST /api/vocabulary/auto-enrich { word, lang } — собирает карточку слова
-// автоматически, без ручного поиска перевода, озвучки и картинки:
+// POST /api/vocabulary/auto-enrich { word, lang, transcriptionLang? } — собирает
+// карточку слова автоматически, без ручного поиска перевода, озвучки и картинки.
+// transcriptionLang: 'ru' — практическая транскрипция учебников («ó-la»),
+// 'en' — международная IPA ([ˈo.la]). По умолчанию 'ru'.
 //
 //   Шаг 1. Free Dictionary API (api.dictionaryapi.dev) — определение, фонетическая
 //          транскрипция и готовое MP3. ВАЖНО: этот API поддерживает ТОЛЬКО
-//          английский (es/ja/de/fr честно отвечают 404 на любое слово), поэтому
-//          для остальных языков роль словаря играет LLM (шаг 2). Если 404 у
-//          английского слова — отдаём ошибку «Слово не найдено…» (см. ТЗ).
-//   Шаг 2. Перевод на русский + практическая транскрипция через LLM
-//          (z-ai-web-dev-sdk, бэкенд-only). Для en определение словаря уходит
-//          в промпт контекстом. LLM же проверяет, что слово вообще существует.
-//          У LLM есть надёжный фолбэк: бесплатные веб-переводчики MyMemory и
-//          Google Translate (без ключей — работают на любом хостинге, включая
-//          Render, где конфига z-ai нет). Так карточка собирается даже там,
-//          где ИИ-модель недоступна.
+//          английский; для остальных языков роль словаря играет LLM (шаг 2).
+//   Шаг 2. Перевод на русский + транскрипция через LLM (z-ai-web-dev-sdk,
+//          бэкенд-only). LLM же проверяет, что слово вообще существует.
+//          LLM есть не везде (на Render конфига нет) — дальше работают
+//          веб-источники без ключей:
+//   Шаг 2a. Перевод — цепочка надёжных источников, работающих с серверных IP:
+//          Wikipedia langlinks (en-хаб: «sol» → «Солнце») → Викисловарь (глосса
+//          слова → её ru-статья) → MyMemory → Google gtx. Раньше на Render
+//          перевод падал: MyMemory исчерпывал дневную квоту IP, Google и Lingva
+//          блокируют датацентровые IP — теперь Wikimedia-источники работают
+//          всегда, переводчики остаются запасными.
+//   Шаг 2b. Транскрипция — в выбранном стиле (ru/IPA):
+//          LLM → для испанского локальный конвертер (src/lib/transcribe.ts,
+//          без сети: «sol» → «соль» / /ˈsol/) → для английского фонетика словаря
+//          → для остальных IPA из Викисловаря (ru-режим: IPA → рус. практическая).
 //   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (msedge-tts, бесплатно, без ключа,
 //          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
 //   Шаг 4. Картинка: Pixabay API (ключ в PIXABAY_API_KEY, env-only) — первое
-//          фото в максимальном разрешении (largeImageURL → webformatURL).
-//          Скачанный кадр сжимается sharp'ом в ДВА лёгких WebP: display ≤ ~15 КБ
-//          (показ после ответа в «ГалИНКИ») и thumb ≤ ~6 КБ (миниатюры списков).
-//          Нет ключа / нет результатов / ошибка — поле картинки просто остаётся
-//          пустым (не ошибка), а в warnings уезжает объяснение.
-//   Шаг 5. Скачанные MP3 и сжатые картинки заливаются в Supabase Storage через
-//          saveVocabularyMedia — детерминированные пути audio/vocabulary/<слово>.mp3,
-//          images/vocabulary/<слово>.webp и images/vocabulary/<слово>.thumb.webp (upsert).
+//          фото в максимальном разрешении, сжатие sharp в лёгкие WebP.
+//   Шаг 5. Скачанные MP3 и картинки заливаются в Supabase Storage через
+//          saveVocabularyMedia — детерминированные пути audio|images/vocabulary/*.
 //
 // В БД ничего не пишем: фронт показывает заполненную карточку на проверку
 // и сохраняет её обычным POST /api/vocabulary (там дубликат-чек и папка игрока).
 // Эндпоинт открыт ВСЕМ игрокам: медиа пишутся только для НОВЫХ слов (дубликат
 // отсекается 409 ещё до скачивания), так что чужие файлы перезаписать нельзя.
-// Ключи (PIXABAY_API_KEY) читаются только на сервере — в клиентский бандл не
-// попадают, в ответе не отдаются.
-//
-// РУССКИЕ СЛОВА: кириллица в поле «слово» определяется автоматически — слово
-// обогащается как русское (голос ru-RU, картинки с запросом на русском).
-// Переводом для русского служит короткий синоним/толкование (LLM); если ИИ
-// недоступен, поле остаётся пустым с предупреждением — веб-переводчики
-// «ru→ru» вернули бы то же слово.
 
 const DICT_API = 'https://api.dictionaryapi.dev/api/v2/entries'
 const PIXABAY_API = 'https://pixabay.com/api/'
+const WIKTIONARY_API = 'https://en.wiktionary.org/w/api.php'
+const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php'
 
 // Языки, которые понимает параметр lang у Pixabay (интерпретация поискового
 // запроса). Слово приходит на языке курса, поэтому подставляем его же код;
@@ -62,6 +59,15 @@ const PIXABAY_LANGS = new Set([
 // запрос получает челлендж «Just a moment…» вместо JSON
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
+
+// Wikimedia просит честный UA с контактом (policy) — их инфраструктура лояльна
+// к серверным IP, в отличие от Google/Lingva
+const WIKI_UA = 'PobegSite/1.0 (https://buns-of-gallina.onrender.com; language-learning)'
+
+// Секции Викисловаря по коду языка курса
+const WIKT_SECTIONS: Record<string, string> = {
+  es: 'Spanish', en: 'English', ja: 'Japanese', de: 'German', fr: 'French', ru: 'Russian',
+}
 
 // Нативные голоса Edge TTS по коду языка курса (женские, базовые локали)
 const EDGE_VOICES: Record<string, string> = {
@@ -129,12 +135,15 @@ async function fetchDictionary(word: string, lang: string): Promise<DictResult> 
   }
 }
 
-/** Шаг 2: перевод на русский + транскрипция через LLM. null — SDK недоступен */
+// ─── Шаг 2: перевод + транскрипция ─────────────────────────────────────────────
+
+/** LLM (z-ai, работает там, где есть конфиг). null — SDK недоступен */
 async function llmTranslate(
   word: string,
   lang: string,
   langName: string,
   definition: string,
+  transcriptionLang: 'ru' | 'en',
 ): Promise<{ found: boolean; translation: string; transcription: string } | null> {
   try {
     const { default: ZAI } = await import('z-ai-web-dev-sdk')
@@ -146,6 +155,11 @@ async function llmTranslate(
       lang === 'ru'
         ? '- translation: короткий синоним или толкование на русском (1-3 слова), как словарная статья; НЕ повторяй само слово;'
         : '- translation: самый употребимый перевод на русский, как словарная статья (1-3 слова);'
+    // Стиль транскрипции выбирает игрок в форме слова
+    const transcriptionRule =
+      transcriptionLang === 'en'
+        ? '- transcription: международная фонетическая транскрипция IPA (например [ˈo.la]), как в словарях; ударение — ˈ перед слогом;'
+        : '- transcription: упрощённая практическая транскрипция русскими буквами, как в учебниках (например «о́-ла» для испанского hola), ударение отмечай акутом. Пустая строка, если слово читается как пишется;'
     const completion = await zai.chat.completions.create({
       messages: [
         {
@@ -161,8 +175,7 @@ async function llmTranslate(
             '{"found": boolean, "translation": "строка", "transcription": "строка"}\n' +
             '- found: true, только если это реально существующее слово языка ' + langName + ';\n' +
             translationRule + '\n' +
-            '- transcription: упрощённая практическая транскрипция произношения, как в учебниках ' +
-            '(например «ó-la» для испанского hola), ударение отмечай акутом. Пустая строка, если слово читается как пишется.',
+            transcriptionRule,
         },
       ],
       thinking: { type: 'disabled' },
@@ -182,17 +195,112 @@ async function llmTranslate(
   }
 }
 
-/** Шаг 2-фолбэк: MyMemory — бесплатный переводчик без ключей (дневная квота на IP).
- *  Работает там, где нет конфига z-ai (Render). null — не удалось */
+/** Шаг 2a-i: русское название статьи Wikipedia через межъязыковые ссылки.
+ *  en-хаб стабилен с серверных IP: «sol» → «Солнце», «copy» → «Копия» */
+async function wikiRuTitle(word: string): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({
+      action: 'query',
+      titles: word.slice(0, 80),
+      prop: 'langlinks',
+      lllang: 'ru',
+      redirects: '1',
+      format: 'json',
+      formatversion: '2',
+    })
+    const res = await fetch(`${WIKIPEDIA_API}?${params}`, {
+      headers: { 'User-Agent': WIKI_UA },
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { query?: { pages?: { langlinks?: { lang: string; title: string }[] }[] } }
+    const page = data.query?.pages?.[0]
+    const ru = page?.langlinks?.find((l) => l.lang === 'ru')?.title?.trim()
+    return ru || null
+  } catch {
+    return null
+  }
+}
+
+/** Вики-текст статьи Викисловаря (null — статьи нет/недоступна) */
+async function fetchWikitext(word: string): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({
+      action: 'query',
+      prop: 'revisions',
+      titles: word.slice(0, 80),
+      rvslots: 'main',
+      rvprop: 'content',
+      format: 'json',
+      formatversion: '2',
+    })
+    const res = await fetch(`${WIKTIONARY_API}?${params}`, {
+      headers: { 'User-Agent': WIKI_UA },
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { query?: { pages?: { revisions?: { slots?: { main?: { content?: string } } }[]; missing?: boolean }[] } }
+    const page = data.query?.pages?.[0]
+    const content = page?.revisions?.[0]?.slots?.main?.content
+    return content || null
+  } catch {
+    return null
+  }
+}
+
+/** Вырезает секцию языка из вики-текста (==Spanish== … до следующей ==Lang==) */
+function extractLangSection(wikitext: string, section: string): string {
+  const re = new RegExp(`==\\s*${section}\\s*==(.*?)(?=\\n==[^=]|$)`, 's')
+  return wikitext.match(re)?.[1] ?? ''
+}
+
+/** Шаг 2a-ii: английская глосса слова из Викисловаря («sol» → «sun»).
+ *  Дальше глосса переводится через Wikipedia langlinks. null — не нашли */
+async function wiktionaryGloss(word: string, lang: string): Promise<string | null> {
+  const section = WIKT_SECTIONS[lang]
+  if (!section || lang === 'en') return null // для en глосса — это определение, не перевод
+  const wikitext = await fetchWikitext(word)
+  if (!wikitext) return null
+  const sec = extractLangSection(wikitext, section)
+  // Первая строка-определение вида «# [[gloss]]» (без #: примеров и шаблонов)
+  const m = sec.match(/^\s*#\s*\[\[([^\]|#]+)/m)
+  const gloss = m?.[1]?.trim()
+  return gloss || null
+}
+
+/** Шаг 2b: IPA из Викисловаря ({{IPA|lang|...}} в секции языка). null — нет */
+async function wiktionaryIpa(word: string, lang: string): Promise<string | null> {
+  const section = WIKT_SECTIONS[lang]
+  if (!section) return null
+  const wikitext = await fetchWikitext(word)
+  if (!wikitext) return null
+  const sec = extractLangSection(wikitext, section)
+  const matches = [...sec.matchAll(new RegExp(`\\{\\{IPA\\s*\\|\\s*${lang}\\s*\\|([^}]+)\\}\\}`, 'g'))]
+  for (const m of matches) {
+    const raw = m[1].trim()
+    const inner = raw.match(/[[/]([^\]/]+)[\]/]/)?.[1] ?? raw
+    const cleaned = inner.replace(/[^\p{L}\p{N}ˈˌː.ʔ]/gu, '')
+    if (cleaned) return cleaned
+  }
+  return null
+}
+
+/** Шаг 2a-iii: MyMemory — бесплатный переводчик без ключей (дневная квота на IP).
+ *  Квота часто исчерпана на серверных IP — поэтому стоит ПОСЛЕ Wikimedia-источников */
 async function webTranslate(word: string, lang: string): Promise<{ source: string; text: string } | null> {
   // «ru→ru» вернуло бы то же слово — переводом это не считается
   if (lang === 'ru') return null
   const clean = word.slice(0, 500)
   const lowerWord = word.trim().toLowerCase()
 
-  // MyMemory: простой GET, ответ JSON { responseData: { translatedText }, responseStatus }
+  // MyMemory: простой GET, ответ JSON { responseData: { translatedText }, responseStatus }.
+  // de=<email> поднимает дневной лимит (env MYMEMORY_EMAIL, опционально)
   try {
     const params = new URLSearchParams({ q: clean, langpair: `${lang}|ru` })
+    const email = (process.env.MYMEMORY_EMAIL || '').trim()
+    if (email) params.set('de', email)
     const res = await fetch(`https://api.mymemory.translated.net/get?${params}`, {
       headers: { 'User-Agent': BROWSER_UA },
       signal: AbortSignal.timeout(12000),
@@ -209,7 +317,8 @@ async function webTranslate(word: string, lang: string): Promise<{ source: strin
     // сеть/таймаут — пробуем следующий источник
   }
 
-  // Google Translate (публичный gtx-эндпоинт, без ключей): ответ — вложенные массивы чанков
+  // Google Translate (публичный gtx-эндпоинт, без ключей): часто блокирует
+  // датацентровые IP («Sorry…») — оставлен как последний шанс
   try {
     const params = new URLSearchParams({ client: 'gtx', sl: lang, tl: 'ru', dt: 't', q: clean })
     const res = await fetch(`https://translate.googleapis.com/translate_a/single?${params}`, {
@@ -343,6 +452,8 @@ export async function POST(req: NextRequest) {
     // Кириллица в поле слова → это русское слово: обогащаем как русское,
     // даже если модалка курса фиксировала другой язык (es/en/…)
     const lang = /[а-яё]/i.test(word) ? 'ru' : normalizeLang(body.lang)
+    // Язык транскрипции: 'ru' — русская практическая («ó-ла»), 'en' — IPA
+    const transcriptionLang = body.transcriptionLang === 'en' ? 'en' : 'ru'
     if (!word) {
       return NextResponse.json({ error: 'Введите слово' }, { status: 400 })
     }
@@ -375,32 +486,79 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
     }
 
-    // ── Шаг 2: перевод + транскрипция (LLM → MyMemory → Google → определение словаря) ──
+    // ── Шаг 2: перевод + транскрипция (LLM → Wikimedia → переводчики) ──
     let translation = ''
-    let transcription = dict.phonetic
-    const llm = await llmTranslate(word, lang, langName, dict.definition)
+    let translationSource = ''
+    const llm = await llmTranslate(word, lang, langName, dict.definition, transcriptionLang)
     if (llm && !llm.found) {
       // LLM не признал слово реальным — для en сюда попадаем редко (404 ловится выше)
       return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
     }
-    if (llm) {
+    if (llm?.translation) {
       translation = llm.translation
-      if (!transcription) transcription = llm.transcription
+      translationSource = 'llm'
     }
-    // LLM недоступен (нет конфига на хостинге) или вернул пустой перевод —
-    // бесплатные веб-переводчики без ключей: карточка собирается на любом хостинге
+
+    // Шаг 2a: веб-источники перевода. LLM недоступен (Render) или вернул пусто.
+    // Сначала Викисловарь: глосса слова точнее передаёт значение («sol» → gloss
+    // «sun» → «Солнце», «biblioteca» → «library» → «Библиотека»), затем прямой
+    // langlink en-Википедии, затем переводчики без ключей
+    if (!translation && lang !== 'en') {
+      const gloss = await wiktionaryGloss(word, lang)
+      if (gloss) {
+        const ru = await wikiRuTitle(gloss)
+        if (ru) {
+          translation = ru
+          translationSource = 'wiktionary'
+        }
+      }
+    }
+    if (!translation) {
+      const ru = await wikiRuTitle(word)
+      if (ru) {
+        translation = ru
+        translationSource = 'wikipedia'
+      }
+    }
     if (!translation) {
       const web = await webTranslate(word, lang)
-      if (web) translation = web.text
+      if (web) {
+        translation = web.text
+        translationSource = web.source
+      }
     }
     if (!translation && dict.definition) {
       translation = dict.definition.slice(0, 300)
+      translationSource = 'dictionary'
       warnings.push('Переводчики недоступны — подставлено английское определение, поправьте вручную')
     }
     if (!translation) {
       warnings.push('Перевод получить не удалось — заполните поле вручную')
     }
-    if (!transcription && llm?.transcription) transcription = llm.transcription
+
+    // ── Шаг 2b: транскрипция в выбранном игроком стиле ──
+    // LLM вернул уже в нужном стиле; дальше — детерминированные источники
+    let transcription = normalizeTranscription(llm?.transcription ?? '')
+    if (transcriptionLang === 'en') {
+      // Международная IPA: словарь (en) → локальный конвертер (es) → Викисловарь
+      if (!transcription && dict.phonetic) transcription = normalizeTranscription(dict.phonetic)
+      if (!transcription && lang === 'es') transcription = normalizeTranscription(spanishToIpa(word))
+      if (!transcription && lang !== 'en' && lang !== 'es') {
+        transcription = normalizeTranscription((await wiktionaryIpa(word, lang)) ?? '')
+      }
+    } else {
+      // Русская практическая: LLM → локальный конвертер (es) → IPA → рус.
+      if (!transcription && lang === 'es') transcription = spanishToRuPractical(word)
+      if (!transcription && lang !== 'es' && lang !== 'ru') {
+        let ipa = dict.phonetic // фонетика английского словаря
+        if (!ipa) ipa = (await wiktionaryIpa(word, lang)) ?? ''
+        if (ipa) transcription = ipaToRuPractical(ipa)
+      }
+    }
+    transcription = normalizeTranscription(transcription)
+    if (!transcription && lang !== 'ru') {
+      warnings.push('Транскрипцию получить не удалось — заполните поле вручную')
+    }
 
     // ── Шаг 3: озвучка — словарь → Edge TTS → z-ai TTS ──
     let audioBuffer: { buffer: Buffer; contentType: string } | null = null
@@ -484,7 +642,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       word: { word, translation, transcription, audioUrl, imageUrl, imageThumbUrl, language: lang },
       warnings,
-      meta: { audioSource, dictionary: dict.status },
+      meta: {
+        audioSource,
+        dictionary: dict.status,
+        translationSource,
+        transcriptionLang,
+      },
     })
   } catch {
     return NextResponse.json({ error: 'Не удалось собрать слово — попробуйте ещё раз' }, { status: 500 })

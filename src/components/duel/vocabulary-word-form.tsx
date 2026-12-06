@@ -120,6 +120,8 @@ export function WordForm({
   const [language, setLanguage] = useState(initial?.language ?? fixedLanguage ?? '')
   // Название папки для СВОИХ слов (режим игрока): сервер подпишет её логином автора
   const [folderName, setFolderName] = useState('Мои слова')
+  // Язык транскрипции автозаполнения: 'ru' — практическая («о́-ла»), 'en' — IPA
+  const [transcriptionLang, setTranscriptionLang] = useState<'ru' | 'en'>('ru')
   const [audioBusy, setAudioBusy] = useState(false)
   const [imageBusy, setImageBusy] = useState(false)
   // «Заполнить автоматически»: конвейер сбора слова на сервере (перевод, MP3, картинка)
@@ -164,8 +166,8 @@ export function WordForm({
   const canSave = word.trim().length > 0 && (!showFolderField || folderName.trim().length > 0) && !busy && !audioBusy && !imageBusy && !enriching
 
   // Smart Enrich: по введённому слову сервер сам находит перевод, транскрипцию,
-  // озвучку и картинку (Free Dictionary → Edge TTS → z-ai, картинка из Pixabay)
-  // и заливает их в поля формы. Дальше всё можно поправить вручную или сохранить как есть.
+  // озвучку и картинку (Free Dictionary → Wikipedia/Викисловарь → Edge TTS →
+  // z-ai, картинка из Pixabay) и заливает их в поля формы.
   const runSmartEnrich = async () => {
     const w = word.trim()
     if (!w) {
@@ -179,7 +181,7 @@ export function WordForm({
     }
     setEnriching(true)
     try {
-      const res = await api.autoEnrichWord(w, lang)
+      const res = await api.autoEnrichWord(w, lang, transcriptionLang)
       setTranslation(res.word.translation)
       setTranscription(res.word.transcription)
       setAudioUrl(res.word.audioUrl)
@@ -244,16 +246,50 @@ export function WordForm({
 
       {/* Smart Enrich: авто-сбор перевода/транскрипции/MP3/картинки по введённому слову */}
       {enableSmartEnrich && (
-        <button
-          type="button"
-          onClick={() => void runSmartEnrich()}
-          disabled={enriching || busy || audioBusy || imageBusy}
-          title="Найти перевод, транскрипцию, MP3 и картинку автоматически"
-          className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#A7E8DC] bg-[#E6F7F4]/70 px-3 py-2.5 text-sm font-bold text-[#009682] transition hover:bg-[#D9F2EC] disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {enriching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
-          {enriching ? 'Собираем перевод, озвучку и картинку…' : 'Заполнить автоматически'}
-        </button>
+        <div className="space-y-2">
+          {/* Выбор языка транскрипции: практическая русская или международная IPA */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#EFECE6] bg-white/70 px-3 py-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Язык транскрипции</span>
+            <div className="ml-auto flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTranscriptionLang('ru')}
+                aria-pressed={transcriptionLang === 'ru'}
+                title="Русская практическая: о́-ла, соль, буэнос"
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  transcriptionLang === 'ru'
+                    ? 'bg-[#00B49D] text-white'
+                    : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                }`}
+              >
+                Русская «о́-ла»
+              </button>
+              <button
+                type="button"
+                onClick={() => setTranscriptionLang('en')}
+                aria-pressed={transcriptionLang === 'en'}
+                title="Международная фонетическая: [ˈo.la], [ˈkɒpi]"
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
+                  transcriptionLang === 'en'
+                    ? 'bg-[#00B49D] text-white'
+                    : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                }`}
+              >
+                IPA [ˈo.la]
+              </button>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void runSmartEnrich()}
+            disabled={enriching || busy || audioBusy || imageBusy}
+            title="Найти перевод, транскрипцию, MP3 и картинку автоматически"
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#A7E8DC] bg-[#E6F7F4]/70 px-3 py-2.5 text-sm font-bold text-[#009682] transition hover:bg-[#D9F2EC] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {enriching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
+            {enriching ? 'Собираем перевод, озвучку и картинку…' : 'Заполнить автоматически'}
+          </button>
+        </div>
       )}
 
       <div className="space-y-1">
