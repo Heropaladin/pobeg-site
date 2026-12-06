@@ -496,7 +496,7 @@ export const api = {
   },
 
   importData: (payload: unknown) =>
-    json<{ stats: { courses: number; units: number; words: number; grammar: number; questions: number } }>(
+    json<{ stats: { courses: number; units: number; steps: number; words: number; grammar: number; questions: number } }>(
       '/api/import',
       { method: 'POST', body: JSON.stringify(payload) },
       { timeoutMs: 180_000 }, // объёмный импорт курсов — не рвём по 30 секундам

@@ -171,7 +171,7 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
       const res = await api.importData(payload)
       toast({
         title: 'Импорт завершён',
-        description: `Курсов: +${res.stats.courses}, юнитов: +${res.stats.units}, слов: +${res.stats.words}, вопросов: +${res.stats.questions}`,
+        description: `Курсов: +${res.stats.courses}, юнитов: +${res.stats.units}${res.stats.steps ? `, шагов: ${res.stats.steps}` : ''}, слов: +${res.stats.words}, вопросов: +${res.stats.questions}`,
       })
     } catch (e) {
       toast({

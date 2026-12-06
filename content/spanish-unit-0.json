@@ -1,0 +1,414 @@
+{
+  "courses": [
+    {
+      "name": "Испанский",
+      "units": [
+        {
+          "title": "Юнит 0: Звуки и приветствия",
+          "subtitle": "Elementary 0 · Pronunciación, saludos y cortesía",
+          "content": {
+            "steps": [
+              {
+                "id": "u0s1",
+                "label": "Шаг 1",
+                "title": "Самые простые буквы: Гласные",
+                "subtitle": "Las vocales",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s1b1",
+                    "type": "text",
+                    "variant": "standard",
+                    "calloutTitle": "",
+                    "html": "В испанском языке гласные никогда не меняют свой звук. Их всего 5, и они всегда читаются чётко: <b>A</b> — [а], <b>E</b> — [э], <b>I</b> — [и], <b>O</b> — [о], <b>U</b> — [у]. Никаких «а» как «о» или «е» как «и».",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s1b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s1b2q1",
+                        "type": "multiple_choice",
+                        "text": "Как прочитается слово «amigo» (друг)?",
+                        "options": ["амиго", "эмиго", "омиго", "амэго"],
+                        "correctAnswer": "амиго",
+                        "hint": "Все гласные читаются чётко: A — [а], I — [и], O — [о].",
+                        "explanation": "Буква А читается как [а], И как [и], О как [о].",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s1b3",
+                    "type": "word_assembly",
+                    "word": "agua",
+                    "hint": "Вода",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s1b4",
+                    "type": "word_assembly",
+                    "word": "oso",
+                    "hint": "Медведь",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              },
+              {
+                "id": "u0s2",
+                "label": "Шаг 2",
+                "title": "Коварные согласные: H и J",
+                "subtitle": "H muda y J = [х]",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s2b1",
+                    "type": "text",
+                    "variant": "standard",
+                    "calloutTitle": "",
+                    "html": "Запомните два главных правила: буква <b>H</b> всегда молчит (мы её вообще не читаем), а буква <b>J</b> всегда звучит как русская <b>«Х»</b>.",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s2b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s2b2q1",
+                        "type": "multiple_choice",
+                        "text": "В каком слове мы не произносим первую букву?",
+                        "options": ["Jugo", "Hola", "Gato", "Mesa"],
+                        "correctAnswer": "Hola",
+                        "hint": "Вспомните: какая буква в испанском всегда немая?",
+                        "explanation": "Буква H в испанском языке всегда немая.",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s2b3",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s2b3q1",
+                        "type": "multiple_choice",
+                        "text": "Как прочитается слово «jirafa» (жираф)?",
+                        "options": ["джирафа", "хирафа", "ирафа", "жирафа"],
+                        "correctAnswer": "хирафа",
+                        "hint": "J звучит как русская «Х».",
+                        "explanation": "Буква J даёт звук [х].",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s2b4",
+                    "type": "word_assembly",
+                    "word": "hola",
+                    "hint": "Привет",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s2b5",
+                    "type": "word_assembly",
+                    "word": "jugo",
+                    "hint": "Сок",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              },
+              {
+                "id": "u0s3",
+                "label": "Шаг 3",
+                "title": "Как здороваться?",
+                "subtitle": "Los saludos",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s3b1",
+                    "type": "text",
+                    "variant": "standard",
+                    "calloutTitle": "",
+                    "html": "В испанском языке приветствие зависит от времени суток.<br><br><b>Hola</b> [ола] — Привет (универсально).<br><b>Buenos días</b> [буэнос диас] — Доброе утро (до обеда).<br><b>Buenas tardes</b> [буэнас тардэс] — Добрый день (после обеда).<br><b>Buenas noches</b> [буэнас ночес] — Добрый вечер / Спокойной ночи.",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s3b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s3b2q1",
+                        "type": "multiple_choice",
+                        "text": "Вы заходите в кафе в 9 утра. Что скажете?",
+                        "options": ["Buenas noches", "Buenos días", "Buenas tardes", "Adiós"],
+                        "correctAnswer": "Buenos días",
+                        "hint": "До обеда говорят «доброе утро».",
+                        "explanation": "Buenos días используется до обеда.",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s3b3",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s3b3q1",
+                        "type": "multiple_choice",
+                        "text": "Как переводится «Buenas tardes»?",
+                        "options": ["Доброе утро", "Добрый день", "Спокойной ночи", "Пока"],
+                        "correctAnswer": "Добрый день",
+                        "hint": "Tarde = день (после обеда).",
+                        "explanation": "Buenas tardes — добрый день, говорят после обеда.",
+                        "imageUrl": "",
+                        "audioText": "buenas tardes",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s3b4",
+                    "type": "word_assembly",
+                    "word": "tardes",
+                    "hint": "День (после обеда)",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              },
+              {
+                "id": "u0s4",
+                "label": "Шаг 4",
+                "title": "Меня зовут…",
+                "subtitle": "Me llamo…",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s4b1",
+                    "type": "text",
+                    "variant": "standard",
+                    "calloutTitle": "",
+                    "html": "Чтобы сказать «Меня зовут…», используем фразу <b>Me llamo…</b> [мэ йамо] (двойная «L» звучит как мягкая «Й»). А чтобы спросить имя, говорим <b>¿Cómo te llamas?</b> [комо тэ йамас].",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s4b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s4b2q1",
+                        "type": "multiple_choice",
+                        "text": "Как сказать «Меня зовут Пабло»?",
+                        "options": ["Me llamo Pablo", "Te llamas Pablo", "Hola Pablo", "Gracias Pablo"],
+                        "correctAnswer": "Me llamo Pablo",
+                        "hint": "«Меня зовут» = Me llamo.",
+                        "explanation": "Me llamo означает «меня зовут».",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s4b3",
+                    "type": "word_assembly",
+                    "word": "llamo",
+                    "hint": "Зовут (часть фразы Me llamo)",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              },
+              {
+                "id": "u0s5",
+                "label": "Шаг 5",
+                "title": "Волшебные слова",
+                "subtitle": "Cortesía y despedidas",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s5b1",
+                    "type": "text",
+                    "variant": "standard",
+                    "calloutTitle": "",
+                    "html": "Основы вежливости:<br><b>Gracias</b> [грасиас] — Спасибо.<br><b>Por favor</b> [пор фавор] — Пожалуйста (при просьбе).<br><b>De nada</b> [дэ нада] — Не за что.<br><b>Adiós</b> [адиос] — Пока.",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s5b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s5b2q1",
+                        "type": "multiple_choice",
+                        "text": "Официант принёс вам кофе. Что вы скажете?",
+                        "options": ["Hola", "Gracias", "Me llamo", "Por favor"],
+                        "correctAnswer": "Gracias",
+                        "hint": "Это слово означает «спасибо».",
+                        "explanation": "Gracias — это спасибо.",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s5b3",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s5b3q1",
+                        "type": "multiple_choice",
+                        "text": "Как попросить что-то вежливо?",
+                        "options": ["De nada", "Adiós", "Por favor", "Hola"],
+                        "correctAnswer": "Por favor",
+                        "hint": "Дословно — «ради милости».",
+                        "explanation": "Por favor — «пожалуйста» при просьбе.",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s5b4",
+                    "type": "word_assembly",
+                    "word": "gracias",
+                    "hint": "Спасибо",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s5b5",
+                    "type": "word_assembly",
+                    "word": "adios",
+                    "hint": "Пока",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              },
+              {
+                "id": "u0s6",
+                "label": "Шаг 6",
+                "title": "Финальная проверка",
+                "subtitle": "Examen final",
+                "completed": false,
+                "blocks": [
+                  {
+                    "id": "u0s6b1",
+                    "type": "text",
+                    "variant": "callout",
+                    "calloutTitle": "Финальный тест",
+                    "html": "Вы прошли весь юнит! Давайте проверим, как хорошо вы запомнили слова и правила.",
+                    "audioText": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s6b2",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s6b2q1",
+                        "type": "multiple_choice",
+                        "text": "Как прочитать слово «hotel»?",
+                        "options": ["хотель", "отель", "гостиница", "хотэль"],
+                        "correctAnswer": "отель",
+                        "hint": "Первая буква здесь не читается.",
+                        "explanation": "Буква H не читается.",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s6b3",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s6b3q1",
+                        "type": "multiple_choice",
+                        "text": "Что означает «mujer»?",
+                        "options": ["Мужчина", "Женщина", "Друг", "Спасибо"],
+                        "correctAnswer": "Женщина",
+                        "hint": "J даёт звук [х]: [мухер].",
+                        "explanation": "Буква J читается как [х], получается [мухер] — женщина.",
+                        "imageUrl": "",
+                        "audioText": "mujer",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s6b4",
+                    "type": "quiz",
+                    "questions": [
+                      {
+                        "id": "u0s6b4q1",
+                        "type": "multiple_choice",
+                        "text": "Вы прощаетесь с испанцем. Что скажете?",
+                        "options": ["Buenos días", "Adiós", "Me llamo", "Por favor"],
+                        "correctAnswer": "Adiós",
+                        "hint": "Это «пока».",
+                        "explanation": "Adiós — прощание («пока», «до свидания»).",
+                        "imageUrl": "",
+                        "audioText": "",
+                        "audioUrl": ""
+                      }
+                    ],
+                    "penaltyQuestions": []
+                  },
+                  {
+                    "id": "u0s6b5",
+                    "type": "word_assembly",
+                    "word": "buenos",
+                    "hint": "Добрые (часть фразы Buenos días)",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  },
+                  {
+                    "id": "u0s6b6",
+                    "type": "word_assembly",
+                    "word": "llamas",
+                    "hint": "Зовут (часть фразы ¿Cómo te llamas?)",
+                    "imageUrl": "",
+                    "audioUrl": ""
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
