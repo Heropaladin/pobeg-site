@@ -50,6 +50,43 @@ export interface SmartEnrichResult {
   meta: { audioSource: string; dictionary: string }
 }
 
+// ─── ГалИНКИ: колоды и SRS ──────────────────────────────────────────────────────
+export interface DeckDto {
+  id: string
+  name: string
+  language: string
+  createdAt: string
+  /** сколько слов в колоде */
+  total: number
+  /** сколько слов пора повторить (srs_due <= текущего времени) */
+  due: number
+}
+
+export interface SrsItemDto {
+  learningStep: number // 0 — новое, 1–3 — шаги обучения, 4 — Review
+  isRelearning: boolean
+  srsInterval: number // дни
+  srsDue: string // ISO
+}
+
+export interface DeckItemDto extends SrsItemDto {
+  id: string
+  vocabulary: VocabularyEntryDto
+}
+
+export interface DeckTrainItemDto {
+  id: string
+  learningStep: number
+  isRelearning: boolean
+  srsInterval: number
+  srsDue: number // epoch ms
+  word: string
+  translation: string
+  transcription: string
+  audioUrl: string
+  imageUrl: string
+}
+
 // URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков)
 const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import)/
 
@@ -173,6 +210,55 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ word, lang }),
     }),
+
+  // ─── ГалИНКИ: колоды и интервальное повторение (SRS) ──────────────────────
+
+  listDecks: (playerId: string) =>
+    json<{ decks: DeckDto[] }>(`/api/decks?playerId=${encodeURIComponent(playerId)}`),
+
+  // Создание колоды: vocabularyIds — слова Глобального словаря; либо courseId +
+  // wordIds — слова юнитов курса (модалка «Слова курса», кнопка «Создать колоду ГалИНКИ»)
+  createDeck: (data: { playerId: string; name: string; language: string; vocabularyIds?: string[]; courseId?: string; wordIds?: string[] }) =>
+    json<{ deck: { id: string; name: string; language: string }; added: number }>('/api/decks', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  getDeck: (deckId: string, playerId: string) =>
+    json<{ deck: Omit<DeckDto, 'total' | 'due'>; items: DeckItemDto[] }>(
+      `/api/decks/${encodeURIComponent(deckId)}?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  deleteDeck: (deckId: string, playerId: string) =>
+    json<{ ok: boolean }>(`/api/decks/${encodeURIComponent(deckId)}?playerId=${encodeURIComponent(playerId)}`, {
+      method: 'DELETE',
+    }),
+
+  addDeckItems: (deckId: string, playerId: string, vocabularyIds: string[]) =>
+    json<{ added: number }>(`/api/decks/${encodeURIComponent(deckId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ playerId, vocabularyIds }),
+    }),
+
+  deleteDeckItem: (deckId: string, itemId: string, playerId: string) =>
+    json<{ ok: boolean }>(
+      `/api/decks/${encodeURIComponent(deckId)}/items?playerId=${encodeURIComponent(playerId)}&itemId=${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    ),
+
+  // Ответ на карточку: rating уже посчитан клиентом из времени ответа
+  // (ratingFromLatency). Уходит фоном (fire-and-forget) — серверная правда.
+  answerDeckItem: (deckId: string, playerId: string, itemId: string, rating: 'again' | 'hard' | 'good' | 'easy') =>
+    json<{ item: SrsItemDto }>(`/api/decks/${encodeURIComponent(deckId)}/answer`, {
+      method: 'POST',
+      body: JSON.stringify({ playerId, itemId, rating }),
+    }),
+
+  // Payload тренировки одним запросом: карточки + SRS + пул дистракторов языка
+  trainDeck: (deckId: string, playerId: string) =>
+    json<{ deck: { id: string; name: string; language: string }; items: DeckTrainItemDto[]; pool: { id: string; translation: string }[] }>(
+      `/api/decks/${encodeURIComponent(deckId)}/train?playerId=${encodeURIComponent(playerId)}`,
+    ),
 
   updateVocabularyWord: (
     id: string,

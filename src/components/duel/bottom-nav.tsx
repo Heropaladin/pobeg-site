@@ -5,12 +5,12 @@ import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
 import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
 import { Settings } from 'lucide-react'
 
-export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'profile' | 'settings'
+export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings'
 
 // Порядок обычных кнопок на панели задач. «Настройки» всегда в конце (скрывать
 // нельзя — иначе в настройки не попасть), а пилюля «знакомы?» стоит СПРАВА ОТ
 // Настроек, как просил игрок, и открывает панель друзей.
-const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'top', 'profile']
+const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'top', 'profile']
 
 // ─── Живой значок «Побега» на панели задач ────────────────────────────────────
 // Не кормил(а) — таймер до прихода Оли; покормил(а) — сытая жаба; съели — надгробие.

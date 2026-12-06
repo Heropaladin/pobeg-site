@@ -12,10 +12,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
 import type { CourseWordsDto } from '@/lib/types'
 import { pluralRu } from '@/lib/player'
-import { BookMarked, Download, Loader2, Volume2 } from 'lucide-react'
+import { usePlayer } from '@/lib/player'
+import { useToast } from '@/hooks/use-toast'
+import { BookMarked, Download, Loader2, Sparkles, Volume2, Zap } from 'lucide-react'
 
 interface WordsDeckDialogProps {
   open: boolean
@@ -24,20 +27,30 @@ interface WordsDeckDialogProps {
   courseName: string
   data: CourseWordsDto | null // загружается в StudyView при открытии курса
   loading: boolean
+  /** Код языка курса (es|en|…): колода ГалИНКИ хранит его для дистракторов */
+  language?: string
 }
 
-export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data, loading }: WordsDeckDialogProps) {
+export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data, loading, language }: WordsDeckDialogProps) {
   // Выбранные слова: Map wordId → unitId (юнит нужен серверу только для группировки —
   // сервер восстановит его сам, поэтому достаточно списка id слов)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState('')
+  // Создание колоды ГалИНКИ из выбранных слов: имя → POST /api/decks
+  const [galinkiInputOpen, setGalinkiInputOpen] = useState(false)
+  const [galinkiName, setGalinkiName] = useState('')
+  const [galinkiBusy, setGalinkiBusy] = useState(false)
+  const profileId = usePlayer((s) => s.profile.id)
+  const { toast } = useToast()
 
   // При открытии диалога выбор сбрасывается — каждый раз выбираем заново
   useEffect(() => {
     if (open) {
       setChecked(new Set())
       setError('')
+      setGalinkiInputOpen(false)
+      setGalinkiName('')
     }
   }, [open, courseId])
 
@@ -91,6 +104,35 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
       setError(e instanceof Error ? e.message : 'Не удалось скачать колоду')
     } finally {
       setDownloading(false)
+    }
+  }
+
+  /** «Создать колоду ГалИНКИ»: выбранные слова (или все, если ничего не отмечено)
+   *  становятся SRS-колодой на вкладке «ГалИНКИ» */
+  const galinkiWordIds = checked.size > 0 ? [...checked] : allWords.map((w) => w.id)
+  const createGalinkiDeck = async () => {
+    if (galinkiBusy || !galinkiName.trim()) return
+    setGalinkiBusy(true)
+    setError('')
+    try {
+      const res = await api.createDeck({
+        playerId: profileId,
+        name: galinkiName.trim(),
+        language: language ?? '',
+        courseId,
+        wordIds: galinkiWordIds,
+      })
+      toast({
+        title: `Колода «${res.deck.name}» создана`,
+        description: `${res.added} слов ждут повторения — вкладка «ГалИНКИ» внизу.`,
+      })
+      setGalinkiInputOpen(false)
+      setGalinkiName('')
+      onOpenChange(false)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось создать колоду')
+    } finally {
+      setGalinkiBusy(false)
     }
   }
 
@@ -196,7 +238,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
 
             {error && <p className="mt-2 text-xs font-bold text-red-500">{error}</p>}
 
-            {/* Низ: скачивание колоды */}
+            {/* Низ: скачивание колоды Anki */}
             <div className="mt-3 border-t border-orange-100 pt-3">
               <Button
                 onClick={download}
@@ -214,6 +256,59 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                   </>
                 )}
               </Button>
+            </div>
+
+            {/* Низ: создать колоду ГалИНКИ (интервальное повторение по времени ответа) */}
+            <div className="mt-2 border-t border-orange-100 pt-3">
+              {galinkiInputOpen ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void createGalinkiDeck()
+                  }}
+                  className="space-y-2"
+                >
+                  <Input
+                    value={galinkiName}
+                    onChange={(e) => setGalinkiName(e.target.value)}
+                    placeholder="Название колоды, напр. Мои глаголы"
+                    autoFocus
+                    maxLength={80}
+                    aria-label="Название колоды ГалИНКИ"
+                    className="h-11 rounded-xl font-bold"
+                  />
+                  <div className="flex gap-2">
+                    <Button
+                      type="submit"
+                      disabled={galinkiBusy || !galinkiName.trim()}
+                      className="h-11 flex-1 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 font-black text-white hover:from-orange-600 hover:to-amber-600"
+                    >
+                      {galinkiBusy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
+                      Создать колоду — {galinkiWordIds.length} {pluralRu(galinkiWordIds.length, ['слово', 'слова', 'слов'])}
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setGalinkiInputOpen(false)} className="h-11 rounded-full">
+                      Отмена
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <Button
+                  onClick={() => setGalinkiInputOpen(true)}
+                  disabled={allWords.length === 0}
+                  className="h-11 w-full rounded-full bg-gradient-to-r from-orange-500 to-amber-500 font-black text-white hover:from-orange-600 hover:to-amber-600"
+                >
+                  <Zap className="h-4 w-4" aria-hidden />
+                  Создать колоду ГалИНКИ
+                  {checked.size > 0
+                    ? ` — ${checked.size} ${pluralRu(checked.size, ['слово', 'слова', 'слов'])}`
+                    : allWords.length > 0
+                      ? ` — все ${allWords.length} слов`
+                      : ''}
+                </Button>
+              )}
+              <p className="mt-1.5 text-center text-[11px] text-gray-400">
+                Колода появится на вкладке «ГалИНКИ» — интервальное повторение: оценка сама по времени ответа.
+              </p>
             </div>
           </>
         )}

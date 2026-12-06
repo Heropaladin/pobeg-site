@@ -35,6 +35,7 @@ import { WordsDeckDialog } from './words-deck-dialog'
 import { WordMistakesDialog } from './word-mistakes-dialog'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
+import { langFromSpeechLang } from '@/lib/langs'
 import { useToast } from '@/hooks/use-toast'
 import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
 
@@ -439,6 +440,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         courseName={course.name}
         data={courseWords}
         loading={courseWordsLoading}
+        language={langFromSpeechLang(course.speechLang)}
       />
 
       {/* Работа над ошибками: слова, в которых были ошибки в тестах слов.

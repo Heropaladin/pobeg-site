@@ -58,7 +58,7 @@ export interface Settings {
 // «показывать», клик по строке — сразу открывает раздел, а через «Редактировать»
 // можно переименовать кнопку и поставить свой значок (эмодзи). «Настройки» всегда
 // на месте — иначе в панель больше не попасть.
-export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'top' | 'profile' | 'friends'
+export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'friends'
 
 export interface NavButtonSetting {
   visible: boolean
@@ -72,6 +72,8 @@ export const DEFAULT_NAV_BUTTONS: Record<NavButtonId, NavButtonSetting> = {
   frog: { visible: true, label: 'Побег', icon: '🐇' },
   solo: { visible: true, label: 'Соло', icon: '⚡' },
   study: { visible: true, label: 'Обучение', icon: '🎓' },
+  // «ГалИНКИ» — тренажер слов (SRS-колоды): игральная карта в духе Anki
+  galinki: { visible: true, label: 'ГалИНКИ', icon: '🎴' },
   top: { visible: true, label: 'Топ', icon: '🏆' },
   profile: { visible: true, label: 'Профиль', icon: '👤' },
   // «знакомы?» — кнопка панели друзей (лягушка из концепт-арта), стоит справа от Настроек

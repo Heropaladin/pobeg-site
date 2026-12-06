@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { BottomNav, type Tab } from './bottom-nav'
 import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
+import { DecksView } from './decks-view'
 import { DuelView } from './duel-view'
 import { BroccoliView } from './broccoli-view'
 import { FrogView } from './frog-view'
@@ -33,7 +34,7 @@ import { AuthScreen } from './auth-screen'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
 
-// Корневой SPA-компонент: вкладки Дуэли / броуГалли / Соло / Обучение / Топ / Профиль / Настройки
+// Корневой SPA-компонент: вкладки Дуэли / броуГалли / Соло / Обучение / ГалИНКИ / Топ / Профиль / Настройки
 export default function App() {
   const mounted = useMounted()
   // Вкладка вычисляется из URL один раз при инициализации: useSearchParams
@@ -300,6 +301,7 @@ export default function App() {
                 onStartPractice={startUnitPractice}
               />
             )}
+            {tab === 'galinki' && <DecksView />}
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
             {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}

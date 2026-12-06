@@ -33,18 +33,22 @@ import {
 export function VocabularyPickerDialog({
   open,
   onOpenChange,
-  /** Слова, уже лежащие в блоке урока (по ним показываем «уже в блоке») */
+  /** Слова, уже добавленные в контейнер (блок урока / колода) — по ним показываем «уже в …» */
   pickedWords,
   onPick,
   /** Код языка курса (es|en|…): показываем только слова этого языка (+ без языка), новые сохраняем с ним */
   language,
+  /** Названия контейнера в склонениях: «в блок»/«в блоке» или «в колоду»/«в колоде» */
+  containerLabels,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   pickedWords: string[]
   onPick: (entry: VocabularyEntryDto) => void
   language?: string
+  containerLabels?: { acc: string; prep: string }
 }) {
+  const labels = containerLabels ?? { acc: 'блок', prep: 'блоке' }
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [query, setQuery] = useState('')
@@ -87,11 +91,11 @@ export function VocabularyPickerDialog({
 
   const pick = (entry: VocabularyEntryDto) => {
     if (isPicked(entry)) {
-      toast({ title: `«${entry.word}» уже в блоке`, description: 'Удалите карточку из блока, если хотите добавить заново.' })
+      toast({ title: `«${entry.word}» уже ${labels.prep === 'колоде' ? 'в колоде' : 'в блоке'}`, description: `Удалите карточку ${labels.prep === 'колоде' ? 'из колоды' : 'из блока'}, если хотите добавить заново.` })
       return
     }
     onPick(entry)
-    toast({ title: `«${entry.word}» добавлена в блок`, description: 'Перевод, транскрипция, аудио и картинка приехали из словаря.' })
+    toast({ title: `«${entry.word}» добавлена ${labels.prep === 'колоде' ? 'в колоду' : 'в блок'}`, description: 'Перевод, транскрипция, аудио и картинка приехали из словаря.' })
   }
 
   /** «Создать новое слово» прямо из модалки: сохраняем в словарь и сразу в урок.
@@ -145,7 +149,7 @@ export function VocabularyPickerDialog({
             </DialogTitle>
             <DialogDescription>
               {language ? (
-                <>Словарь курса «{langLabel(language)}» — чужие языки скрыты. Слово добавится в блок со всеми полями и аудио.</>
+                <>Словарь курса «{langLabel(language)}» — чужие языки скрыты. Слово добавится {labels.acc === 'колоду' ? 'в колоду' : 'в блок'} со всеми полями и аудио.</>
               ) : (
                 'Слово добавится в блок со всеми полями и аудио из глобального словаря — MP3 отдельно загружать не нужно.'
               )}
@@ -251,7 +255,7 @@ export function VocabularyPickerDialog({
                         )}
                         {picked && (
                           <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
-                            в блоке
+                            {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
                           </span>
                         )}
                       </button>

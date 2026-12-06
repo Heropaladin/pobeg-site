@@ -1,0 +1,65 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { db } from '@/lib/db'
+import { applySrs, type SrsRating } from '@/lib/srs'
+
+// ─── ГалИНКИ: ответ на карточку (SRS) ────────────────────────────────────────────
+// POST /api/decks/[id]/answer { playerId, itemId, rating }
+// rating: 'again' | 'hard' | 'good' | 'easy' — клиент считает его из времени ответа
+// (см. ratingFromLatency в src/lib/srs.ts) и присылает готовым: сервер не знает,
+// была ли нажата «Не знаю». Оценка применяется тем же алгоритмом applySrs, что и
+// на клиенте (оптимистично), но серверная запись — правда: тренажёр сверится с ней
+// при следующем запуске. Запрос уходит фоном (fire-and-forget).
+
+const RATINGS: SrsRating[] = ['again', 'hard', 'good', 'easy']
+
+export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    const body = (await req.json()) as Record<string, unknown>
+    const playerId = String(body.playerId ?? '').trim()
+    const itemId = String(body.itemId ?? '').trim()
+    const rating = String(body.rating ?? '').trim() as SrsRating
+    const { id } = await params
+    if (!playerId) return NextResponse.json({ error: 'Укажите playerId' }, { status: 400 })
+    if (!itemId) return NextResponse.json({ error: 'Укажите itemId' }, { status: 400 })
+    if (!RATINGS.includes(rating)) return NextResponse.json({ error: 'Неверная оценка ответа' }, { status: 400 })
+
+    const deck = await db.deck.findFirst({ where: { id, userId: playerId }, select: { id: true } })
+    if (!deck) return NextResponse.json({ error: 'Колода не найдена' }, { status: 404 })
+
+    const item = await db.deckItem.findFirst({ where: { id: itemId, deckId: id } })
+    if (!item) return NextResponse.json({ error: 'Слово не найдено в колоде' }, { status: 404 })
+
+    const updated = applySrs(
+      {
+        learningStep: item.learningStep,
+        isRelearning: item.isRelearning,
+        srsInterval: item.srsInterval,
+        srsDue: item.srsDue ? item.srsDue.getTime() : 0,
+      },
+      rating,
+      Date.now(),
+    )
+
+    const saved = await db.deckItem.update({
+      where: { id: item.id },
+      data: {
+        learningStep: updated.learningStep,
+        isRelearning: updated.isRelearning,
+        srsInterval: updated.srsInterval,
+        srsDue: new Date(updated.srsDue),
+      },
+      select: { id: true, learningStep: true, isRelearning: true, srsInterval: true, srsDue: true },
+    })
+    return NextResponse.json({
+      item: {
+        id: saved.id,
+        learningStep: saved.learningStep,
+        isRelearning: saved.isRelearning,
+        srsInterval: saved.srsInterval,
+        srsDue: saved.srsDue.toISOString(),
+      },
+    })
+  } catch {
+    return NextResponse.json({ error: 'Не удалось сохранить ответ' }, { status: 500 })
+  }
+}
