@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { saveVocabularyMedia } from '@/lib/server/storage'
 import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
-import { ipaToRuPractical, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
+import { ipaToRuPractical, normalizeRuStress, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
 
 export const runtime = 'nodejs'
 
@@ -21,17 +21,20 @@ export const runtime = 'nodejs'
 //          LLM есть не везде (на Render конфига нет) — дальше работают
 //          веб-источники без ключей:
 //   Шаг 2a. Перевод — цепочка надёжных источников, работающих с серверных IP:
-//          Wikipedia langlinks (en-хаб: «sol» → «Солнце») → Викисловарь (глосса
-//          слова → её ru-статья) → MyMemory → Google gtx. Раньше на Render
-//          перевод падал: MyMemory исчерпывал дневную квоту IP, Google и Lingva
-//          блокируют датацентровые IP — теперь Wikimedia-источники работают
-//          всегда, переводчики остаются запасными.
+//          en.Викисловарь (глосса → langlink en-Википедии: «sol» → «Солнце»)
+//          → ru.Викисловарь (первое «Значение» секции языка: «sol» → «солнце»)
+//          → en-Википедия (точное название → поиск → langlinks)
+//          → MyMemory → Google gtx → англ. определение. Запросы к Wikimedia идут
+//          с ретраем при 429, вики-текст статьи качается ОДИН раз на слово
+//          (кэш между глоссой и IPA). Ввод с артиклем («el sol») ищется по
+//          голому слову («sol»). Цепочка транскрипции ниже. Перед LLM — Free
+//          Dictionary API только для en.
 //   Шаг 2b. Транскрипция — в выбранном стиле (ru/IPA):
 //          LLM → для испанского локальный конвертер (src/lib/transcribe.ts,
 //          без сети: «sol» → «соль» / /ˈsol/) → для английского фонетика словаря
 //          → для остальных IPA из Викисловаря (ru-режим: IPA → рус. практическая).
-//   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (msedge-tts, бесплатно, без ключа,
-//          нативные голоса es-ES/en-US/…) → TTS z-ai как последний резерв.
+//   Шаг 3. Озвучка: MP3 из словаря → Edge TTS (2 попытки) → Google TTS
+//          (translate_tts, без ключей) → TTS z-ai как последний резерв.
 //   Шаг 4. Картинка: Pixabay API (ключ в PIXABAY_API_KEY, env-only) — первое
 //          фото в максимальном разрешении, сжатие sharp в лёгкие WebP.
 //   Шаг 5. Скачанные MP3 и картинки заливаются в Supabase Storage через
@@ -46,6 +49,8 @@ const DICT_API = 'https://api.dictionaryapi.dev/api/v2/entries'
 const PIXABAY_API = 'https://pixabay.com/api/'
 const WIKTIONARY_API = 'https://en.wiktionary.org/w/api.php'
 const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php'
+const RU_WIKTIONARY_API = 'https://ru.wiktionary.org/w/api.php'
+const GOOGLE_TTS_API = 'https://translate.google.com/translate_tts'
 
 // Языки, которые понимает параметр lang у Pixabay (интерпретация поискового
 // запроса). Слово приходит на языке курса, поэтому подставляем его же код;
@@ -63,6 +68,55 @@ const BROWSER_UA =
 // Wikimedia просит честный UA с контактом (policy) — их инфраструктура лояльна
 // к серверным IP, в отличие от Google/Lingva
 const WIKI_UA = 'PobegSite/1.0 (https://buns-of-gallina.onrender.com; language-learning)'
+
+// Общие артикли в начале слова/фразы: игроки вводят слова с артиклем
+// («el sol», «a wood»), а Викисловарь/Википедия/Free Dictionary знают голое слово.
+// Отрезаем для словарных поисков (переводчики-фолбэки получают фразу целиком —
+// им артикль не мешает)
+const LEADING_ARTICLES: Record<string, Set<string>> = {
+  es: new Set(['el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas']),
+  en: new Set(['a', 'an', 'the']),
+  fr: new Set(['le', 'la', 'les', 'un', 'une', 'des', 'l']),
+  de: new Set(['der', 'die', 'das', 'ein', 'eine', 'einen']),
+  it: new Set(['il', 'lo', 'la', 'gli', 'le', 'un', 'una']),
+  pt: new Set(['o', 'a', 'os', 'as', 'um', 'uma']),
+}
+
+/** Голое слово без ведущего артикля («el sol» → «sol», «a wood» → «wood») */
+function stripArticle(word: string, lang: string): string {
+  const parts = word.trim().split(/\s+/)
+  if (parts.length >= 2) {
+    const first = parts[0].toLowerCase().replace(/[¿¡.,;:"'«»()]+/g, '')
+    if (LEADING_ARTICLES[lang]?.has(first)) {
+      const bare = parts.slice(1).join(' ').trim()
+      if (bare) return bare
+    }
+  }
+  return word
+}
+
+/** Wikimedia-запрос с честным UA и одной повторной попыткой при 429:
+ *  у общих облачных IP квоты скромнее, 429 — обычное дело, ретрай спасает */
+async function wikiFetch(url: string, timeoutMs = 10000): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> } | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { 'User-Agent': WIKI_UA, 'Api-User-Agent': WIKI_UA },
+        signal: AbortSignal.timeout(timeoutMs),
+        cache: 'no-store',
+      })
+      if (res.status === 429) {
+        const wait = Math.min(Math.max(Number(res.headers.get('retry-after')) * 1000 || 0, 800), 4000)
+        await new Promise((r) => setTimeout(r, wait))
+        continue
+      }
+      return { ok: res.ok, status: res.status, json: () => res.json() }
+    } catch {
+      return null
+    }
+  }
+  return null
+}
 
 // Секции Викисловаря по коду языка курса
 const WIKT_SECTIONS: Record<string, string> = {
@@ -197,7 +251,7 @@ async function llmTranslate(
 
 /** Шаг 2a-i: русское название статьи Wikipedia через межъязыковые ссылки.
  *  en-хаб стабилен с серверных IP: «sol» → «Солнце», «copy» → «Копия» */
-async function wikiRuTitle(word: string): Promise<string | null> {
+async function wikiLanglinks(word: string): Promise<string | null> {
   try {
     const params = new URLSearchParams({
       action: 'query',
@@ -208,16 +262,87 @@ async function wikiRuTitle(word: string): Promise<string | null> {
       format: 'json',
       formatversion: '2',
     })
-    const res = await fetch(`${WIKIPEDIA_API}?${params}`, {
-      headers: { 'User-Agent': WIKI_UA },
-      signal: AbortSignal.timeout(10000),
-      cache: 'no-store',
-    })
-    if (!res.ok) return null
+    const res = await wikiFetch(`${WIKIPEDIA_API}?${params}`)
+    if (!res?.ok) return null
     const data = (await res.json()) as { query?: { pages?: { langlinks?: { lang: string; title: string }[] }[] } }
     const page = data.query?.pages?.[0]
     const ru = page?.langlinks?.find((l) => l.lang === 'ru')?.title?.trim()
-    return ru || null
+    if (!ru) return null
+    // словарный стиль: перевод карточки — со строчной («Солнце» → «солнце»)
+    return ru.charAt(0).toLowerCase() + ru.slice(1)
+  } catch {
+    return null
+  }
+}
+
+/** Поиск статьи по строке (когда точного названия нет): «el sol» → статья «Sol» */
+async function wikiSearchTitle(word: string): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({
+      action: 'query',
+      list: 'search',
+      srsearch: word.slice(0, 80),
+      srlimit: '1',
+      format: 'json',
+      formatversion: '2',
+    })
+    const res = await wikiFetch(`${WIKIPEDIA_API}?${params}`)
+    if (!res?.ok) return null
+    const data = (await res.json()) as { query?: { search?: { title?: string }[] } }
+    return data.query?.search?.[0]?.title?.trim() || null
+  } catch {
+    return null
+  }
+}
+
+/** Русский перевод через Википедию: точное название → поиск → langlinks */
+async function wikiRuTitle(word: string): Promise<string | null> {
+  const ru = await wikiLanglinks(word)
+  if (ru) return ru
+  const found = await wikiSearchTitle(word)
+  if (found && found.toLowerCase() !== word.trim().toLowerCase()) return wikiLanglinks(found)
+  return null
+}
+
+/** Шаг 2a-ii: русский перевод из ru.Викисловаря — секция языка курса, первое
+ *  «Значение» («sol» → «солнце»). Точнее Википедии (без «не той» статьи) и не
+ *  требует цепочки gloss → langlinks */
+async function ruWiktionaryRu(word: string, lang: string): Promise<string | null> {
+  try {
+    const params = new URLSearchParams({
+      action: 'query',
+      prop: 'revisions',
+      titles: word.slice(0, 80),
+      rvslots: 'main',
+      rvprop: 'content',
+      format: 'json',
+      formatversion: '2',
+    })
+    const res = await wikiFetch(`${RU_WIKTIONARY_API}?${params}`)
+    if (!res?.ok) return null
+    const data = (await res.json()) as {
+      query?: { pages?: { missing?: boolean; revisions?: { slots?: { main?: { content?: string } } }[] }[] }
+    }
+    const page = data.query?.pages?.[0]
+    const content = page?.revisions?.[0]?.slots?.main?.content
+    if (!content) return null
+    // секция языка: «= {{-es-}} =» (es/en/ja/de/fr/ru — коды совпадают)
+    const secMatch = content.match(new RegExp(`=\\s*\\{\\{-${lang}-\\}\\}\\s*=`, 'i'))
+    if (!secMatch?.index) return null
+    const rest = content.slice(secMatch.index)
+    const nextLang = rest.slice(1).search(/\n=\s*\{\{-/)
+    const section = nextLang >= 0 ? rest.slice(0, nextLang + 1) : rest
+    // первый пункт блока «Значение» («# [[солнце]] {{пример|…}}» → «солнце»)
+    const zv = section.match(/=+\s*Значение\s*=+([\s\S]*?)(?=\n=+[^=]|\Z)/)
+    if (!zv) return null
+    const line = zv[1].split('\n').find((l) => l.trim().startsWith('#'))
+    if (!line) return null
+    // чистим вики-разметку: обрезаем по первому шаблону, снимаем [[ссылки]]
+    let t = line.split('{{')[0]
+    t = t.replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2').replace(/\[\[([^\]]+)\]\]/g, '$1')
+    t = t.replace(/^#\s*/, '').replace(/'''?/g, '').replace(/\s+/g, ' ').trim()
+    if (!t || t.length > 120) return null
+    return t
   } catch {
     return null
   }
@@ -235,12 +360,8 @@ async function fetchWikitext(word: string): Promise<string | null> {
       format: 'json',
       formatversion: '2',
     })
-    const res = await fetch(`${WIKTIONARY_API}?${params}`, {
-      headers: { 'User-Agent': WIKI_UA },
-      signal: AbortSignal.timeout(10000),
-      cache: 'no-store',
-    })
-    if (!res.ok) return null
+    const res = await wikiFetch(`${WIKTIONARY_API}?${params}`)
+    if (!res?.ok) return null
     const data = (await res.json()) as { query?: { pages?: { revisions?: { slots?: { main?: { content?: string } } }[]; missing?: boolean }[] } }
     const page = data.query?.pages?.[0]
     const content = page?.revisions?.[0]?.slots?.main?.content
@@ -257,11 +378,12 @@ function extractLangSection(wikitext: string, section: string): string {
 }
 
 /** Шаг 2a-ii: английская глосса слова из Викисловаря («sol» → «sun»).
- *  Дальше глосса переводится через Wikipedia langlinks. null — не нашли */
-async function wiktionaryGloss(word: string, lang: string): Promise<string | null> {
+ *  Дальше глосса переводится через Wikipedia langlinks. null — не нашли.
+ *  wikitext передаётся снаружи (кэш на запрос): один поход в Викисловарь
+ *  обслуживает и глоссу, и IPA — меньше запросов, меньше шансов поймать 429 */
+function wiktionaryGloss(wikitext: string | null, lang: string): string | null {
   const section = WIKT_SECTIONS[lang]
   if (!section || lang === 'en') return null // для en глосса — это определение, не перевод
-  const wikitext = await fetchWikitext(word)
   if (!wikitext) return null
   const sec = extractLangSection(wikitext, section)
   // Первая строка-определение вида «# [[gloss]]» (без #: примеров и шаблонов)
@@ -270,12 +392,11 @@ async function wiktionaryGloss(word: string, lang: string): Promise<string | nul
   return gloss || null
 }
 
-/** Шаг 2b: IPA из Викисловаря ({{IPA|lang|...}} в секции языка). null — нет */
-async function wiktionaryIpa(word: string, lang: string): Promise<string | null> {
+/** Шаг 2b: IPA из Викисловаря ({{IPA|lang|...}} в секции языка). null — нет.
+ *  wikitext передаётся снаружи (кэш на запрос, см. wiktionaryGloss) */
+function wiktionaryIpaFromWikitext(wikitext: string | null, lang: string): string | null {
   const section = WIKT_SECTIONS[lang]
-  if (!section) return null
-  const wikitext = await fetchWikitext(word)
-  if (!wikitext) return null
+  if (!section || !wikitext) return null
   const sec = extractLangSection(wikitext, section)
   const matches = [...sec.matchAll(new RegExp(`\\{\\{IPA\\s*\\|\\s*${lang}\\s*\\|([^}]+)\\}\\}`, 'g'))]
   for (const m of matches) {
@@ -359,28 +480,60 @@ async function downloadBinary(
   }
 }
 
-/** Шаг 3a: Edge TTS — бесплатный синтез MP3, без ключей (WebSocket к Bing) */
+/** Шаг 3a: Edge TTS — бесплатный синтез MP3, без ключей (WebSocket к Bing).
+ *  Соединение иногда падает с первого раза (облачные IP) — две попытки */
 async function edgeTts(text: string, lang: string): Promise<Buffer | null> {
-  try {
-    const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts')
-    const voice = EDGE_VOICES[lang] ?? 'es-ES-ElviraNeural'
-    const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 })
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
-      const { audioStream } = tts.toStream(text.slice(0, 280))
-      const chunks: Buffer[] = []
-      for await (const chunk of audioStream) chunks.push(Buffer.from(chunk as Buffer))
-      const buffer = Buffer.concat(chunks)
-      return buffer.length >= MIN_AUDIO_BYTES ? buffer : null
-    } finally {
-      tts.close()
+      const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts')
+      const voice = EDGE_VOICES[lang] ?? 'es-ES-ElviraNeural'
+      const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 })
+      try {
+        await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
+        const { audioStream } = tts.toStream(text.slice(0, 280))
+        const chunks: Buffer[] = []
+        for await (const chunk of audioStream) chunks.push(Buffer.from(chunk as Buffer))
+        const buffer = Buffer.concat(chunks)
+        if (buffer.length >= MIN_AUDIO_BYTES) return buffer
+      } finally {
+        tts.close()
+      }
+    } catch {
+      // сеть/таймаут — вторая попытка, потом фолбэки
     }
+  }
+  return null
+}
+
+/** Шаг 3b: Google Translate TTS (translate_tts, client=tw-ob) — без ключей,
+ *  лоялен к серверным IP (проверено с облачного адреса). Языки курса + en */
+async function googleTts(text: string, lang: string): Promise<Buffer | null> {
+  const TTS_LANGS: Record<string, string> = { es: 'es', en: 'en', ja: 'ja', de: 'de', fr: 'fr', ru: 'ru', it: 'it', pt: 'pt' }
+  try {
+    const clean = text.slice(0, 180)
+    const params = new URLSearchParams({
+      ie: 'UTF-8',
+      q: clean,
+      tl: TTS_LANGS[lang] ?? 'en',
+      client: 'tw-ob',
+      total: '1',
+      idx: '0',
+      textlen: String(clean.length),
+    })
+    const res = await fetch(`${GOOGLE_TTS_API}?${params}`, {
+      headers: { 'User-Agent': BROWSER_UA, Referer: 'https://translate.google.com/' },
+      signal: AbortSignal.timeout(12000),
+      cache: 'no-store',
+    })
+    if (!res.ok) return null
+    const buffer = Buffer.from(await res.arrayBuffer())
+    return buffer.length >= MIN_AUDIO_BYTES ? buffer : null
   } catch {
     return null
   }
 }
 
-/** Шаг 3b: резервный TTS через z-ai SDK (если Edge недоступен) */
+/** Шаг 3c: резервный TTS через z-ai SDK (если Edge и Google недоступны) */
 async function aiTts(text: string): Promise<Buffer | null> {
   try {
     const { default: ZAI } = await import('z-ai-web-dev-sdk')
@@ -477,12 +630,19 @@ export async function POST(req: NextRequest) {
     const langName =
       ({ es: 'испанский', en: 'английский', ja: 'японский', de: 'немецкий', fr: 'французский', ru: 'русский' } as Record<string, string>)[lang] ?? lang
 
+    // Голое слово без артикля («el sol» → «sol», «a wood» → «wood»): Викисловарь,
+    // Википедия и Free Dictionary знают только голые слова. Артикль в транскрипции
+    // и переводе-фолбэке не помешает, а в словарных поисках убивает всё
+    const bare = stripArticle(word, lang)
+
     // ── Шаг 1: Free Dictionary API (только en — другие языки он не знает) ──
     const dict =
       lang === 'en'
-        ? await fetchDictionary(word, lang)
+        ? await fetchDictionary(bare, lang)
         : { status: 'unreachable' as const, phonetic: '', audioUrl: '', definition: '' }
-    if (dict.status === 'not_found') {
+    if (dict.status === 'not_found' && bare === word) {
+      // 404 на точном вводе (без отрезания артикля) — слова точно нет в словаре;
+      // если артикль был отрезан, не отвергаем — пусть дальше работают wiki-источники
       return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
     }
 
@@ -499,23 +659,37 @@ export async function POST(req: NextRequest) {
       translationSource = 'llm'
     }
 
+    // Вики-текст статьи en.Викисловаря — ОДИН запрос на слово, дальше из него
+    // достаются и глосса, и IPA (кэш на запрос: меньше вызовов — меньше 429)
+    const wikitext = await fetchWikitext(bare)
+
     // Шаг 2a: веб-источники перевода. LLM недоступен (Render) или вернул пусто.
-    // Сначала Викисловарь: глосса слова точнее передаёт значение («sol» → gloss
-    // «sun» → «Солнце», «biblioteca» → «library» → «Библиотека»), затем прямой
-    // langlink en-Википедии, затем переводчики без ключей
+    // 1) ru.Викисловарь — первое «Значение» секции языка («sol» → «солнце»,
+    //    «jirafa» → «жираф» — словарная точность, без «не той» статьи Википедии);
+    // 2) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
+    // 3) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
+    // 4) переводчики без ключей (MyMemory → Google gtx) — уже по фразе целиком
+    if (!translation) {
+      const ru = await ruWiktionaryRu(bare, lang)
+      if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+        translation = ru
+        translationSource = 'ru-wiktionary'
+      }
+    }
     if (!translation && lang !== 'en') {
-      const gloss = await wiktionaryGloss(word, lang)
+      const gloss = wiktionaryGloss(wikitext, lang)
       if (gloss) {
         const ru = await wikiRuTitle(gloss)
-        if (ru) {
+        if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+          // не принимаем «перевод», совпавший с самим словом («солнце» → «Солнце»)
           translation = ru
           translationSource = 'wiktionary'
         }
       }
     }
     if (!translation) {
-      const ru = await wikiRuTitle(word)
-      if (ru) {
+      const ru = await wikiRuTitle(bare)
+      if (ru && ru.toLowerCase() !== word.toLowerCase()) {
         translation = ru
         translationSource = 'wikipedia'
       }
@@ -542,25 +716,36 @@ export async function POST(req: NextRequest) {
     if (transcriptionLang === 'en') {
       // Международная IPA: словарь (en) → локальный конвертер (es) → Викисловарь
       if (!transcription && dict.phonetic) transcription = normalizeTranscription(dict.phonetic)
-      if (!transcription && lang === 'es') transcription = normalizeTranscription(spanishToIpa(word))
+      if (!transcription && lang === 'es') transcription = normalizeTranscription(spanishToIpa(bare))
       if (!transcription && lang !== 'en' && lang !== 'es') {
-        transcription = normalizeTranscription((await wiktionaryIpa(word, lang)) ?? '')
+        transcription = normalizeTranscription(wiktionaryIpaFromWikitext(wikitext, lang) ?? '')
       }
     } else {
       // Русская практическая: LLM → локальный конвертер (es) → IPA → рус.
       if (!transcription && lang === 'es') transcription = spanishToRuPractical(word)
       if (!transcription && lang !== 'es' && lang !== 'ru') {
         let ipa = dict.phonetic // фонетика английского словаря
-        if (!ipa) ipa = (await wiktionaryIpa(word, lang)) ?? ''
+        if (!ipa) ipa = wiktionaryIpaFromWikitext(wikitext, lang) ?? ''
         if (ipa) transcription = ipaToRuPractical(ipa)
       }
+    }
+    transcription = normalizeTranscription(transcription)
+    // LLM иногда игнорирует «русскими буквами» и возвращает IPA («wʊd» вместо
+    // «вуд») — конвертируем на месте, если в ответе нет кириллицы; заодно
+    // приводим ударение к акуту («библиоте'ка» → «библиоте́ка»)
+    if (transcriptionLang === 'ru' && transcription) {
+      if (!/[а-яё]/i.test(transcription)) {
+        const converted = ipaToRuPractical(transcription)
+        if (/[а-яё]/i.test(converted)) transcription = normalizeTranscription(converted)
+      }
+      if (/[а-яё]/i.test(transcription)) transcription = normalizeRuStress(transcription)
     }
     transcription = normalizeTranscription(transcription)
     if (!transcription && lang !== 'ru') {
       warnings.push('Транскрипцию получить не удалось — заполните поле вручную')
     }
 
-    // ── Шаг 3: озвучка — словарь → Edge TTS → z-ai TTS ──
+    // ── Шаг 3: озвучка — словарь → Edge TTS (2 попытки) → Google TTS → z-ai ──
     let audioBuffer: { buffer: Buffer; contentType: string } | null = null
     if (dict.audioUrl) audioBuffer = await downloadBinary(dict.audioUrl, MIN_AUDIO_BYTES)
     let audioSource = audioBuffer ? 'dictionary' : ''
@@ -569,6 +754,13 @@ export async function POST(req: NextRequest) {
       if (synth) {
         audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
         audioSource = 'edge-tts'
+      }
+    }
+    if (!audioBuffer) {
+      const synth = await googleTts(word, lang)
+      if (synth) {
+        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+        audioSource = 'google-tts'
       }
     }
     if (!audioBuffer) {
@@ -598,7 +790,7 @@ export async function POST(req: NextRequest) {
     if (!process.env.PIXABAY_API_KEY) {
       warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
     } else {
-      const photo = await pixabayPhoto(word, lang)
+      const photo = await pixabayPhoto(bare, lang)
       if (photo) {
         // Скачанное фото (1280px, 100–300 КБ) сжимаем: крупный показ в тренажёре
         // должен грузиться мгновенно, миниатюры списков — тем более
