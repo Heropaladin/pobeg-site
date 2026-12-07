@@ -10,6 +10,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Loader2, RotateCcw, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { useMounted } from '@/lib/use-mounted'
+import { useSyncedRef } from '@/hooks/use-synced-ref'
+import { usePlayer } from '@/lib/player'
+import { sfx } from '@/lib/sound'
 import {
   drillItemAnswerable,
   drillTopics,
@@ -1011,7 +1014,11 @@ function ContentMediaView({ block, lang, rate }: { block: MediaLessonBlock; lang
 // ── Блок «Сборка слова из букв»: пул перемешанных букв, сборка кликами ─────────
 // Без drag-and-drop — работает и на мобильных: клик по букве в пуле ставит её
 // в следующую пустую клеточку, клик по букве в слове возвращает её в пул.
-// Слово собрано верно → зелёная галочка + озвучка + «Собрать заново».
+// Все буквы поставлены — мгновенная проверка: верно → зелёная подсветка +
+// озвучка слова; неверно → слово «загорается» красным, трясётся и «Дальше»
+// заблокирован, пока ученик не исправит (вернуть букву — клик или Backspace).
+// Ещё и с клавиатуры: буква ставится по нажатию, Backspace стирает последнюю,
+// пробел ставит пробел (для фраз из двух слов).
 // Пул ВЫВОДИТСЯ из placedIds (никаких setState в эффектах): все плитки
 // детерминированы для SSR, перемешивание включается только после гидратации.
 
@@ -1033,8 +1040,31 @@ function tilesFor(letters: string[], seed: number, shuffled: boolean): LetterTil
   return tiles
 }
 
-function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lang: string; rate: number }) {
+/** Пробел в плитках рисуем видимым символом ␣, иначе клетка выглядит пустой */
+function tileLabel(ch: string): string {
+  return ch === ' ' ? '␣' : ch
+}
+
+function WordAssemblyView({
+  block,
+  lang,
+  rate,
+  initialSolved = false,
+  onSolvedChange,
+  onWrong,
+}: {
+  block: WordAssemblyBlock
+  lang: string
+  rate: number
+  /** Страница уже пройдена (ученик вернулся к решённой сборке) — сразу показываем успех */
+  initialSolved?: boolean
+  /** Сообщаем наверх: слово собрано верно / сброшено — это блокирует «Дальше» страницы */
+  onSolvedChange?: (solved: boolean) => void
+  /** Полная неверная сборка — ошибка уходит в прогресс юнита */
+  onWrong?: () => void
+}) {
   const mounted = useMounted()
+  const soundOn = usePlayer((s) => s.settings.sound)
   const word = block.word.trim()
   const targetLetters = useMemo(() => word.split(''), [word])
 
@@ -1043,8 +1073,12 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
   const [seed, setSeed] = useState(0)
   const allTiles = useMemo(() => tilesFor(targetLetters, seed, mounted), [targetLetters, seed, mounted])
   const [placedIds, setPlacedIds] = useState<string[]>([])
-  const [wrongFlash, setWrongFlash] = useState(false)
-  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Возвращение на уже пройденную страницу: стартуем сразу в состоянии «успех»
+  const [solvedBefore, setSolvedBefore] = useState(initialSolved)
+  // Слово набрано целиком, но неверно: красное состояние висит, пока ученик не исправит
+  const [wrongState, setWrongState] = useState(false)
+  // Счётчик неудачных попыток — перезапускает анимацию тряски
+  const [wrongTick, setWrongTick] = useState(0)
 
   const placed = placedIds.flatMap((id) => {
     const t = allTiles.find((x) => x.id === id)
@@ -1052,22 +1086,15 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
   })
   const pool = allTiles.filter((t) => !placedIds.includes(t.id))
 
-  useEffect(
-    () => () => {
-      if (flashTimer.current) clearTimeout(flashTimer.current)
-    },
-    [],
-  )
-
-  if (!word) return null
-
   const solved =
-    targetLetters.length > 0 && placed.length === targetLetters.length && placed.map((t) => t.ch).join('') === word
+    solvedBefore ||
+    (targetLetters.length > 0 && placed.length === targetLetters.length && placed.map((t) => t.ch).join('') === word)
 
-  const clearFlashTimer = () => {
-    if (flashTimer.current) clearTimeout(flashTimer.current)
-    flashTimer.current = null
-  }
+  // Сообщаем наверх о смене состояния (реф — чтобы не пересоздавать эффект)
+  const reportSolvedRef = useSyncedRef(onSolvedChange)
+  useEffect(() => {
+    reportSolvedRef.current?.(solved)
+  }, [solved, reportSolvedRef])
 
   const pickFromPool = (tile: LetterTile) => {
     if (solved) return
@@ -1080,16 +1107,17 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
     if (nextPlaced.length === targetLetters.length) {
       const guess = nextPlaced.map((t) => t.ch).join('')
       if (guess === word) {
-        clearFlashTimer()
-        setWrongFlash(false)
+        setWrongState(false)
+        setSolvedBefore(true)
         playQuestionAudio({ audioUrl: block.audioUrl, audioText: word }, lang, rate)
       } else {
-        clearFlashTimer()
-        setWrongFlash(true)
-        flashTimer.current = setTimeout(() => setWrongFlash(false), 900)
+        setWrongState(true)
+        setWrongTick((n) => n + 1)
+        if (soundOn) sfx.wrong()
+        onWrong?.()
       }
     } else {
-      setWrongFlash(false)
+      setWrongState(false)
     }
   }
 
@@ -1097,24 +1125,77 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
     if (solved) return
     const tile = placed[idx]
     if (!tile) return
-    clearFlashTimer()
-    setWrongFlash(false)
+    setWrongState(false)
     setPlacedIds(placedIds.filter((id) => id !== tile.id))
   }
 
+  // Backspace: убрать последнюю поставленную букву
+  const putBackLast = () => {
+    if (placedIds.length > 0) putBack(placedIds.length - 1)
+  }
+
   const reset = () => {
-    clearFlashTimer()
-    setWrongFlash(false)
+    setWrongState(false)
+    setSolvedBefore(false)
     setSeed((s) => s + 1)
     setPlacedIds([])
   }
 
+  // ── Клавиатура: буква — поставить из пула, Backspace — стереть последнюю,
+  // пробел — поставить пробел (в словах-фразах). Слушаем window: реф держит
+  // свежие обработчики, сам слушатель навешивается один раз на весь монтаж.
+  const actionsRef = useSyncedRef({ solved, pool, pickFromPool, putBackLast })
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const a = actionsRef.current
+      if (a.solved) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (e.key === 'Backspace') {
+        e.preventDefault()
+        a.putBackLast()
+        return
+      }
+      if (e.key === ' ' || e.code === 'Space') {
+        const spaceTile = a.pool.find((t) => t.ch === ' ')
+        if (!spaceTile) return // пробелов в слове нет — оставляем прокрутку страницы
+        e.preventDefault()
+        a.pickFromPool(spaceTile)
+        return
+      }
+      if (e.key.length === 1) {
+        const ch = e.key.toLowerCase()
+        const tile = a.pool.find((t) => t.ch.toLowerCase() === ch)
+        if (tile) {
+          e.preventDefault()
+          a.pickFromPool(tile)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [actionsRef])
+
+  if (!word) return null
+
   const nextSlot = placed.length
+  const filledWrong = wrongState && !solved
+  const hasSpace = targetLetters.includes(' ')
 
   return (
-    <div className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${solved ? 'border-teal-300 bg-teal-50/30' : wrongFlash ? 'border-red-200 bg-red-50/30' : 'border-violet-200'}`}>
+    <div
+      className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${
+        solved ? 'border-teal-300 bg-teal-50/30' : filledWrong ? 'border-red-300 bg-red-50/40' : 'border-violet-200'
+      }`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-violet-700">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black uppercase tracking-wider ${
+            solved ? 'bg-teal-100 text-teal-700' : filledWrong ? 'bg-red-100 text-red-700' : 'bg-violet-100 text-violet-700'
+          }`}
+        >
           <span aria-hidden>🧩</span> Сборка слова
         </span>
         {solved && (
@@ -1141,10 +1222,17 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
         )}
       </div>
 
-      {/* Клеточки слова: клик по установленной букве возвращает её в пул */}
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Клеточки слова">
+      {/* Клеточки слова: клик по установленной букве возвращает её в пул.
+          При неверной сборке клетки краснеют и трясутся (key по wrongTick) */}
+      <div
+        key={filledWrong ? `slots-w${wrongTick}` : 'slots'}
+        className={`flex flex-wrap gap-2 ${filledWrong ? 'broccoli-shake' : ''}`}
+        role="group"
+        aria-label="Клеточки слова"
+      >
         {targetLetters.map((_, i) => {
-          const tile = i < nextSlot ? placed[i] : null
+          // Вернулись на пройденную страницу (placedIds пуст) — показываем слово сразу
+          const tile = i < nextSlot ? placed[i] : solved ? { id: `auto-${i}`, ch: targetLetters[i] } : null
           const isNext = i === nextSlot && !solved
           if (tile) {
             return (
@@ -1154,12 +1242,16 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
                 onClick={() => putBack(i)}
                 disabled={solved}
                 title="Кликните, чтобы вернуть букву в пул"
-                aria-label={`Буква ${tile.ch} — вернуть в пул`}
+                aria-label={tile.ch === ' ' ? 'Пробел — вернуть в пул' : `Буква ${tile.ch} — вернуть в пул`}
                 className={`grid h-12 w-11 place-items-center rounded-xl border-2 text-xl font-black uppercase transition ${
-                  solved ? 'cursor-default border-teal-300 bg-teal-500 text-white' : 'cursor-pointer border-teal-200 bg-teal-50 text-gray-900 hover:border-red-300 hover:bg-red-50'
+                  solved
+                    ? 'cursor-default border-teal-300 bg-teal-500 text-white'
+                    : filledWrong
+                      ? 'cursor-pointer border-red-300 bg-red-50 text-gray-900 hover:border-red-400 hover:bg-red-100'
+                      : 'cursor-pointer border-teal-200 bg-teal-50 text-gray-900 hover:border-red-300 hover:bg-red-50'
                 }`}
               >
-                {tile.ch}
+                {tileLabel(tile.ch)}
               </button>
             )
           }
@@ -1168,7 +1260,7 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
               key={`slot-${i}`}
               aria-hidden
               className={`grid h-12 w-11 place-items-center rounded-xl border-2 border-dashed text-xl font-black ${
-                isNext ? 'border-teal-300 bg-teal-50/60 text-teal-400' : 'border-gray-200 bg-gray-50/60 text-gray-300'
+                isNext && !filledWrong ? 'border-teal-300 bg-teal-50/60 text-teal-400' : 'border-gray-200 bg-gray-50/60 text-gray-300'
               }`}
             >
               ?
@@ -1177,24 +1269,43 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
         })}
       </div>
 
-      {/* Пул перемешанных букв */}
-      <div className="flex min-h-[3.5rem] flex-wrap items-center gap-2 rounded-2xl bg-violet-50/70 p-3" aria-label="Пул букв">
-        {pool.length === 0 && !solved && (
-          <span className="text-xs font-semibold text-gray-400">{wrongFlash ? 'Не то слово — верните буквы и попробуйте ещё!' : 'Буквы закончились — проверьте порядок'}</span>
-        )}
-        {pool.map((tile) => (
-          <button
-            key={tile.id}
-            type="button"
-            onClick={() => pickFromPool(tile)}
-            disabled={solved}
-            aria-label={`Буква ${tile.ch}`}
-            className="grid h-12 w-11 cursor-pointer place-items-center rounded-xl border-2 border-violet-200 bg-white text-xl font-black uppercase text-gray-900 shadow-sm transition hover:-translate-y-0.5 hover:border-violet-400 hover:bg-violet-50 disabled:cursor-default disabled:opacity-40"
-          >
-            {tile.ch}
-          </button>
-        ))}
-      </div>
+      {/* Пул перемешанных букв (в решённой сборке не нужен) */}
+      {!solved && (
+        <div className="flex min-h-[3.5rem] flex-wrap items-center gap-2 rounded-2xl bg-violet-50/70 p-3" aria-label="Пул букв">
+          {pool.length === 0 && (
+            <span className={`text-xs font-semibold ${filledWrong ? 'text-red-500' : 'text-gray-400'}`}>
+              {filledWrong ? 'Не то слово — верните буквы и попробуйте ещё!' : 'Буквы закончились — проверьте порядок'}
+            </span>
+          )}
+          {pool.map((tile) => (
+            <button
+              key={tile.id}
+              type="button"
+              onClick={() => pickFromPool(tile)}
+              title={tile.ch === ' ' ? 'Пробел (или клавиша пробела)' : `Буква ${tile.ch.toUpperCase()} (или клавиша на клавиатуре)`}
+              aria-label={tile.ch === ' ' ? 'Пробел' : `Буква ${tile.ch}`}
+              className="grid h-12 w-11 cursor-pointer place-items-center rounded-xl border-2 border-violet-200 bg-white text-xl font-black uppercase text-gray-900 shadow-sm transition hover:-translate-y-0.5 hover:border-violet-400 hover:bg-violet-50"
+            >
+              {tileLabel(tile.ch)}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Ошибка: красный баннер висит, пока слово не исправят */}
+      {filledWrong && (
+        <div
+          key={`wrong-b${wrongTick}`}
+          className="broccoli-shake flex items-center gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3"
+          role="alert"
+        >
+          <X className="h-5 w-5 shrink-0 text-red-500" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-red-700">Слово собрано неверно!</div>
+            <div className="text-xs font-semibold text-red-600">Верните буквы (клик или Backspace) и попробуйте ещё раз — «Дальше» откроется, когда слово будет верным.</div>
+          </div>
+        </div>
+      )}
 
       {/* Успех: зелёная галочка + озвучка */}
       {solved && (
@@ -1210,7 +1321,11 @@ function WordAssemblyView({ block, lang, rate }: { block: WordAssemblyBlock; lan
         </div>
       )}
 
-      {!solved && <p className="text-xs font-semibold text-gray-400">Кликните буквы в нужном порядке. Ошиблись — кликните букву в слове, чтобы вернуть её.</p>}
+      {!solved && (
+        <p className="text-xs font-semibold text-gray-400">
+          Кликните буквы в нужном порядке или наберите их на клавиатуре{hasSpace ? ' (пробел — клавиша пробела)' : ''}. Backspace стирает букву. Ошиблись — кликните букву в слове, чтобы вернуть её.
+        </p>
+      )}
     </div>
   )
 }
@@ -1488,6 +1603,9 @@ export function LessonContentView({
   onWrong?: () => void
 }) {
   const [solved, setSolved] = useState<Record<string, boolean>>({})
+  // Отдельно — решённые сборки слова (id блока → собрано верно):
+  // пока хоть одна не собрана, шаг нельзя завершить (запрос игрока)
+  const [solvedAssemblies, setSolvedAssemblies] = useState<Record<string, boolean>>({})
   const reportedRef = useRef(false)
   // ── Страницы шага: тест/сборка/тренажёр — по одному на страницу ──
   const pages = useMemo(() => paginateLessonBlocks(blocks), [blocks])
@@ -1496,8 +1614,8 @@ export function LessonContentView({
   const safePage = Math.min(pageIndex, pages.length - 1)
   const pageBlocks = pages[safePage] ?? []
 
-  // Отвечаемые вопросы всех тест-блоков шага (ключ «Дальше» — решены ВСЕ):
-  // вопросы хранятся прямо в JSONB блока quiz — банк вопросов для уроков не нужен
+  // Отвечаемые вопросы всех тест-блоков шага + сборки слова (ключ «Дальше» —
+  // решены/собраны ВСЕ): вопросы хранятся прямо в JSONB блока quiz
   const answerableQuizIds = useMemo(
     () =>
       blocks.flatMap((b) =>
@@ -1505,10 +1623,19 @@ export function LessonContentView({
       ),
     [blocks],
   )
-  const allDone = answerableQuizIds.length > 0 && answerableQuizIds.every((id) => solved[id])
+  const assemblyIds = useMemo(
+    () =>
+      blocks.flatMap((b) => (b.type === 'word_assembly' && (b as WordAssemblyBlock).word.trim() ? [b.id] : [])),
+    [blocks],
+  )
+  const hasGates = answerableQuizIds.length > 0 || assemblyIds.length > 0
+  const allDone =
+    hasGates &&
+    answerableQuizIds.every((id) => solved[id]) &&
+    assemblyIds.every((id) => solvedAssemblies[id])
 
-  // Тест-вопросы ТЕКУЩЕЙ страницы: пока они не решены — «Дальше» заблокирован
-  // (тесты идут друг за другом, перепрыгнуть непройденный нельзя)
+  // Задания ТЕКУЩЕЙ страницы: пока не решены — «Дальше» заблокирован
+  // (тесты и сборки идут друг за другом, перепрыгнуть непройденное нельзя)
   const pageQuizIds = useMemo(
     () =>
       pageBlocks.flatMap((b) =>
@@ -1516,7 +1643,12 @@ export function LessonContentView({
       ),
     [pageBlocks],
   )
-  const pageQuizDone = pageQuizIds.every((id) => solved[id])
+  const pageAssemblyIds = useMemo(
+    () =>
+      pageBlocks.flatMap((b) => (b.type === 'word_assembly' && (b as WordAssemblyBlock).word.trim() ? [b.id] : [])),
+    [pageBlocks],
+  )
+  const pageQuizDone = pageQuizIds.every((id) => solved[id]) && pageAssemblyIds.every((id) => solvedAssemblies[id])
 
   useEffect(() => {
     if (allDone && !reportedRef.current) {
@@ -1584,7 +1716,19 @@ export function LessonContentView({
           case 'media':
             return <ContentMediaView key={block.id} block={block as MediaLessonBlock} lang={speechLang} rate={speechRate} />
           case 'word_assembly':
-            return <WordAssemblyView key={block.id} block={block as WordAssemblyBlock} lang={speechLang} rate={speechRate} />
+            return (
+              <WordAssemblyView
+                key={block.id}
+                block={block as WordAssemblyBlock}
+                lang={speechLang}
+                rate={speechRate}
+                initialSolved={Boolean(solvedAssemblies[block.id])}
+                onSolvedChange={(value) =>
+                  setSolvedAssemblies((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+                }
+                onWrong={() => onWrong?.()}
+              />
+            )
           case 'infinite_drill':
             return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
           default:
@@ -1592,8 +1736,8 @@ export function LessonContentView({
         }
       })}
 
-      {/* Навигация по страницам шага: «Дальше» активно, когда тест страницы решён
-          (штрафные вопросы тоже должны быть пройдены — они в очереди теста) */}
+      {/* Навигация по страницам шага: «Дальше» активно, когда задания страницы решены
+          (тест и сборка слова; штрафные вопросы тоже должны быть пройдены) */}
       {paginated && (
         <div className="flex items-center justify-between gap-3 pt-1">
           <button
@@ -1609,7 +1753,7 @@ export function LessonContentView({
               type="button"
               onClick={() => goPage(safePage + 1)}
               disabled={!pageQuizDone}
-              title={pageQuizDone ? 'Следующее задание' : 'Сначала решите тест на этой странице'}
+              title={pageQuizDone ? 'Следующее задание' : 'Сначала завершите задание на этой странице'}
               className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-teal-500 px-6 py-3 text-sm font-black text-white shadow-md shadow-teal-200/60 transition hover:bg-teal-600 disabled:cursor-default disabled:opacity-40 disabled:shadow-none"
             >
               Дальше →
@@ -1617,7 +1761,7 @@ export function LessonContentView({
           ) : (
             <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 px-5 py-2.5 text-sm font-black text-teal-700">
               <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
-              {allDone ? 'Все тесты шага решены!' : 'Последнее задание шага'}
+              {allDone ? 'Все задания шага решены!' : 'Последнее задание шага'}
             </span>
           )}
         </div>

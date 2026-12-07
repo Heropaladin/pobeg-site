@@ -25,7 +25,7 @@ import {
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import { sanitizeRichHtml } from '@/lib/rich-text'
-import { hasQuizBlocks } from '@/lib/blocks'
+import { hasGateBlocks } from '@/lib/blocks'
 import { StepBlocksView } from './blocks-view'
 import { useEnterAction } from '@/hooks/use-enter-action'
 import type {
@@ -2722,10 +2722,11 @@ export function LessonStepper({
       })()
     : []
   // Дальше нельзя, пока не пройдена проверка (QUIZ), тест слов (VOCAB_TEST)
-  // или тест-блоки блочного шага (BLOCKS) — но в режиме правки шага ходим свободно
+  // или задания блочного шага (BLOCKS): тесты и сборки слова — но в режиме правки
+  // шага ходим свободно
   const stepBlocked =
     !edit &&
-    (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST' || (step.kind === 'BLOCKS' && hasQuizBlocks(step.body))) &&
+    (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST' || (step.kind === 'BLOCKS' && hasGateBlocks(step.body))) &&
     !completed.includes(current)
   const isLast = current === steps.length - 1
 
@@ -2922,7 +2923,11 @@ export function LessonStepper({
             </>
           )}
 
-          {/* ── Навигация шагов ── */}
+          {/* ── Навигация шагов ──
+              Пока шаг не пройден, кнопки «Дальше» нет вообще (запрос игрока):
+              она не отвлекает и не позволяет перепрыгнуть непройденные тесты.
+              Прошёл все задания — появляется «К следующему шагу» (на последнем
+              шаге — «Завершить урок»). */}
           <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">
             <Button
               onClick={goBack}
@@ -2932,22 +2937,15 @@ export function LessonStepper({
             >
               <ChevronLeft className="h-5 w-5" /> Назад
             </Button>
-            <Button
-              onClick={goNext}
-              disabled={stepBlocked}
-              className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600 disabled:opacity-40"
-            >
-              {stepBlocked
-                ? step.kind === 'VOCAB_TEST'
-                  ? 'Пройдите тест слов'
-                  : step.kind === 'BLOCKS'
-                    ? 'Ответьте на вопросы урока'
-                    : 'Пройдите проверку'
-                : isLast
-                  ? 'Завершить урок'
-                  : 'Дальше'}
-              {!stepBlocked && <ChevronRight className="ml-1 h-5 w-5" />}
-            </Button>
+            {!stepBlocked && (
+              <Button
+                onClick={goNext}
+                className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
+              >
+                {isLast ? 'Завершить урок' : 'К следующему шагу'}
+                <ChevronRight className="ml-1 h-5 w-5" />
+              </Button>
+            )}
           </nav>
         </>
       )}

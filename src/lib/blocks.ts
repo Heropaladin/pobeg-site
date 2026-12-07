@@ -272,20 +272,23 @@ export function blocksOfBody(body: unknown): ContentBlock[] {
   return []
 }
 
-/** Есть ли в шаге вопрос-блоки (для блокировки «Дальше» в уроке).
- *  Понимает оба формата: legacy-блоки (correctIds) и «эталон Gemini»
- *  (Unit.content, format:'gemini', правильный ответ — correctOptionId). */
-export function hasQuizBlocks(body: unknown): boolean {
+/** Есть ли в шаге интерактивные задания, блокирующие «Дальше» в уроке:
+ *  тест-блок с заполненным вопросом или сборка слова (пока слово не собрано
+ *  верно — шаг нельзя перепрыгнуть). Понимает оба формата: legacy-блоки
+ *  (correctIds) и «эталон Gemini» (Unit.content, правильный ответ — correctOptionId). */
+export function hasGateBlocks(body: unknown): boolean {
   if (body && typeof body === 'object' && (body as { format?: string }).format === 'gemini') {
-    // Новый формат (вопросы в блоке) и легаси (один вопрос полями блока):
-    // тест-блок блокирует «Дальше», если в нём есть заполненный вопрос
     const blocks = ((body as { blocks?: unknown[] }).blocks ?? []) as {
       type?: string
+      word?: string
       questions?: { text?: string; type?: string; correctAnswer?: string; options?: unknown[] }[]
       options?: { text?: string }[]
       correctOptionId?: string
     }[]
     return blocks.some((b) => {
+      // Сборка слова: блокирует «Дальше», если слово задано (ученику нужно
+      // собрать его верно — сборка сообщает наверх о своём состоянии)
+      if (b.type === 'word_assembly') return String(b.word ?? '').trim().length > 0
       if (b.type !== 'quiz') return false
       // новый формат: вопрос с правильным ответом (MC с ≥2 вариантами или input)
       const questions = Array.isArray(b.questions) ? b.questions : []
