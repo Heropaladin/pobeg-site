@@ -1434,6 +1434,34 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
   )
 }
 
+// ── Пагинация блоков шага ──────────────────────────────────────────────────────
+// Несколько тестов в одном шаге (учитель собрал цепочку «тест → сборка слова →
+// тест») раньше шли сплошной стопкой — длинная простыня, все задания на одном
+// экране. Теперь, когда интерактивных блоков два и больше, каждый идёт на СВОЕЙ
+// странице, друг за другом: неинтерактивные блоки (текст, врезка, словарь,
+// таблица, медиа) группируются в «теоретические» страницы между тестами.
+// Один интерактивный блок на шаге — шаг и так короткий, пагинация не включается.
+
+const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'infinite_drill'])
+
+function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
+  const interactiveCount = blocks.filter((b) => INTERACTIVE_PAGE_TYPES.has(b.type)).length
+  if (interactiveCount < 2) return [blocks]
+  const pages: LessonBlock[][] = []
+  let theory: LessonBlock[] = []
+  for (const b of blocks) {
+    if (INTERACTIVE_PAGE_TYPES.has(b.type)) {
+      if (theory.length) pages.push(theory)
+      theory = []
+      pages.push([b])
+    } else {
+      theory.push(b)
+    }
+  }
+  if (theory.length) pages.push(theory)
+  return pages
+}
+
 /** Рендер массива блоков «эталона Gemini» + блокировка «Дальше» по тест-блокам */
 export function LessonContentView({
   blocks,
@@ -1450,6 +1478,12 @@ export function LessonContentView({
 }) {
   const [solved, setSolved] = useState<Record<string, boolean>>({})
   const reportedRef = useRef(false)
+  // ── Страницы шага: тест/сборка/тренажёр — по одному на страницу ──
+  const pages = useMemo(() => paginateLessonBlocks(blocks), [blocks])
+  const [pageIndex, setPageIndex] = useState(0)
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const safePage = Math.min(pageIndex, pages.length - 1)
+  const pageBlocks = pages[safePage] ?? []
 
   // Отвечаемые вопросы всех тест-блоков шага (ключ «Дальше» — решены ВСЕ):
   // вопросы хранятся прямо в JSONB блока quiz — банк вопросов для уроков не нужен
@@ -1462,12 +1496,29 @@ export function LessonContentView({
   )
   const allDone = answerableQuizIds.length > 0 && answerableQuizIds.every((id) => solved[id])
 
+  // Тест-вопросы ТЕКУЩЕЙ страницы: пока они не решены — «Дальше» заблокирован
+  // (тесты идут друг за другом, перепрыгнуть непройденный нельзя)
+  const pageQuizIds = useMemo(
+    () =>
+      pageBlocks.flatMap((b) =>
+        b.type === 'quiz' ? b.questions.filter(inlineQuestionAnswerable).map((q) => q.id) : [],
+      ),
+    [pageBlocks],
+  )
+  const pageQuizDone = pageQuizIds.every((id) => solved[id])
+
   useEffect(() => {
     if (allDone && !reportedRef.current) {
       reportedRef.current = true
       onComplete?.()
     }
   }, [allDone, onComplete])
+
+  const goPage = (next: number) => {
+    setPageIndex(Math.max(0, Math.min(next, pages.length - 1)))
+    // Листаем страницу теста — поднимаемся к её началу (шапка липкая, reserve под неё)
+    wrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   if (!blocks.length) {
     return (
@@ -1477,9 +1528,23 @@ export function LessonContentView({
     )
   }
 
+  const paginated = pages.length > 1
+
   return (
-    <div className="space-y-4">
-      {blocks.map((block) => {
+    <div ref={wrapRef} className="scroll-mt-20 space-y-4">
+      {/* Прогресс страниц шага: тонкая шкала + счётчик (только когда шаг разбит) */}
+      {paginated && (
+        <div className="flex items-center gap-3 rounded-2xl border border-[#EFECE6] bg-white px-4 py-2.5 shadow-sm">
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-orange-50">
+            <div className="h-full rounded-full bg-teal-500 transition-all duration-300" style={{ width: `${Math.round(((safePage + 1) / pages.length) * 100)}%` }} />
+          </div>
+          <span className="shrink-0 text-xs font-black text-gray-500">
+            {safePage + 1}/{pages.length}
+          </span>
+        </div>
+      )}
+
+      {pageBlocks.map((block) => {
         switch (block.type) {
           case 'quiz':
             return (
@@ -1515,6 +1580,37 @@ export function LessonContentView({
             return null
         }
       })}
+
+      {/* Навигация по страницам шага: «Дальше» активно, когда тест страницы решён
+          (штрафные вопросы тоже должны быть пройдены — они в очереди теста) */}
+      {paginated && (
+        <div className="flex items-center justify-between gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => goPage(safePage - 1)}
+            disabled={safePage === 0}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#EFECE6] bg-white px-5 py-3 text-sm font-bold text-gray-600 transition hover:border-teal-300 hover:text-teal-700 disabled:cursor-default disabled:opacity-40"
+          >
+            ← Назад
+          </button>
+          {safePage < pages.length - 1 ? (
+            <button
+              type="button"
+              onClick={() => goPage(safePage + 1)}
+              disabled={!pageQuizDone}
+              title={pageQuizDone ? 'Следующее задание' : 'Сначала решите тест на этой странице'}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-teal-500 px-6 py-3 text-sm font-black text-white shadow-md shadow-teal-200/60 transition hover:bg-teal-600 disabled:cursor-default disabled:opacity-40 disabled:shadow-none"
+            >
+              Дальше →
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 px-5 py-2.5 text-sm font-black text-teal-700">
+              <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
+              {allDone ? 'Все тесты шага решены!' : 'Последнее задание шага'}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   )
 }

@@ -2639,7 +2639,9 @@ function StudentPreview({
 
   return (
     <section className="space-y-4">
-      <LessonContentView blocks={step.blocks} speechLang={speechLang} speechRate={0.9} />
+      {/* key = id шага: при переключении шага пагинация блоков и решённые тесты
+          сбрасываются — превью каждого шага начинается с первой страницы */}
+      <LessonContentView key={step.id} blocks={step.blocks} speechLang={speechLang} speechRate={0.9} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 pt-4">
         <button
