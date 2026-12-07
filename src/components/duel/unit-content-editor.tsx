@@ -115,7 +115,8 @@ const BLOCK_PALETTE: {
   { type: 'text', variant: 'standard', title: 'Текст / Теория', desc: 'Абзац с форматированием и озвучкой', icon: <Type className="h-4 w-4" />, color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'text', variant: 'callout', title: 'Важное правило (Врезка)', desc: 'Оранжевый акцентный блок для правил', icon: <AlertCircle className="h-4 w-4" />, color: 'bg-orange-50 text-orange-600 border-orange-200' },
   { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: <Layers className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
-  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Карточки из Глобального словаря: слово, перевод, аудио и фото', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
+  { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Карточки из Глобального словаря: слово, перевод под спойлером, аудио и фото', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
+  { type: 'vocabulary', variant: 'callout', title: 'Карточки слов — перевод сразу', desc: 'Тот же словарь, но перевод виден сразу, без спойлеров', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: <HelpCircle className="h-4 w-4" />, color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: <ImageIcon className="h-4 w-4" />, color: 'bg-rose-50 text-rose-600 border-rose-200' },
@@ -857,6 +858,30 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
         placeholder="Заголовок блока словаря…"
         className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 px-3.5 py-2 text-sm font-bold text-gray-800 outline-none focus:border-[#00B49D]"
       />
+
+      {/* Два вида блока: спойлер (клик открывает перевод) или перевод виден сразу.
+          Удобно, когда ученик должен быстро смотреть перевод, не кликая по карточкам */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Перевод карточек</span>
+        <div className="inline-flex rounded-xl border border-[#EFECE6] bg-[#FAF6EC] p-1" role="group" aria-label="Показ перевода">
+          <button
+            type="button"
+            onClick={() => onUpdate({ ...block, reveal: 'spoiler' })}
+            aria-pressed={(block.reveal ?? 'spoiler') !== 'visible'}
+            className={`rounded-lg px-3 py-1 text-xs font-bold transition ${(block.reveal ?? 'spoiler') !== 'visible' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            🙈 Под спойлером
+          </button>
+          <button
+            type="button"
+            onClick={() => onUpdate({ ...block, reveal: 'visible' })}
+            aria-pressed={block.reveal === 'visible'}
+            className={`rounded-lg px-3 py-1 text-xs font-bold transition ${block.reveal === 'visible' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            👀 Виден сразу
+          </button>
+        </div>
+      </div>
 
       <div className="flex items-start gap-2 rounded-2xl border border-[#A7E8DC] bg-[#E6F7F4]/50 px-3.5 py-2.5">
         <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[#009682]" aria-hidden />

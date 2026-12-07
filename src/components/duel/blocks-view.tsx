@@ -560,7 +560,18 @@ function ContentVocabularyView({ block, lang, rate }: { block: VocabularyBlock; 
                 )}
               </div>
               {w.example.trim() && <p className="text-xs font-medium italic text-gray-500">{w.example}</p>}
-              <SpoilerText text={w.translation} title="Нажмите, чтобы показать перевод" />
+              {/* Два вида блока: 'spoiler' — классический клик-спойлер,
+                  'visible' — второй вид «перевод виден сразу»: ученик смотрит
+                  перевод без кликов (удобно для быстрого повторения слов) */}
+              {block.reveal === 'visible' ? (
+                w.translation.trim() ? (
+                  <p className="text-sm font-bold text-teal-700">{w.translation}</p>
+                ) : (
+                  <span className="text-sm italic text-gray-300">перевод не указан</span>
+                )
+              ) : (
+                <SpoilerText text={w.translation} title="Нажмите, чтобы показать перевод" />
+              )}
             </div>
           </div>
         ))}

@@ -168,10 +168,13 @@ export interface BadgeRuleBlock extends BlockBase {
   items: BadgeRuleItem[]
 }
 
-// Словарь: набор карточек слов с картинкой/аудио и спойлером перевода
+// Словарь: набор карточек слов с картинкой/аудио; перевод — под спойлером ИЛИ
+// сразу виден (два вида блока: учитель выбирает в палитре «+ Добавить блок»)
 export interface VocabularyBlock extends BlockBase {
   type: 'vocabulary'
   title: string
+  /** Показ перевода: 'spoiler' — клик-спойлер (по умолчанию), 'visible' — перевод виден сразу */
+  reveal?: 'spoiler' | 'visible'
   words: VocabularyWord[]
 }
 
@@ -322,6 +325,10 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         id: newId('blk'),
         type: 'vocabulary',
         title: 'Новые слова для изучения',
+        // Два вида блока (палитра «+ Добавить блок»): variant 'callout' — второй
+        // вид «перевод виден сразу» (ученик не кликает спойлеры), 'standard' —
+        // классический спойлер. Нормализация держит поле всегда заполненным.
+        reveal: variant === 'callout' ? 'visible' : 'spoiler',
         // Карточки добавляются из Глобального словаря («+ Выбрать из словаря»):
         // MP3 грузится один раз в Supabase Storage и переиспользуется в уроках
         words: [],
@@ -434,6 +441,8 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         id,
         type: 'vocabulary',
         title: str(b.title, 300),
+        // Старые юниты без поля — классический спойлер; поле всегда заполнено
+        reveal: b.reveal === 'visible' ? 'visible' : 'spoiler',
         words: arr(b.words, (w) => {
           const word = obj(w)
           if (!word) return null
