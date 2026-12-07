@@ -543,6 +543,40 @@ function DeckScreen({
     })()
   }
 
+  /** Массовое удаление по словам (топик юнита сняли галочкой в пикере):
+   *  скрываем слова сразу, удаляем одним запросом по vocabularyIds */
+  const removeByWords = (words: string[]) => {
+    if (removingId) return
+    const keys = new Set(words.map((w) => w.trim().toLowerCase()))
+    const targets = (items ?? []).filter((i) => keys.has(i.vocabulary.word.trim().toLowerCase()))
+    if (targets.length === 0) return
+    const vocabIds = [...new Set(targets.map((t) => t.vocabulary.id))]
+    const snapshot = items
+    targets.forEach((t) => {
+      markPending(t.vocabulary.word, true)
+      deletedVocabIds.current.add(t.vocabulary.id) // скрываем сразу — и моки, и реальные
+    })
+    setItems((prev) => (prev ? prev.filter((i) => !deletedVocabIds.current.has(i.vocabulary.id)) : prev))
+    void (async () => {
+      try {
+        const res = await api.deleteDeckItemsByVocabulary(deckId, profileId, vocabIds)
+        onToast({ title: `Убрано: ${res.removed} ${pluralRu(res.removed, ['слово', 'слова', 'слов'])}` })
+        onChanged()
+        void load()
+      } catch (e: unknown) {
+        vocabIds.forEach((vid) => deletedVocabIds.current.delete(vid))
+        setItems(snapshot ?? null)
+        onToast({
+          title: e instanceof Error ? e.message : 'Не удалось убрать слова',
+          variant: 'destructive',
+        })
+        void load()
+      } finally {
+        targets.forEach((t) => markPending(t.vocabulary.word, false))
+      }
+    })()
+  }
+
   const deleteDeck = async () => {
     setDeleting(true)
     try {
@@ -687,6 +721,9 @@ function DeckScreen({
           pickedWords={pickedWords}
           onPick={(entry) => void addWords([entry])}
           onUnpick={(entry) => removeByWord(entry.word)}
+          // Топики юнитов: весь юнит одним кликом в колоду / из колоды
+          onPickMany={(entries) => void addWords(entries)}
+          onUnpickMany={(entries) => removeByWords(entries.map((e) => e.word))}
           pendingWords={Array.from(pendingWords)}
           language={deck.language}
           containerLabels={{ acc: 'колоду', prep: 'колоде' }}

@@ -491,6 +491,10 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
             mode={editing ? 'edit' : 'create'}
             initial={editing ?? draft}
             busy={saving}
+            // Правка тоже умеет автозаполняться: сервер дозаполняет только пустые
+            // поля (перевод, транскрипция, MP3, картинка) — заполненные целы
+            enableSmartEnrich
+            existingId={editing?.id}
             onSubmit={(data) => void save(data)}
             onCancel={() => setFormOpen(false)}
           />

@@ -18,7 +18,7 @@ import type { CourseWordsDto } from '@/lib/types'
 import { pluralRu } from '@/lib/player'
 import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, Download, Loader2, Sparkles, Volume2, Zap } from 'lucide-react'
+import { BookMarked, ChevronDown, ChevronRight, Download, Loader2, Sparkles, Volume2, Zap } from 'lucide-react'
 
 interface WordsDeckDialogProps {
   open: boolean
@@ -41,6 +41,8 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
   const [galinkiInputOpen, setGalinkiInputOpen] = useState(false)
   const [galinkiName, setGalinkiName] = useState('')
   const [galinkiBusy, setGalinkiBusy] = useState(false)
+  // Свернутые юниты-топики: экономим место — длинный список слов скрыт за шевроном
+  const [collapsedUnits, setCollapsedUnits] = useState<Set<string>>(new Set())
   const profileId = usePlayer((s) => s.profile.id)
   const { toast } = useToast()
 
@@ -51,6 +53,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
       setError('')
       setGalinkiInputOpen(false)
       setGalinkiName('')
+      setCollapsedUnits(new Set())
     }
   }, [open, courseId])
 
@@ -86,6 +89,15 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
   }
 
   const setAll = (on: boolean) => setChecked(on ? new Set(allIds) : new Set())
+
+  const toggleCollapsed = (unitId: string) => {
+    setCollapsedUnits((prev) => {
+      const next = new Set(prev)
+      if (next.has(unitId)) next.delete(unitId)
+      else next.add(unitId)
+      return next
+    })
+  }
 
   const unitCheckedCount = (unitId: string): number => {
     if (!data) return 0
@@ -179,29 +191,43 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                 const unitState = unitChecked === 0 ? false : unitChecked === unitTotal ? true : 'indeterminate'
                 return (
                   <section key={unit.id} className="mt-3 first:mt-0">
-                    <label
-                      className="flex cursor-pointer items-start gap-2.5 rounded-2xl bg-orange-50/70 p-2.5 transition hover:bg-orange-100/70"
-                      onClick={(e) => {
-                        e.preventDefault()
-                        toggleUnit(unit.id, unitChecked < unitTotal)
-                      }}
-                    >
-                      <Checkbox
-                        checked={unitState}
-                        onCheckedChange={(v) => toggleUnit(unit.id, v === true)}
-                        className="mt-0.5"
-                        aria-label={`Юнит: ${unit.title}`}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-black text-gray-900">{unit.title}</span>
-                        {unit.subtitle && <span className="block truncate text-xs italic text-gray-400">{unit.subtitle}</span>}
-                        <span className="mt-0.5 block text-[11px] font-bold text-orange-500">
-                          {unitChecked}/{unitTotal} выбрано
+                    <div className="flex items-center gap-2">
+                      {/* Свернуть/развернуть топик: длинный юнит не занимает место */}
+                      <button
+                        type="button"
+                        onClick={() => toggleCollapsed(unit.id)}
+                        aria-expanded={!collapsedUnits.has(unit.id)}
+                        aria-label={collapsedUnits.has(unit.id) ? `Развернуть юнит ${unit.title}` : `Свернуть юнит ${unit.title}`}
+                        title={collapsedUnits.has(unit.id) ? 'Развернуть' : 'Свернуть — не занимает места'}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-gray-400 transition hover:bg-orange-100 hover:text-orange-600"
+                      >
+                        {collapsedUnits.has(unit.id) ? <ChevronRight className="h-4 w-4" aria-hidden /> : <ChevronDown className="h-4 w-4" aria-hidden />}
+                      </button>
+                      <label
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5 rounded-2xl bg-orange-50/70 p-2.5 transition hover:bg-orange-100/70"
+                        onClick={(e) => {
+                          e.preventDefault()
+                          toggleUnit(unit.id, unitChecked < unitTotal)
+                        }}
+                      >
+                        <Checkbox
+                          checked={unitState}
+                          onCheckedChange={(v) => toggleUnit(unit.id, v === true)}
+                          className="mt-0.5"
+                          aria-label={`Юнит: ${unit.title}`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-black text-gray-900">{unit.title}</span>
+                          {unit.subtitle && <span className="block truncate text-xs italic text-gray-400">{unit.subtitle}</span>}
+                          <span className="mt-0.5 block text-[11px] font-bold text-orange-500">
+                            {unitChecked}/{unitTotal} выбрано
+                          </span>
                         </span>
-                      </span>
-                    </label>
+                      </label>
+                    </div>
 
-                    <ul className="mt-1.5 space-y-0.5">
+                    {!collapsedUnits.has(unit.id) && (
+                      <ul className="mt-1.5 space-y-0.5">
                       {unit.words.map((w) => {
                         const on = checked.has(w.id)
                         return (
@@ -234,7 +260,8 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                           </li>
                         )
                       })}
-                    </ul>
+                      </ul>
+                    )}
                   </section>
                 )
               })}

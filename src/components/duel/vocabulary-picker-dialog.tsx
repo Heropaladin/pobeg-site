@@ -7,13 +7,21 @@
 // «Создать новое слово» прямо из модалки: сохраняется в словарь и сразу попадает
 // в урок. MP3 при этом грузится один раз (audio/vocabulary/<слово>.mp3), дублей нет.
 //
+// ТОПИКИ ЮНИТОВ: слова, взятые из юнитов курса, собираются в группы по юнитам
+// («Юнит 0: Звуки и приветствия» и т.д.). Соответствие «слово → юнит» берём живьём
+// из курса (по языку): слова, совпадающие по термину со словарными словами юнита,
+// попадают в его топик. Топик сворачивается (шеврон), а одним кликом по галочке
+// весь юнит добавляется в контейнер или убирается из него. Слова вне юнитов
+// остаются в группе «Другие слова».
+//
 // Владелец (god) прямо здесь же правит и удаляет слова общего списка: карандаш
-// открывает форму правки, корзина — подтверждение удаления. Слово исчезает из
-// словаря целиком (карточки уже собранных уроков остаются как были).
+// открывает форму правки (с кнопкой «Дозаполнить автоматически»), корзина —
+// подтверждение удаления. Слово исчезает из словаря целиком (карточки уже
+// собранных уроков остаются как были).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
-import { langLabel } from '@/lib/langs'
+import { langFromSpeechLang, langLabel } from '@/lib/langs'
 import { usePlayer } from '@/lib/player'
 import { useAuthState } from '@/lib/account'
 import { isGodAccount } from '@/lib/god-mode'
@@ -36,10 +44,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import {
   BookOpen,
-  Check,
+  ChevronDown,
+  ChevronRight,
   Folder,
   Loader2,
   Music,
@@ -49,6 +59,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+
+// Топик-юнит: слова словаря, чей термин совпадает со словарным словом юнита
+interface UnitTopic {
+  id: string
+  title: string
+  subtitle: string
+  terms: Set<string> // термины юнита в нижнем регистре
+}
 
 export function VocabularyPickerDialog({
   open,
@@ -69,6 +87,10 @@ export function VocabularyPickerDialog({
   /** Словарь изменился (слово отредактировано/удалено) — контейнеру нужно
    *  перечитать состав (в колоде слово могло уехать каскадным удалением) */
   onDictionaryChanged,
+  /** Массовое добавление (топик юнита одним кликом): показывает галочку на топике */
+  onPickMany,
+  /** Массовое удаление уже добавленных слов топика (галочка топика снята) */
+  onUnpickMany,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -79,6 +101,8 @@ export function VocabularyPickerDialog({
   onUnpick?: (entry: VocabularyEntryDto) => void
   pendingWords?: string[]
   onDictionaryChanged?: () => void
+  onPickMany?: (entries: VocabularyEntryDto[]) => void
+  onUnpickMany?: (entries: VocabularyEntryDto[]) => void
 }) {
   const labels = containerLabels ?? { acc: 'блок', prep: 'блоке' }
   const [words, setWords] = useState<VocabularyEntryDto[] | null>(null)
@@ -90,6 +114,9 @@ export function VocabularyPickerDialog({
   const [editing, setEditing] = useState<VocabularyEntryDto | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<VocabularyEntryDto | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // ── Топики юнитов курса: слова группируются по юнитам, топик сворачивается ──
+  const [unitTopics, setUnitTopics] = useState<UnitTopic[] | null>(null)
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const { toast } = useToast()
   // Кто перед нами: владелец (god) кладёт слова в основную папку словаря,
   // обычный игрок обязан назвать свою — сервер подпишет её его логином
@@ -107,6 +134,7 @@ export function VocabularyPickerDialog({
     setEditing(null)
     setDeleteTarget(null)
     setLoadError('')
+    setCollapsed(new Set())
     api
       .getVocabulary('', language ?? '')
       .then((res) => setWords(res.words))
@@ -115,6 +143,91 @@ export function VocabularyPickerDialog({
         setWords([])
       })
   }, [open, language])
+
+  // ── Топики: по языку находим курс, берём его юниты со словами ──
+  // Соответствие «термин → юнит» позволит собрать слова словаря в группы-топики.
+  // Ошибка загрузки не страшна: показываем плоский список, как раньше.
+  useEffect(() => {
+    if (!open || !language) {
+      setUnitTopics(null)
+      return
+    }
+    let alive = true
+    api
+      .getCourses()
+      .then((res) => {
+        const course = res.courses.find((c) => langFromSpeechLang(c.speechLang) === language)
+        if (!alive) return
+        if (!course) {
+          setUnitTopics(null)
+          return
+        }
+        return api
+          .getCourseWords(course.id)
+          .then((data) => {
+            if (!alive) return
+            const topics: UnitTopic[] = data.units.map((u) => ({
+              id: u.id,
+              title: u.title,
+              subtitle: u.subtitle,
+              terms: new Set(
+                u.words.map((w) => w.term.trim().toLowerCase()).filter(Boolean),
+              ),
+            }))
+            setUnitTopics(topics.length > 0 ? topics : null)
+          })
+          .catch(() => {
+            if (alive) setUnitTopics(null)
+          })
+      })
+      .catch(() => {
+        if (alive) setUnitTopics(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [open, language])
+
+  /** Термин слова → топик юнита (сверка без учёта регистра) */
+  const termToUnit = useMemo(() => {
+    const map = new Map<string, UnitTopic>()
+    if (unitTopics) {
+      for (const topic of unitTopics) {
+        for (const term of topic.terms) {
+          if (!map.has(term)) map.set(term, topic)
+        }
+      }
+    }
+    return map
+  }, [unitTopics])
+
+  /** Группировка слов по топикам юнитов; null — показываем плоский список */
+  const grouped = useMemo(() => {
+    if (!words || !unitTopics) return null
+    const byUnit = new Map<string, VocabularyEntryDto[]>()
+    const loose: VocabularyEntryDto[] = []
+    for (const w of words) {
+      const topic = termToUnit.get(w.word.trim().toLowerCase())
+      if (topic) {
+        const arr = byUnit.get(topic.id) ?? []
+        arr.push(w)
+        byUnit.set(topic.id, arr)
+      } else {
+        loose.push(w)
+      }
+    }
+    const sections = unitTopics
+      .map((topic) => ({
+        topic,
+        words: (byUnit.get(topic.id) ?? []).sort((a, b) => a.word.localeCompare(b.word, 'ru')),
+      }))
+      // Топик без слов словаря не занимает места
+      .filter((s) => s.words.length > 0)
+    return {
+      sections,
+      loose: loose.sort((a, b) => a.word.localeCompare(b.word, 'ru')),
+    }
+  }, [words, unitTopics, termToUnit])
 
   // Поиск без учёта регистра по слову и переводу
   const filtered = useMemo(() => {
@@ -137,6 +250,32 @@ export function VocabularyPickerDialog({
     (w: VocabularyEntryDto) => (pendingWords ?? []).some((p) => p.trim().toLowerCase() === w.word.trim().toLowerCase()),
     [pendingWords],
   )
+
+  const toggleCollapsed = (key: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  /** Топик одним кликом: если выбран не весь — добавляем недостающие,
+   *  если выбран весь — снимаем (убираем из колоды/блока) */
+  const toggleUnitWords = (sectionWords: VocabularyEntryDto[]) => {
+    const picked = sectionWords.filter((w) => isPicked(w))
+    const allPicked = picked.length === sectionWords.length
+    if (allPicked) {
+      if (!onUnpickMany) return // контейнер не умеет снимать — ничего не делаем
+      if (sectionWords.some((w) => isPending(w))) return // запросы ещё летят
+      onUnpickMany(picked)
+    } else {
+      if (!onPickMany) return
+      const fresh = sectionWords.filter((w) => !isPicked(w) && !isPending(w))
+      if (fresh.length === 0) return
+      onPickMany(fresh)
+    }
+  }
 
   const pick = (entry: VocabularyEntryDto) => {
     if (isPending(entry)) return // запрос уже летит — не дублируем
@@ -257,6 +396,140 @@ export function VocabularyPickerDialog({
 
   const formMode = editing ? 'edit' : 'create'
 
+  // ── Строка слова: общая для плоского списка и топиков ──
+  const renderWordRow = (w: VocabularyEntryDto) => {
+    const picked = isPicked(w)
+    const pending = isPending(w)
+    return (
+      <div
+        key={w.id}
+        className={`flex w-full items-center gap-1 rounded-2xl border p-2.5 transition ${
+          picked
+            ? 'border-[#A7E8DC] bg-[#E6F7F4]/60'
+            : 'border-[#EFECE6] bg-white hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60'
+        }`}
+      >
+        {/* Тап по слову — добавить/убрать (отдельная кнопка, чтобы
+            карандаш и корзина не оказались ВНУТРИ кнопки) */}
+        <button
+          type="button"
+          onClick={() => pick(w)}
+          className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          aria-label={picked ? `Убрать слово ${w.word}` : `Добавить слово ${w.word}`}
+        >
+          {w.imageThumbUrl || w.imageUrl ? (
+            <img src={w.imageThumbUrl || w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
+          ) : (
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
+              {w.word.slice(0, 1).toUpperCase() || '•'}
+            </span>
+          )}
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-baseline gap-x-2">
+              <span className="text-[15px] font-black text-gray-900">{w.word}</span>
+              {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
+            </span>
+            <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
+            {/* Папка игрока: сразу видно, кто и куда добавил слово */}
+            {w.folder && (
+              <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#A16207]">
+                <Folder className="h-3 w-3 shrink-0" aria-hidden />
+                <span className="truncate">{w.folder}</span>
+              </span>
+            )}
+          </span>
+        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {w.audioUrl && (
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
+              <Music className="h-4 w-4" aria-hidden />
+            </span>
+          )}
+          {/* Владелец правит и удаляет слова прямо из общего списка */}
+          {isGod && (
+            <>
+              <button
+                type="button"
+                onClick={() => setEditing(w)}
+                aria-label={`Править слово ${w.word}`}
+                title="Править слово"
+                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-[#E6F7F4] hover:text-[#009682]"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(w)}
+                aria-label={`Удалить слово ${w.word}`}
+                title="Удалить из словаря"
+                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+          {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" aria-hidden />}
+          {picked && !pending && (
+            <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
+              {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // ── Секция топика: шапка (шеврон-сворачивание + галочка «весь юнит») + слова ──
+  const renderTopicSection = (key: string, title: string, subtitle: string, sectionWords: VocabularyEntryDto[]) => {
+    const isCollapsed = collapsed.has(key)
+    const total = sectionWords.length
+    const pickedCount = sectionWords.filter((w) => isPicked(w)).length
+    const checkState = pickedCount === 0 ? false : pickedCount === total ? true : 'indeterminate'
+    return (
+      <section key={key} className="overflow-hidden rounded-2xl border border-[#EFECE6] bg-[#FAF6EC]/40">
+        <div className="flex items-center gap-1 px-1.5 py-1.5">
+          <button
+            type="button"
+            onClick={() => toggleCollapsed(key)}
+            aria-expanded={!isCollapsed}
+            aria-label={isCollapsed ? `Развернуть топик ${title}` : `Свернуть топик ${title}`}
+            title={isCollapsed ? 'Развернуть' : 'Свернуть — не занимает места'}
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-gray-400 transition hover:bg-[#E6F7F4] hover:text-[#009682]"
+          >
+            {isCollapsed ? <ChevronRight className="h-4 w-4" aria-hidden /> : <ChevronDown className="h-4 w-4" aria-hidden />}
+          </button>
+          {onPickMany && (
+            <Checkbox
+              checked={checkState}
+              onCheckedChange={() => toggleUnitWords(sectionWords)}
+              className="shrink-0"
+              aria-label={`Выбрать весь топик «${title}»`}
+              title={pickedCount === total ? 'Убрать все слова топика' : 'Добавить все слова топика'}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => toggleCollapsed(key)}
+            className="flex min-w-0 flex-1 items-center gap-2 py-0.5 text-left"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-black text-gray-900">{title}</span>
+              {subtitle && <span className="block truncate text-[11px] italic text-gray-400">{subtitle}</span>}
+            </span>
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                pickedCount > 0 ? 'bg-[#E6F7F4] text-[#009682]' : 'bg-white text-gray-400'
+              }`}
+            >
+              {onPickMany ? `${pickedCount}/${total}` : `${total} слов`}
+            </span>
+          </button>
+        </div>
+        {!isCollapsed && <div className="space-y-1 px-1.5 pb-1.5">{sectionWords.map(renderWordRow)}</div>}
+      </section>
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92vh] overflow-hidden rounded-3xl border-[#EFECE6] p-0 sm:max-w-lg">
@@ -302,7 +575,10 @@ export function VocabularyPickerDialog({
                 busy={saving}
                 submitLabel={editing ? 'Сохранить изменения' : 'Сохранить и добавить в урок'}
                 fixedLanguage={language}
-                enableSmartEnrich={!editing}
+                // Автозаполнение и при создании, и при правке: в правке сервер
+                // дозаполняет только пустые поля (перевод/MP3/картинка/транскрипция)
+                enableSmartEnrich
+                existingId={editing?.id}
                 showFolderField={!isGod && !editing}
                 onSubmit={(data) => void (editing ? saveEdit(data) : createAndPick(data))}
                 onCancel={() => {
@@ -326,7 +602,7 @@ export function VocabularyPickerDialog({
                 />
               </div>
 
-              {/* Результаты */}
+              {/* Результаты: топики юнитов (без поиска) или плоский список */}
               <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3">
                 {words === null ? (
                   <div className="grid place-items-center py-10 text-[#00B49D]">
@@ -352,88 +628,21 @@ export function VocabularyPickerDialog({
                       <Plus className="h-3.5 w-3.5" /> Создать новое слово
                     </button>
                   </div>
+                ) : !query && grouped && (grouped.sections.length > 0 || grouped.loose.length > 0) ? (
+                  <>
+                    {grouped.sections.map((s) =>
+                      renderTopicSection(s.topic.id, s.topic.title, s.topic.subtitle, s.words),
+                    )}
+                    {grouped.loose.length > 0 &&
+                      renderTopicSection(
+                        '__loose__',
+                        'Другие слова',
+                        'не входят в юниты курса',
+                        grouped.loose,
+                      )}
+                  </>
                 ) : (
-                  filtered.map((w) => {
-                    const picked = isPicked(w)
-                    const pending = isPending(w)
-                    return (
-                      <div
-                        key={w.id}
-                        className={`flex w-full items-center gap-1 rounded-2xl border p-3 transition ${
-                          picked
-                            ? 'border-[#A7E8DC] bg-[#E6F7F4]/60'
-                            : 'border-[#EFECE6] bg-white hover:border-[#00B49D]/50 hover:bg-[#FAF6EC]/60'
-                        }`}
-                      >
-                        {/* Тап по слову — добавить/убрать (отдельная кнопка, чтобы
-                            карандаш и корзина не оказались ВНУТРИ кнопки) */}
-                        <button
-                          type="button"
-                          onClick={() => pick(w)}
-                          className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                          aria-label={picked ? `Убрать слово ${w.word}` : `Добавить слово ${w.word}`}
-                        >
-                          {w.imageThumbUrl || w.imageUrl ? (
-                            <img src={w.imageThumbUrl || w.imageUrl} alt={w.word} className="h-10 w-10 shrink-0 rounded-xl border border-[#EFECE6] object-cover" />
-                          ) : (
-                            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#E6F7F4] font-black text-[#009682]">
-                              {w.word.slice(0, 1).toUpperCase() || '•'}
-                            </span>
-                          )}
-                          <span className="min-w-0 flex-1">
-                            <span className="flex flex-wrap items-baseline gap-x-2">
-                              <span className="text-[15px] font-black text-gray-900">{w.word}</span>
-                              {w.transcription && <span className="font-mono text-xs text-gray-400">[{w.transcription}]</span>}
-                            </span>
-                            <span className="block truncate text-sm text-gray-500">{w.translation || 'без перевода'}</span>
-                            {/* Папка игрока: сразу видно, кто и куда добавил слово */}
-                            {w.folder && (
-                              <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#A16207]">
-                                <Folder className="h-3 w-3 shrink-0" aria-hidden />
-                                <span className="truncate">{w.folder}</span>
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          {w.audioUrl && (
-                            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-teal-50 text-teal-600" title="Аудио есть в словаре">
-                              <Music className="h-4 w-4" aria-hidden />
-                            </span>
-                          )}
-                          {/* Владелец правит и удаляет слова прямо из общего списка */}
-                          {isGod && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => setEditing(w)}
-                                aria-label={`Править слово ${w.word}`}
-                                title="Править слово"
-                                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-[#E6F7F4] hover:text-[#009682]"
-                              >
-                                <Pencil className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeleteTarget(w)}
-                                aria-label={`Удалить слово ${w.word}`}
-                                title="Удалить из словаря"
-                                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </>
-                          )}
-                          {pending && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" aria-hidden />}
-                          {picked && !pending && (
-                            <span className="shrink-0 rounded-full bg-[#00B49D] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-white">
-                              {labels.acc === 'колоду' ? 'в колоде' : 'в блоке'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })
+                  filtered.map(renderWordRow)
                 )}
               </div>
 

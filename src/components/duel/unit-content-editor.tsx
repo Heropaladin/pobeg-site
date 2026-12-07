@@ -709,6 +709,31 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
     })
   }
 
+  /** Массовый выбор в пикере (топик юнита одним кликом): все выбранные слова
+   *  блока append'ятся ОДНИМ обновлением — без устаревших замыканий по state */
+  const pickManyWords = (entries: VocabularyEntryDto[]) => {
+    const existing = new Set(block.words.map((w) => w.word.trim().toLowerCase()))
+    const fresh = entries.filter(
+      (e) => e.word.trim() && !existing.has(e.word.trim().toLowerCase()),
+    )
+    if (fresh.length === 0) return
+    onUpdate({
+      ...block,
+      words: [
+        ...block.words,
+        ...fresh.map((entry) => ({
+          id: uid('w'),
+          word: entry.word,
+          transcription: entry.transcription,
+          translation: entry.translation,
+          example: '',
+          imageUrl: entry.imageUrl,
+          audioUrl: entry.audioUrl,
+        })),
+      ],
+    })
+  }
+
   // Синхронизация карточки с глобальным словарём: учитель поправил слово на
   // странице «Словарь курса» — карточка перечитывает перевод/транскрипцию/медиа.
   // Данные берём СВЕЖИЕ с сервера (не из снапшота на монтировании), локальный
@@ -867,6 +892,8 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
         }}
         pickedWords={block.words.map((w) => w.word)}
         onPick={pickWord}
+        // Топики юнитов: галочка топика кладёт все слова юнита в блок разом
+        onPickMany={pickManyWords}
       />
     </div>
   )

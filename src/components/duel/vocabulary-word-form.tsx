@@ -94,8 +94,13 @@ export function WordForm({
   onSubmit,
   onCancel,
   fixedLanguage,
-  /** Кнопка «Заполнить автоматически» (Smart Enrich из /api/vocabulary/auto-enrich) */
+  /** Кнопка «Заполнить автоматически» (Smart Enrich из /api/vocabulary/auto-enrich).
+   *  Работает и при СОЗДАНИИ слова, и при ПРАВКЕ: в правке сервер собирает только
+   *  пустые поля (перевод/транскрипция/MP3/картинка), заполненные не трогает */
   enableSmartEnrich = false,
+  /** id существующей записи словаря: в режиме правки передаётся в auto-enrich,
+   *  чтобы сервер разрешил дозаполнение слова, которое уже лежит в словаре */
+  existingId,
   /** Поле «Папка для ваших слов» — только в режиме игрока (см. showFolderField) */
   showFolderField = false,
 }: {
@@ -108,6 +113,8 @@ export function WordForm({
   /** Язык фиксирован контекстом (модалка в редакторе курса): селектор скрыт, слово сохранится с этим языком */
   fixedLanguage?: string
   enableSmartEnrich?: boolean
+  /** id существующей записи словаря (режим правки): сервер дозаполняет только пустые поля */
+  existingId?: string
   /** Показать поле «Папка для ваших слов» (режим игрока): слово уедет в папку с подписью автора */
   showFolderField?: boolean
 }) {
@@ -167,7 +174,8 @@ export function WordForm({
 
   // Smart Enrich: по введённому слову сервер сам находит перевод, транскрипцию,
   // озвучку и картинку (Free Dictionary → Wikipedia/Викисловарь → Edge TTS →
-  // z-ai, картинка из Pixabay) и заливает их в поля формы.
+  // z-ai, картинка из Pixabay) и заливает их в поля формы. В правке (existingId)
+  // сервер сливает результат с существующей карточкой: заполненные поля целы.
   const runSmartEnrich = async () => {
     const w = word.trim()
     if (!w) {
@@ -181,17 +189,21 @@ export function WordForm({
     }
     setEnriching(true)
     try {
-      const res = await api.autoEnrichWord(w, lang, transcriptionLang)
-      setTranslation(res.word.translation)
-      setTranscription(res.word.transcription)
-      setAudioUrl(res.word.audioUrl)
-      setImageUrl(res.word.imageUrl)
-      setImageThumbUrl(res.word.imageThumbUrl ?? '')
+      const res = await api.autoEnrichWord(w, lang, transcriptionLang, existingId)
+      // Пустые значения из ответа поля не затирают: то, что сервер не нашёл,
+      // не должно стереть то, что уже вписано в форму вручную
+      if (res.word.translation) setTranslation(res.word.translation)
+      if (res.word.transcription) setTranscription(res.word.transcription)
+      if (res.word.audioUrl) setAudioUrl(res.word.audioUrl)
+      if (res.word.imageUrl) {
+        setImageUrl(res.word.imageUrl)
+        setImageThumbUrl(res.word.imageThumbUrl ?? '')
+      }
       if (res.word.language) setLanguage(res.word.language)
       toast(
         res.warnings.length
           ? { title: 'Слово собрано, есть оговорки', description: res.warnings.join(' ') }
-          : { title: 'Слово собрано', description: 'Проверьте поля и сохраните слово в словарь.' },
+          : { title: existingId ? 'Недостающие поля заполнены' : 'Слово собрано', description: existingId ? 'Заполненные поля не тронуты — проверьте и сохраните.' : 'Проверьте поля и сохраните слово в словарь.' },
       )
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось собрать слово', variant: 'destructive' })
@@ -244,12 +256,15 @@ export function WordForm({
         </div>
       </div>
 
-      {/* Smart Enrich: авто-сбор перевода/транскрипции/MP3/картинки по введённому слову */}
+      {/* Smart Enrich: авто-сбор перевода/транскрипции/MP3/картинки — работает
+          и при правке: сервер дозаполняет только пустые поля */}
       {enableSmartEnrich && (
         <div className="space-y-2">
           {/* Выбор языка транскрипции: практическая русская или международная IPA */}
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#EFECE6] bg-white/70 px-3 py-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Язык транскрипции</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
+              {existingId ? 'Дозаполнить пустые поля' : 'Язык транскрипции'}
+            </span>
             <div className="ml-auto flex gap-1.5">
               <button
                 type="button"
@@ -283,11 +298,11 @@ export function WordForm({
             type="button"
             onClick={() => void runSmartEnrich()}
             disabled={enriching || busy || audioBusy || imageBusy}
-            title="Найти перевод, транскрипцию, MP3 и картинку автоматически"
+            title={existingId ? 'Найти и добавить недостающее: перевод, транскрипцию, MP3 и картинку' : 'Найти перевод, транскрипцию, MP3 и картинку автоматически'}
             className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#A7E8DC] bg-[#E6F7F4]/70 px-3 py-2.5 text-sm font-bold text-[#009682] transition hover:bg-[#D9F2EC] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {enriching ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Sparkles className="h-4 w-4" aria-hidden />}
-            {enriching ? 'Собираем перевод, озвучку и картинку…' : 'Заполнить автоматически'}
+            {enriching ? 'Собираем перевод, озвучку и картинку…' : existingId ? 'Дозаполнить автоматически' : 'Заполнить автоматически'}
           </button>
         </div>
       )}

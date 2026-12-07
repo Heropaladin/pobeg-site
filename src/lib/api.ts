@@ -246,11 +246,13 @@ export const api = {
   // медиа в Supabase Storage и возвращает готовую карточку на проверку.
   // Сохранение в словарь — отдельный createVocabularyWord (дубликат-чек там).
   // transcriptionLang: 'ru' — русская практическая («о́-ла»), 'en' — IPA.
+  // existingId — ДОЗАПОЛНЕНИЕ уже лежащего в словаре слова (правка карточки):
+  // сервер собирает только пустые поля, заполненные не трогает.
   // Конвейер длинный (LLM + словари + TTS + скачивание картинок) — таймаут 3 минуты.
-  autoEnrichWord: (word: string, lang: string, transcriptionLang: 'ru' | 'en' = 'ru') =>
+  autoEnrichWord: (word: string, lang: string, transcriptionLang: 'ru' | 'en' = 'ru', existingId?: string) =>
     json<SmartEnrichResult>('/api/vocabulary/auto-enrich', {
       method: 'POST',
-      body: JSON.stringify({ word, lang, transcriptionLang }),
+      body: JSON.stringify({ word, lang, transcriptionLang, existingId: existingId || undefined }),
     }, { timeoutMs: 180_000 }),
 
   // ─── ГалИНКИ: колоды и интервальное повторение (SRS) ──────────────────────
@@ -285,6 +287,13 @@ export const api = {
   deleteDeckItem: (deckId: string, itemId: string, playerId: string) =>
     json<{ ok: boolean }>(
       `/api/decks/${encodeURIComponent(deckId)}/items?playerId=${encodeURIComponent(playerId)}&itemId=${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
+    ),
+
+  // Массовое удаление слов из колоды (топик юнита убрали одним кликом в пикере)
+  deleteDeckItemsByVocabulary: (deckId: string, playerId: string, vocabularyIds: string[]) =>
+    json<{ ok: boolean; removed: number }>(
+      `/api/decks/${encodeURIComponent(deckId)}/items?playerId=${encodeURIComponent(playerId)}&vocabularyIds=${encodeURIComponent(vocabularyIds.join(','))}`,
       { method: 'DELETE' },
     ),
 

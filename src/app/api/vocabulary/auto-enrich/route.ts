@@ -597,8 +597,12 @@ function normalizeWord(raw: unknown): string {
 
 export async function POST(req: NextRequest) {
   // Эндпоинт открыт всем игрокам: в БД он ничего не пишет, а медиа сохраняются
-  // только для новых слов (дубликат отсекается ниже 409 ещё до скачивания) —
-  // перезаписать чужие файлы через этот роут нельзя.
+  // по пути из слова (upsert) — перезаписать чужие файлы через этот роут нельзя.
+  //
+  // ДОЗАПОЛНЕНИЕ СУЩЕСТВУЮЩЕГО СЛОВА (правка карточки): с existingId роут
+  // разрешает работу с уже лежащим в словаре словом и собирает ТОЛЬКО пустые
+  // поля (перевод, транскрипция, MP3, картинка) — заполненное не трогаем,
+  // чтобы автосборка не затёрла ручную озвучку или правку учителя.
   try {
     const body = (await req.json()) as Record<string, unknown>
     const word = normalizeWord(body.word)
@@ -607,6 +611,8 @@ export async function POST(req: NextRequest) {
     const lang = /[а-яё]/i.test(word) ? 'ru' : normalizeLang(body.lang)
     // Язык транскрипции: 'ru' — русская практическая («ó-ла»), 'en' — IPA
     const transcriptionLang = body.transcriptionLang === 'en' ? 'en' : 'ru'
+    // id существующей записи: правка карточки — собираем только недостающее
+    const existingId = String(body.existingId ?? '').trim()
     if (!word) {
       return NextResponse.json({ error: 'Введите слово' }, { status: 400 })
     }
@@ -614,17 +620,27 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Укажите язык слова (например en или es)' }, { status: 400 })
     }
 
-    // Дубликат: карточка должна быть одна — если слово уже в словаре, нет смысла
-    // заново собирать медиа (POST /api/vocabulary всё равно отклонит 409)
-    const existing = await db.vocabulary.findFirst({
-      where: { word: { equals: word, mode: 'insensitive' } },
-    })
-    if (existing) {
+    // Существующее слово: для правки по id — берём его поля как основу;
+    // без id (новое слово) — просто проверяем дубликат по термину
+    const existing = existingId
+      ? await db.vocabulary.findUnique({ where: { id: existingId } })
+      : await db.vocabulary.findFirst({
+          where: { word: { equals: word, mode: 'insensitive' } },
+        })
+    if (existingId && !existing) {
+      return NextResponse.json({ error: 'Слово не найдено — обновите список' }, { status: 404 })
+    }
+    if (existing && !existingId) {
       return NextResponse.json(
         { error: `Слово «${existing.word}» уже есть в словаре`, word: existing },
         { status: 409 },
       )
     }
+    // Что уже заполнено у существующей записи — эти поля НЕ пересобираем
+    const hasTranslation = Boolean(existing?.translation?.trim())
+    const hasTranscription = Boolean(existing?.transcription?.trim())
+    const hasAudio = Boolean(existing?.audioUrl?.trim())
+    const hasImage = Boolean(existing?.imageUrl?.trim())
 
     const warnings: string[] = []
     const langName =
@@ -636,158 +652,182 @@ export async function POST(req: NextRequest) {
     const bare = stripArticle(word, lang)
 
     // ── Шаг 1: Free Dictionary API (только en — другие языки он не знает) ──
-    const dict =
-      lang === 'en'
-        ? await fetchDictionary(bare, lang)
-        : { status: 'unreachable' as const, phonetic: '', audioUrl: '', definition: '' }
-    if (dict.status === 'not_found' && bare === word) {
+    // Для правки существующего слова словарь нужен, только если не хватает
+    // транскрипции, озвучки или перевода-фолбэка (en) — иначе не тратим сеть
+    const needDict =
+      !existing ||
+      !hasTranscription ||
+      (lang === 'en' && (!hasAudio || !hasTranslation))
+    const dict = needDict && lang === 'en'
+      ? await fetchDictionary(bare, lang)
+      : { status: 'unreachable' as const, phonetic: '', audioUrl: '', definition: '' }
+    if (dict.status === 'not_found' && bare === word && !existing) {
       // 404 на точном вводе (без отрезания артикля) — слова точно нет в словаре;
-      // если артикль был отрезан, не отвергаем — пусть дальше работают wiki-источники
+      // если артикль был отрезан, не отвергаем — пусть дальше работают wiki-источники.
+      // Существующему слову словарный 404 не приговор: дозаполняем вики-источниками
       return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
     }
 
     // ── Шаг 2: перевод + транскрипция (LLM → Wikimedia → переводчики) ──
+    // У существующего слова пропускаем сбор уже заполненных полей (быстрее и
+    // безопаснее: ничего из рук учителя автосборка не подменяет)
     let translation = ''
     let translationSource = ''
-    const llm = await llmTranslate(word, lang, langName, dict.definition, transcriptionLang)
-    if (llm && !llm.found) {
-      // LLM не признал слово реальным — для en сюда попадаем редко (404 ловится выше)
-      return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
-    }
-    if (llm?.translation) {
-      translation = llm.translation
-      translationSource = 'llm'
-    }
-
-    // Вики-текст статьи en.Викисловаря — ОДИН запрос на слово, дальше из него
-    // достаются и глосса, и IPA (кэш на запрос: меньше вызовов — меньше 429)
-    const wikitext = await fetchWikitext(bare)
-
-    // Шаг 2a: веб-источники перевода. LLM недоступен (Render) или вернул пусто.
-    // 1) ru.Викисловарь — первое «Значение» секции языка («sol» → «солнце»,
-    //    «jirafa» → «жираф» — словарная точность, без «не той» статьи Википедии);
-    // 2) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
-    // 3) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
-    // 4) переводчики без ключей (MyMemory → Google gtx) — уже по фразе целиком
-    if (!translation) {
-      const ru = await ruWiktionaryRu(bare, lang)
-      if (ru && ru.toLowerCase() !== word.toLowerCase()) {
-        translation = ru
-        translationSource = 'ru-wiktionary'
+    let transcription = ''
+    if (existing && hasTranslation && hasTranscription) {
+      // Оба поля на месте — шаг 2 целиком не нужен
+    } else {
+      const llm = await llmTranslate(word, lang, langName, dict.definition, transcriptionLang)
+      if (llm && !llm.found) {
+        // LLM не признал слово реальным — для en сюда попадаем редко (404 ловится выше)
+        return NextResponse.json({ error: WORD_NOT_FOUND }, { status: 422 })
       }
-    }
-    if (!translation && lang !== 'en') {
-      const gloss = wiktionaryGloss(wikitext, lang)
-      if (gloss) {
-        const ru = await wikiRuTitle(gloss)
+      if (llm?.translation) {
+        translation = llm.translation
+        translationSource = 'llm'
+      }
+
+      // Вики-текст статьи en.Викисловаря — ОДИН запрос на слово, дальше из него
+      // достаются и глосса, и IPA (кэш на запрос: меньше вызовов — меньше 429)
+      const wikitext = await fetchWikitext(bare)
+
+      // Шаг 2a: веб-источники перевода. LLM недоступен (Render) или вернул пусто.
+      // 1) ru.Викисловарь — первое «Значение» секции языка («sol» → «солнце»,
+      //    «jirafa» → «жираф» — словарная точность, без «не той» статьи Википедии);
+      // 2) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
+      // 3) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
+      // 4) переводчики без ключей (MyMemory → Google gtx) — уже по фразе целиком
+      if (!translation) {
+        const ru = await ruWiktionaryRu(bare, lang)
         if (ru && ru.toLowerCase() !== word.toLowerCase()) {
-          // не принимаем «перевод», совпавший с самим словом («солнце» → «Солнце»)
           translation = ru
-          translationSource = 'wiktionary'
+          translationSource = 'ru-wiktionary'
         }
       }
-    }
-    if (!translation) {
-      const ru = await wikiRuTitle(bare)
-      if (ru && ru.toLowerCase() !== word.toLowerCase()) {
-        translation = ru
-        translationSource = 'wikipedia'
+      if (!translation && lang !== 'en') {
+        const gloss = wiktionaryGloss(wikitext, lang)
+        if (gloss) {
+          const ru = await wikiRuTitle(gloss)
+          if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+            // не принимаем «перевод», совпавший с самим словом («солнце» → «Солнце»)
+            translation = ru
+            translationSource = 'wiktionary'
+          }
+        }
       }
-    }
-    if (!translation) {
-      const web = await webTranslate(word, lang)
-      if (web) {
-        translation = web.text
-        translationSource = web.source
+      if (!translation) {
+        const ru = await wikiRuTitle(bare)
+        if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+          translation = ru
+          translationSource = 'wikipedia'
+        }
       }
-    }
-    if (!translation && dict.definition) {
-      translation = dict.definition.slice(0, 300)
-      translationSource = 'dictionary'
-      warnings.push('Переводчики недоступны — подставлено английское определение, поправьте вручную')
-    }
-    if (!translation) {
-      warnings.push('Перевод получить не удалось — заполните поле вручную')
-    }
+      if (!translation) {
+        const web = await webTranslate(word, lang)
+        if (web) {
+          translation = web.text
+          translationSource = web.source
+        }
+      }
+      if (!translation && dict.definition) {
+        translation = dict.definition.slice(0, 300)
+        translationSource = 'dictionary'
+        warnings.push('Переводчики недоступны — подставлено английское определение, поправьте вручную')
+      }
+      if (!translation && !hasTranslation) {
+        warnings.push('Перевод получить не удалось — заполните поле вручную')
+      }
 
-    // ── Шаг 2b: транскрипция в выбранном игроком стиле ──
-    // LLM вернул уже в нужном стиле; дальше — детерминированные источники
-    let transcription = normalizeTranscription(llm?.transcription ?? '')
-    if (transcriptionLang === 'en') {
-      // Международная IPA: словарь (en) → локальный конвертер (es) → Викисловарь
-      if (!transcription && dict.phonetic) transcription = normalizeTranscription(dict.phonetic)
-      if (!transcription && lang === 'es') transcription = normalizeTranscription(spanishToIpa(bare))
-      if (!transcription && lang !== 'en' && lang !== 'es') {
-        transcription = normalizeTranscription(wiktionaryIpaFromWikitext(wikitext, lang) ?? '')
+      // ── Шаг 2b: транскрипция в выбранном игроком стиле ──
+      // LLM вернул уже в нужном стиле; дальше — детерминированные источники
+      transcription = normalizeTranscription(llm?.transcription ?? '')
+      if (transcriptionLang === 'en') {
+        // Международная IPA: словарь (en) → локальный конвертер (es) → Викисловарь
+        if (!transcription && dict.phonetic) transcription = normalizeTranscription(dict.phonetic)
+        if (!transcription && lang === 'es') transcription = normalizeTranscription(spanishToIpa(bare))
+        if (!transcription && lang !== 'en' && lang !== 'es') {
+          transcription = normalizeTranscription(wiktionaryIpaFromWikitext(wikitext, lang) ?? '')
+        }
+      } else {
+        // Русская практическая: LLM → локальный конвертер (es) → IPA → рус.
+        if (!transcription && lang === 'es') transcription = spanishToRuPractical(word)
+        if (!transcription && lang !== 'es' && lang !== 'ru') {
+          let ipa = dict.phonetic // фонетика английского словаря
+          if (!ipa) ipa = wiktionaryIpaFromWikitext(wikitext, lang) ?? ''
+          if (ipa) transcription = ipaToRuPractical(ipa)
+        }
       }
-    } else {
-      // Русская практическая: LLM → локальный конвертер (es) → IPA → рус.
-      if (!transcription && lang === 'es') transcription = spanishToRuPractical(word)
-      if (!transcription && lang !== 'es' && lang !== 'ru') {
-        let ipa = dict.phonetic // фонетика английского словаря
-        if (!ipa) ipa = wiktionaryIpaFromWikitext(wikitext, lang) ?? ''
-        if (ipa) transcription = ipaToRuPractical(ipa)
+      transcription = normalizeTranscription(transcription)
+      // LLM иногда игнорирует «русскими буквами» и возвращает IPA («wʊd» вместо
+      // «вуд») — конвертируем на месте, если в ответе нет кириллицы; заодно
+      // приводим ударение к акуту («библиоте'ка» → «библиоте́ка»)
+      if (transcriptionLang === 'ru' && transcription) {
+        if (!/[а-яё]/i.test(transcription)) {
+          const converted = ipaToRuPractical(transcription)
+          if (/[а-яё]/i.test(converted)) transcription = normalizeTranscription(converted)
+        }
+        if (/[а-яё]/i.test(transcription)) transcription = normalizeRuStress(transcription)
       }
-    }
-    transcription = normalizeTranscription(transcription)
-    // LLM иногда игнорирует «русскими буквами» и возвращает IPA («wʊd» вместо
-    // «вуд») — конвертируем на месте, если в ответе нет кириллицы; заодно
-    // приводим ударение к акуту («библиоте'ка» → «библиоте́ка»)
-    if (transcriptionLang === 'ru' && transcription) {
-      if (!/[а-яё]/i.test(transcription)) {
-        const converted = ipaToRuPractical(transcription)
-        if (/[а-яё]/i.test(converted)) transcription = normalizeTranscription(converted)
+      transcription = normalizeTranscription(transcription)
+      if (!transcription && !hasTranscription && lang !== 'ru') {
+        warnings.push('Транскрипцию получить не удалось — заполните поле вручную')
       }
-      if (/[а-яё]/i.test(transcription)) transcription = normalizeRuStress(transcription)
-    }
-    transcription = normalizeTranscription(transcription)
-    if (!transcription && lang !== 'ru') {
-      warnings.push('Транскрипцию получить не удалось — заполните поле вручную')
     }
 
     // ── Шаг 3: озвучка — словарь → Edge TTS (2 попытки) → Google TTS → z-ai ──
+    // У существующего слова с MP3 синтез не запускаем: сохранённая озвучка
+    // (в т.ч. загруженная вручную) ценнее автосинтеза
     let audioBuffer: { buffer: Buffer; contentType: string } | null = null
-    if (dict.audioUrl) audioBuffer = await downloadBinary(dict.audioUrl, MIN_AUDIO_BYTES)
-    let audioSource = audioBuffer ? 'dictionary' : ''
-    if (!audioBuffer) {
-      const synth = await edgeTts(word, lang)
-      if (synth) {
-        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
-        audioSource = 'edge-tts'
-      }
-    }
-    if (!audioBuffer) {
-      const synth = await googleTts(word, lang)
-      if (synth) {
-        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
-        audioSource = 'google-tts'
-      }
-    }
-    if (!audioBuffer) {
-      const synth = await aiTts(word)
-      if (synth) {
-        audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
-        audioSource = 'ai-tts'
-      }
-    }
+    let audioSource = ''
     let audioUrl = ''
-    if (audioBuffer) {
-      const saved = await saveVocabularyMedia({
-        buffer: audioBuffer.buffer,
-        word,
-        kind: 'audio',
-        ext: '.mp3',
-        contentType: audioBuffer.contentType || 'audio/mpeg',
-      })
-      audioUrl = saved.url
+    if (existing && hasAudio) {
+      audioUrl = existing.audioUrl
     } else {
-      warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
+      if (dict.audioUrl) audioBuffer = await downloadBinary(dict.audioUrl, MIN_AUDIO_BYTES)
+      audioSource = audioBuffer ? 'dictionary' : ''
+      if (!audioBuffer) {
+        const synth = await edgeTts(word, lang)
+        if (synth) {
+          audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+          audioSource = 'edge-tts'
+        }
+      }
+      if (!audioBuffer) {
+        const synth = await googleTts(word, lang)
+        if (synth) {
+          audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+          audioSource = 'google-tts'
+        }
+      }
+      if (!audioBuffer) {
+        const synth = await aiTts(word)
+        if (synth) {
+          audioBuffer = { buffer: synth, contentType: 'audio/mpeg' }
+          audioSource = 'ai-tts'
+        }
+      }
+      if (audioBuffer) {
+        const saved = await saveVocabularyMedia({
+          buffer: audioBuffer.buffer,
+          word,
+          kind: 'audio',
+          ext: '.mp3',
+          contentType: audioBuffer.contentType || 'audio/mpeg',
+        })
+        audioUrl = saved.url
+      } else {
+        warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
+      }
     }
 
     // ── Шаг 4: картинка из Pixabay → сжатие в display (≤15 КБ) + thumb (≤6 КБ) ──
+    // У существующего слова с картинкой Pixabay не трогаем — как и озвучку
     let imageUrl = ''
     let imageThumbUrl = ''
-    if (!process.env.PIXABAY_API_KEY) {
+    if (existing && hasImage) {
+      imageUrl = existing.imageUrl
+      imageThumbUrl = existing.imageThumbUrl
+    } else if (!process.env.PIXABAY_API_KEY) {
       warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
     } else {
       const photo = await pixabayPhoto(bare, lang)
@@ -831,8 +871,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Ответ — уже СЛИТЫЕ поля: существующие значения сохранены, новые добавлены
     return NextResponse.json({
-      word: { word, translation, transcription, audioUrl, imageUrl, imageThumbUrl, language: lang },
+      word: {
+        word: existing?.word ?? word,
+        translation: existing && hasTranslation ? existing.translation : translation,
+        transcription: existing && hasTranscription ? existing.transcription : transcription,
+        audioUrl,
+        imageUrl,
+        imageThumbUrl,
+        language: existing?.language || lang,
+      },
       warnings,
       meta: {
         audioSource,

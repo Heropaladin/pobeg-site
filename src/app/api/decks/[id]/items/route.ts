@@ -41,11 +41,21 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   try {
     const playerId = req.nextUrl.searchParams.get('playerId')?.trim()
     const itemId = req.nextUrl.searchParams.get('itemId')?.trim()
+    // Массовое удаление (топик юнита одним кликом): vocabularyIds=,id,id
+    const vocabularyIdsRaw = req.nextUrl.searchParams.get('vocabularyIds')?.trim() ?? ''
     const { id } = await params
     if (!playerId) return NextResponse.json({ error: 'Укажите playerId' }, { status: 400 })
-    if (!itemId) return NextResponse.json({ error: 'Укажите itemId' }, { status: 400 })
     const deck = await db.deck.findFirst({ where: { id, userId: playerId }, select: { id: true } })
     if (!deck) return NextResponse.json({ error: 'Колода не найдена' }, { status: 404 })
+
+    if (vocabularyIdsRaw) {
+      const vocabularyIds = [...new Set(vocabularyIdsRaw.split(',').map((v) => v.trim()).filter(Boolean))].slice(0, 300)
+      if (vocabularyIds.length === 0) return NextResponse.json({ error: 'Укажите слова' }, { status: 400 })
+      const result = await db.deckItem.deleteMany({ where: { deckId: id, vocabularyId: { in: vocabularyIds } } })
+      return NextResponse.json({ ok: true, removed: result.count })
+    }
+
+    if (!itemId) return NextResponse.json({ error: 'Укажите itemId' }, { status: 400 })
     await db.deckItem.deleteMany({ where: { id: itemId, deckId: id } })
     return NextResponse.json({ ok: true })
   } catch {
