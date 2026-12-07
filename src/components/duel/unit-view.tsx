@@ -124,12 +124,14 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
-      <button onClick={onBack} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
+      <button onClick={onBack} className="mb-2 text-sm font-bold text-gray-400 hover:text-teal-600">
         ← К юнитам
       </button>
-      <div className="mb-4 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
-        <div className="flex items-center gap-3">
-          <span className="text-3xl" aria-hidden>
+      {/* Компактная шапка юнита: раньше пилюля занимала пол-экрана (p-4, emoji 3xl,
+          title-xl) — теперь одна аккуратная строка, место остаётся уроку */}
+      <div className="mb-2.5 rounded-2xl border border-orange-100 bg-white px-3.5 py-2.5 shadow-sm">
+        <div className="flex items-center gap-2.5">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-orange-50 text-lg" aria-hidden>
             {unit.course.emoji}
           </span>
           <div className="min-w-0 flex-1">
@@ -138,7 +140,7 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
                 <Input
                   value={metaForm.title}
                   onChange={(e) => setMetaForm({ ...metaForm, title: e.target.value })}
-                  className="h-10 rounded-2xl font-black text-gray-900"
+                  className="h-9 rounded-2xl font-black text-gray-900"
                   aria-label="Название юнита"
                 />
                 <Input
@@ -159,8 +161,8 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
               </div>
             ) : (
               <>
-                <h1 className="truncate text-xl font-black text-gray-900">{unit.title}</h1>
-                {unit.subtitle && <p className="truncate text-sm italic text-gray-400">{unit.subtitle}</p>}
+                <h1 className="truncate text-sm font-black text-gray-900 sm:text-base">{unit.title}</h1>
+                {unit.subtitle && <p className="truncate text-xs italic text-gray-400">{unit.subtitle}</p>}
               </>
             )}
           </div>
@@ -186,18 +188,18 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
           else setTab(v)
         }}
       >
-        <TabsList className={`mb-4 grid h-12 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-3' : 'grid-cols-1'}`}>
-          <TabsTrigger value="lesson" className="rounded-xl font-black data-[state=active]:bg-white">
+        <TabsList className={`mb-3 grid h-10 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-3' : 'grid-cols-1'}`}>
+          <TabsTrigger value="lesson" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
             📘 Урок
           </TabsTrigger>
           {/* Редактор — только владельцу (аккаунт Li): правки контента закрыты другим игрокам */}
           {isGodAccountUser && (
-            <TabsTrigger value="editor" className="rounded-xl font-black data-[state=active]:bg-white">
+            <TabsTrigger value="editor" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
               🛠 Редактор
             </TabsTrigger>
           )}
           {isGodAccountUser && (
-            <TabsTrigger value="questions" className="rounded-xl font-black data-[state=active]:bg-white">
+            <TabsTrigger value="questions" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
               ❓ Вопросы
             </TabsTrigger>
           )}

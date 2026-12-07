@@ -2837,15 +2837,20 @@ export function LessonStepper({
         </div>
       ) : (
         <>
-          <header className="flex items-center gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
-              {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'QUIZ' ? '✏️' : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : step.kind === 'BLOCKS' ? '📄' : '📘'}
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
-              {step.subtitle && <p className="truncate text-xs text-gray-400">{step.subtitle}</p>}
-            </div>
-          </header>
+          {/* Шапка шага: у QUIZ-шагов («Проверка · Ответьте на вопросы юнита»)
+              убрана — заголовок съедал место, а проверка говорит сама за себя
+              и уже помечена в прогресс-шкале (запрос игрока) */}
+          {step.kind !== 'QUIZ' && (
+            <header className="flex items-center gap-3">
+              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-lg font-black text-white" aria-hidden>
+                {step.kind === 'INTRO' ? <GraduationCap className="h-5 w-5" /> : step.kind === 'VOCABULARY' ? '📖' : step.kind === 'VOCAB_TEST' ? '🔤' : step.kind === 'BLOCKS' ? '📄' : '📘'}
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-lg font-black leading-tight text-gray-900">{step.title}</h2>
+                {step.subtitle && <p className="truncate text-xs text-gray-400">{step.subtitle}</p>}
+              </div>
+            </header>
+          )}
 
           {/* ── Контент шага: в режиме правки — оверлей-редактор поверх урока,
               иначе обычный вид (тот же, что всегда) ── */}

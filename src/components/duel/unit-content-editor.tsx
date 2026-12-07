@@ -87,6 +87,7 @@ import {
   Image as ImageIcon,
   Italic,
   Layers,
+  List,
   Loader2,
   Music,
   Pencil,
@@ -1458,11 +1459,47 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
 // ── Блок «Сборка слова из букв» (редактор учителя) ────────────────────────────────
 // Слово + подсказка/перевод + опциональная картинка + озвучка (AudioChip / MP3).
 // Ученик увидит пул перемешанных букв и соберёт слово кликами (см. blocks-view.tsx).
+// Слово можно не набирать руками: «Выбрать из словаря» подставляет термин,
+// перевод, картинку и MP3 из глобального словаря (они уже собраны там один раз).
 function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'word_assembly' }> }) {
   const imgUp = isUploading(`${block.id}:img`)
   const audUp = isUploading(`${block.id}:aud`)
   const adj = langAdj(courseName)
   const letters = block.word.trim().length
+  // ── Словарь: выбор слова модалкой + «обновить из словаря» для уже введённого
+  const courseLang = langFromSpeechLang(speechLang)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+
+  // Слово из словаря → целевое слово сборки: термин, перевод-подсказка,
+  // картинка и MP3 приезжают из словарной карточки (ручные поля перетираются
+  // только непустыми значениями)
+  const applyDictEntry = (entry: VocabularyEntryDto) => {
+    onUpdate({
+      ...block,
+      word: entry.word.trim() || block.word,
+      hint: entry.translation.trim() ? entry.translation : block.hint,
+      imageUrl: entry.imageUrl || block.imageUrl,
+      audioUrl: entry.audioUrl || block.audioUrl,
+    })
+  }
+
+  // Подтянуть свежие перевод/картинку/MP3 из словаря по текущему слову
+  const syncFromDict = async () => {
+    const key = block.word.trim().toLowerCase()
+    if (!key) return
+    setSyncing(true)
+    try {
+      const res = await api.getVocabulary(block.word)
+      const entry = res.words.find((e) => e.word.trim().toLowerCase() === key)
+      if (entry) applyDictEntry(entry)
+    } catch {
+      // сеть моргнула — кнопку можно нажать ещё раз
+    } finally {
+      setSyncing(false)
+    }
+  }
+
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1488,6 +1525,33 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
             aria-label="Подсказка или перевод"
           />
         </div>
+      </div>
+
+      {/* Словарь: подгрузить слово с готовой картинкой и MP3, не набирая руками */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#009682]"
+        >
+          <BookOpen className="h-3.5 w-3.5" aria-hidden /> Выбрать из словаря
+        </button>
+        {block.word.trim() && (
+          <button
+            type="button"
+            onClick={() => void syncFromDict()}
+            disabled={syncing}
+            title="Подтянуть из словаря перевод, картинку и MP3 для этого слова"
+            aria-label="Обновить из словаря"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4]/70 px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+          >
+            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+            Из словаря
+          </button>
+        )}
+        <span className="text-[11px] leading-snug text-gray-400">
+          Слово из словаря привнесёт перевод, картинку и MP3 — собирать их заново не нужно
+        </span>
       </div>
 
       <p className="text-[11px] leading-snug text-gray-400">
@@ -1531,6 +1595,14 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
         )}
       </div>
       <p className="text-[11px] text-gray-400">Без MP3 слово озвучится синтезом речи при правильной сборке.</p>
+
+      <VocabularyPickerDialog
+        open={pickerOpen}
+        language={courseLang}
+        onOpenChange={setPickerOpen}
+        pickedWords={block.word.trim() ? [block.word] : []}
+        onPick={applyDictEntry}
+      />
     </div>
   )
 }
@@ -1811,6 +1883,60 @@ function SortableStepPill({
   )
 }
 
+// ── Боковое меню шагов (навигация по юниту в режиме редактирования) ────────────
+// Компактный список шагов: номер/галочка, плашка-подпись, название и число
+// блоков. Активный шаг подсвечен, клик переключает шаг и поднимает страницу
+// наверх. Рендерится в липкой панели слева (десктоп lg+) и в выезжающем списке
+// по плавающей кнопке (мобильные) — раньше при прокрутке плашки шагов уезжали
+// наверх и переключаться было неудобно.
+function StepNavList({
+  steps,
+  activeIndex,
+  onSelect,
+}: {
+  steps: ContentStep[]
+  activeIndex: number
+  onSelect: (idx: number) => void
+}) {
+  return (
+    <>
+      <div className="px-2 pb-1.5 pt-1.5 text-[11px] font-black uppercase tracking-wider text-gray-400">Шаги юнита</div>
+      {steps.map((step, idx) => {
+        const active = idx === activeIndex
+        return (
+          <button
+            key={step.id}
+            type="button"
+            onClick={() => onSelect(idx)}
+            aria-current={active ? 'step' : undefined}
+            className={`flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
+              active ? 'bg-[#00B49D] shadow-sm' : 'hover:bg-[#FAF6EC]'
+            }`}
+          >
+            <span
+              className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[10px] font-black ${
+                active ? 'bg-white/25 text-white' : step.completed ? 'bg-[#E6F7F4] text-[#009682]' : 'bg-gray-100 text-gray-500'
+              }`}
+              aria-hidden
+            >
+              {step.completed && !active ? '✓' : idx + 1}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
+              <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>{step.title}</span>
+              <span className={`block text-[10px] font-bold ${active ? 'text-white/70' : 'text-gray-300'}`}>
+                {step.blocks.length > 0
+                  ? `${step.blocks.length} ${pluralRu(step.blocks.length, ['блок', 'блока', 'блоков'])}`
+                  : 'нет блоков'}
+              </span>
+            </span>
+          </button>
+        )
+      })}
+    </>
+  )
+}
+
 // ── Корневой компонент: единый экран редактора ─────────────────────────────────
 
 interface UnitContentEditorProps {
@@ -1832,6 +1958,8 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const [confirmExit, setConfirmExit] = useState(false)
   const [uploadKeys, setUploadKeys] = useState<Record<string, boolean>>({})
   const [toast, setToast] = useState<string | null>(null)
+  // Боковое меню шагов на мобильных: плавающая кнопка открывает выезжающий список
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showToast = useCallback((msg: string) => {
@@ -1919,6 +2047,15 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     }))
     setActiveStepIndex((prev) => Math.max(0, Math.min(prev, content.steps.length - 2)))
     showToast('Шаг удалён')
+  }
+
+  // Переход к шагу из бокового меню (или мобильного списка): активируем шаг,
+  // закрываем пикер блоков и поднимаемся наверх, чтобы видеть шапку шага
+  const jumpToStep = (idx: number) => {
+    setActiveStepIndex(idx)
+    setOpenPickerAt(null)
+    setMobileNavOpen(false)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
   // ── dnd-kit сенсоры: клик по полям ввода не должен стартовать перетаскивание ──
@@ -2120,7 +2257,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     <div className="min-h-screen bg-[#FAF6EC] pb-24 font-sans text-gray-800">
       {/* ── Шапка: бренд + режимы + схема/вопросы + «Сохранить» ── */}
       <header className="sticky top-0 z-30 border-b border-[#EFECE6] bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <button type="button" onClick={tryExit} className="flex items-center gap-2.5 text-left" title="Вернуться к юниту">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#00B49D] to-emerald-600 text-lg font-extrabold text-white shadow-sm">
               🐔
@@ -2181,7 +2318,21 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl space-y-5 px-4 pt-5">
+      {/* Тело редактора: слева липкое меню шагов (lg+), справа — контент.
+          Раньше шаги жили только в прокручиваемых плашках сверху и при прокрутке
+          вниз пропадали — переключаться между шагами было неудобно */}
+      <main className="mx-auto flex max-w-6xl items-start gap-5 px-4 pt-5">
+        {/* ── Боковое меню шагов: всегда на виду при прокрутке (lg+) ── */}
+        <aside className="sticky top-[74px] hidden w-56 shrink-0 self-start lg:block">
+          <nav
+            aria-label="Навигация по шагам юнита"
+            className="max-h-[calc(100vh-96px)] overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
+          >
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} />
+          </nav>
+        </aside>
+
+        <div className="min-w-0 flex-1 space-y-5">
         {/* ── Навигация шагов: прогресс + перетаскиваемые плашки ── */}
         <section className="space-y-3 rounded-[20px] border border-[#EFECE6] bg-white p-4 shadow-[0_2px_12px_rgba(0,0,0,0.03)]">
           <div className="h-2 w-full overflow-hidden rounded-full bg-[#FAF6EC]">
@@ -2373,7 +2524,37 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             showToast={showToast}
           />
         )}
+        </div>
       </main>
+
+      {/* ── Мобильное меню шагов: плавающая кнопка (над глобальной нижней
+          навигацией) + выезжающий список ── */}
+      <button
+        type="button"
+        onClick={() => setMobileNavOpen((v) => !v)}
+        aria-expanded={mobileNavOpen}
+        aria-label="Меню шагов юнита"
+        className="fixed bottom-20 right-4 z-50 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-3 text-xs font-black text-white shadow-lg transition hover:bg-[#009b87] lg:hidden"
+      >
+        <List className="h-4 w-4" aria-hidden />
+        {content.steps[Math.min(activeStepIndex, content.steps.length - 1)]?.label ?? 'Шаги'}
+      </button>
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+          role="presentation"
+        >
+          <div
+            role="dialog"
+            aria-label="Шаги юнита"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute bottom-[88px] right-4 max-h-[55vh] w-72 overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-2xl"
+          >
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} />
+          </div>
+        </div>
+      )}
 
       {/* ── Модалка JSON-схемы (реальное состояние юнита для JSONB) ── */}
       {showJson && (

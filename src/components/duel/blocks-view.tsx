@@ -579,8 +579,6 @@ let activeKeypadCard: string | null = null
 
 function ContentQuizQuestionCard({
   question,
-  index,
-  total,
   lang,
   rate,
   solved,
@@ -589,8 +587,6 @@ function ContentQuizQuestionCard({
   onWrong,
 }: {
   question: InlineQuizQuestion
-  index: number
-  total: number
   lang: string
   rate: number
   solved: boolean
@@ -660,14 +656,12 @@ function ContentQuizQuestionCard({
     <div className={`space-y-3 rounded-3xl border-2 p-4 shadow-sm transition ${done ? 'border-teal-300 bg-teal-50/40' : wrongFlash ? 'border-red-200 bg-red-50/30' : 'border-orange-100 bg-white'}`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-1">
-          {isPenalty ? (
+          {/* Плашка «Мини-проверка · вопрос 1 из 7» убрана: прогресс теста уже виден
+              на шкале сверху (N/M) — дублирование только занимало место.
+              «Штрафной вопрос» оставлен — это важный сигнал для ученика */}
+          {isPenalty && (
             <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-rose-700">
               <span aria-hidden>⚠️</span> Штрафной вопрос — дополнительный за ошибку
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-amber-800">
-              <span aria-hidden>✨</span> Мини-проверка
-              {total > 1 && <span className="text-amber-600">· вопрос {index + 1} из {total}</span>}
             </span>
           )}
           <h3 className="pt-0.5 font-black leading-snug text-gray-900">
@@ -914,9 +908,9 @@ function ContentQuizView({
 
   return (
     <div ref={wrapRef} className="scroll-mt-24 space-y-3 rounded-3xl border border-amber-200/80 bg-gradient-to-b from-amber-50/80 to-white p-4 shadow-sm sm:p-5">
-      {/* Прогресс теста: один вопрос за раз, N/M решено */}
+      {/* Прогресс теста: шкала + счётчик N/M — без словесных подписей
+          («Тест», «вопрос 1 из 7»), они дублировали шкалу и съедали место */}
       <div className="flex items-center gap-3">
-        <span className="shrink-0 text-xs font-black uppercase tracking-wider text-amber-700">🎯 Тест</span>
         <div className="h-2 flex-1 overflow-hidden rounded-full bg-white">
           <div className="h-full rounded-full bg-teal-500 transition-all duration-300" style={{ width: `${Math.round((solvedCount / queue.length) * 100)}%` }} />
         </div>
@@ -928,8 +922,6 @@ function ContentQuizView({
       <ContentQuizQuestionCard
         key={currentId}
         question={current}
-        index={safeIdx}
-        total={queue.length}
         lang={lang}
         rate={rate}
         solved={currentSolved}
