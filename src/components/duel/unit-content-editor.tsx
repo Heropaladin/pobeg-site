@@ -149,6 +149,89 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
 }
 
+// ── Общий конвейер «Из словаря»: поиск → автосборка → словарь → топик юнита ────
+// Учитель пишет слово в блоке (сборка слова, вопрос теста) и жмёт «Из словаря»:
+//   • слово есть в Глобальном словаре — карточка подтягивается целиком;
+//   • слова нет — карточка собирается автоматически (перевод, транскрипция, MP3,
+//     картинка), сохраняется в словарь и ПРИВЯЗЫВАЕТСЯ к юниту (строка Word):
+//     в пикере «Выбрать из словаря» и в колодах ГалИНКИ слово появляется в топике
+//     этого юнита («Юнит 0. …») — как будто учитель добавил его вручную.
+
+export interface DictSyncOutcome {
+  entry: VocabularyEntryDto
+  /** Слово создано сейчас (в словаре его не было) */
+  created: boolean
+  /** Слово привязано к юниту (или уже лежало в нём) */
+  linkedToUnit: boolean
+  /** Предупреждения автосборки (перевод не нашёлся, картинки нет и т.п.) */
+  warnings: string[]
+}
+
+/** Привязка слова к юниту (топик «Юнит N» в пикерах/колодах): строка Word в юните.
+ *  Уже привязанное слово не дублируется; сбой привязки не роняет синхронизацию. */
+async function linkWordToUnitIfNeeded(entry: VocabularyEntryDto, unitId: string, unitTerms: string[]): Promise<boolean> {
+  const key = entry.word.trim().toLowerCase()
+  if (!key) return false
+  if (unitTerms.includes(key)) return true
+  try {
+    await api.addWords(unitId, [
+      {
+        term: entry.word,
+        // В строке юнита перевод обязателен — без него слово не попадёт в тест слов;
+        // если автосборка перевода не дала, ставим заглушку (учитель поправит)
+        translation: entry.translation.trim() || '—',
+        transcription: entry.transcription,
+        ...(entry.audioUrl.trim() ? { audioUrl: entry.audioUrl } : {}),
+      },
+    ])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Найти слово в Глобальном словаре; нет — собрать и сохранить; в обоих случаях
+ *  слово оказывается привязано к топику юнита. Бросает Error с русским текстом. */
+async function ensureDictionaryWord(word: string, courseLang: string, unitId: string, unitTerms: string[]): Promise<DictSyncOutcome> {
+  const key = word.trim().replace(/\s+/g, ' ').toLowerCase()
+  if (!key) throw new Error('Введите слово — кнопке нечего искать в словаре')
+  // 1. Точное совпадение в словаре (поиск сервера шире — по подстроке и переводу,
+  //    поэтому сравниваем строго)
+  const res = await api.getVocabulary(word)
+  const found = res.words.find((e) => e.word.trim().toLowerCase() === key)
+  if (found) {
+    const linked = await linkWordToUnitIfNeeded(found, unitId, unitTerms)
+    return { entry: found, created: false, linkedToUnit: linked, warnings: [] }
+  }
+  // 2. Автосборка карточки (долгий конвейер: LLM → Викисловарь → TTS → Pixabay)
+  const draft = await api.autoEnrichWord(word, courseLang)
+  // 3. Сохранение в Глобальный словарь (дубликат-чек на сервере)
+  const saved = await api.createVocabularyWord({
+    word: draft.word.word,
+    translation: draft.word.translation,
+    transcription: draft.word.transcription,
+    audioUrl: draft.word.audioUrl,
+    imageUrl: draft.word.imageUrl,
+    imageThumbUrl: draft.word.imageThumbUrl,
+    language: courseLang,
+  })
+  // 4. Топик юнита: строка Word в юните — слово появится в «Юнит N» пикера
+  const linked = await linkWordToUnitIfNeeded(saved.word, unitId, unitTerms)
+  return { entry: saved.word, created: true, linkedToUnit: linked, warnings: draft.warnings ?? [] }
+}
+
+/** Слово для словарной кнопки вопроса теста: первое «…» в кавычках-ёлочках
+ *  текста вопроса («Как прочитается слово «amigo»?» → amigo); для ввода текста
+ *  фолбэк — правильный ответ (если он не кириллица: кириллица — это перевод). */
+export function extractDictWord(q: InlineQuizQuestion): string {
+  const m = q.text.match(/[«"]([^»"]{1,80})[»"]/)
+  const quoted = m?.[1]?.trim()
+  if (quoted) return quoted
+  const ans = q.correctAnswer.trim()
+  if (ans && ans.length <= 80 && !/[а-яё]/i.test(ans)) return ans
+  return ''
+}
+
 // ── Нумерация плашек шагов ───────────────────────────────────────────────────
 
 // Дефолтное имя шага («Шаг 1», «Шаг 2», …) — его можно свободно перенумеровывать.
@@ -324,10 +407,16 @@ interface BlockCardProps {
   onDuplicate: () => void
   speechLang: string
   courseName: string
+  /** id юнита в базе: «Из словаря» привязывает автосозданные слова к топику этого юнита */
+  unitId: string
+  /** Термины слов юнита (нижний регистр) — чтобы не дублировать слово в юните */
+  unitTerms: string[]
   uploadFile: (file: File, kind: MediaKind, done: (url: string) => void, uploadKey?: string) => void
   isUploading: (key: string) => boolean
   /** MP3 файла не заиграл (сеть/формат) — честное предупреждение учителю */
   onAudioError: () => void
+  /** Мини-тост редактора (результаты «Из словаря», предупреждения автосборки) */
+  showToast: (msg: string) => void
 }
 
 function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
@@ -384,7 +473,7 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
 // ── Тела блоков по типам ───────────────────────────────────────────────────────
 
 // Общие пропсы тел блоков (без обёртки-карточки: onUpdate + утилиты загрузки)
-type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'uploadFile' | 'isUploading' | 'onAudioError'>
+type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'unitId' | 'unitTerms' | 'uploadFile' | 'isUploading' | 'onAudioError' | 'showToast'>
 
 function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'text' }> }) {
   const uploading = isUploading(`${block.id}:audio`)
@@ -918,13 +1007,59 @@ interface QuestionEditorCardProps {
   uploadFile: BlockCardProps['uploadFile']
   isUploading: BlockCardProps['isUploading']
   speechLang: string
+  /** «Из словаря»: автосозданные слова привязываются к топику этого юнита */
+  unitId: string
+  unitTerms: string[]
   onAudioError: () => void
+  showToast: (msg: string) => void
   penalty?: boolean
 }
 
-function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRemove, uploadFile, isUploading, speechLang, onAudioError, penalty }: QuestionEditorCardProps) {
+function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRemove, uploadFile, isUploading, speechLang, unitId, unitTerms, onAudioError, showToast, penalty }: QuestionEditorCardProps) {
   const imgUp = isUploading(`${q.id}:img`)
   const audUp = isUploading(`${q.id}:aud`)
+  const courseLang = langFromSpeechLang(speechLang)
+
+  // ── Словарь: подтянуть слово из текста вопроса (в «кавычках») ──
+  // Перевод попадает в подсказку-спойлер, картинка и MP3 — в вопрос. Заполненные
+  // поля не перетираются: подсказка учителя и его озвучка ценнее автосборки.
+  const [dictSyncing, setDictSyncing] = useState(false)
+  const dictWord = useMemo(() => extractDictWord(q), [q.text, q.correctAnswer])
+
+  const syncQuestionFromDict = async () => {
+    if (!dictWord || dictSyncing) return
+    setDictSyncing(true)
+    try {
+      const outcome = await ensureDictionaryWord(dictWord, courseLang, unitId, unitTerms)
+      const patch: Partial<InlineQuizQuestion> = {}
+      const filled: string[] = []
+      if (!q.hint.trim() && outcome.entry.translation.trim()) {
+        patch.hint = outcome.entry.translation
+        filled.push('подсказка')
+      }
+      if (!q.imageUrl.trim() && outcome.entry.imageUrl.trim()) {
+        patch.imageUrl = outcome.entry.imageUrl
+        filled.push('картинка')
+      }
+      if (!q.audioUrl.trim() && outcome.entry.audioUrl.trim()) {
+        patch.audioUrl = outcome.entry.audioUrl
+        if (!q.audioText.trim()) patch.audioText = outcome.entry.word
+        filled.push('MP3')
+      }
+      if (Object.keys(patch).length) onPatch(patch)
+      const warn = outcome.warnings.length ? ` Предупреждение: ${outcome.warnings[0]}` : ''
+      const what = filled.length ? `Заполнено: ${filled.join(', ')}` : 'Поля уже заполнены — ничего не перетирали'
+      showToast(
+        outcome.created
+          ? `Слова «${outcome.entry.word}» не было в словаре — карточка собрана и сохранена${outcome.linkedToUnit ? ', добавлена в топик юнита' : ''}. ${what}.${warn}`
+          : `Слово «${outcome.entry.word}» найдено в словаре. ${what}.${warn}`,
+      )
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось подтянуть слово из словаря')
+    } finally {
+      setDictSyncing(false)
+    }
+  }
 
   // Переименование варианта: если это был отмеченный правильный — правильный едет вместе с текстом
   const renameOption = (oIdx: number, text: string) => {
@@ -1012,6 +1147,31 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
             className="w-full rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
             aria-label={`Текст вопроса ${index + 1}`}
           />
+
+          {/* Словарь: слово из «кавычек» вопроса подтягивает перевод (в подсказку),
+              картинку и MP3; слова нет в словаре — карточка соберётся автоматически
+              и добавится в топик юнита (как «Выбрать из словаря» у сборки слова) */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#A7E8DC] bg-[#E6F7F4]/40 px-3 py-2">
+            <button
+              type="button"
+              onClick={() => void syncQuestionFromDict()}
+              disabled={dictSyncing || !dictWord}
+              title={dictWord ? `Найти «${dictWord}» в словаре (нет — собрать автоматически)` : 'Возьмите слово в тексте вопроса в кавычки-ёлочки «…»'}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-white px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:cursor-default disabled:opacity-50"
+            >
+              {dictSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+              Из словаря
+            </button>
+            <span className="min-w-0 flex-1 text-[11px] leading-snug text-gray-500">
+              {dictWord ? (
+                <>
+                  Слово <b className="text-gray-700">«{dictWord}»</b>: подтянутся перевод (в подсказку-спойлер), картинка и MP3 — заполненные поля не тронутся. Слова нет в словаре — соберётся само и встанет в топик юнита
+                </>
+              ) : (
+                <>Возьмите слово в тексте вопроса в кавычки-ёлочки «…» (или заполните правильный ответ) — кнопка найдёт его в словаре, а если слова там нет — соберёт карточку сама и добавит в топик юнита</>
+              )}
+            </span>
+          </div>
 
           {/* Варианты: радио-кружок правильного + крестик удаления */}
           {q.type === 'multiple_choice' && (
@@ -1170,7 +1330,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
   )
 }
 
-function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
+function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
   // Развёрнутые карточки вопросов: новые добавляются сразу развёрнутыми
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(block.questions.map((q) => q.id)))
 
@@ -1227,7 +1387,10 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, o
           uploadFile={uploadFile}
           isUploading={isUploading}
           speechLang={speechLang}
+          unitId={unitId}
+          unitTerms={unitTerms}
           onAudioError={onAudioError}
+          showToast={showToast}
         />
       ))}
 
@@ -1288,7 +1451,10 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, o
               uploadFile={uploadFile}
               isUploading={isUploading}
               speechLang={speechLang}
+              unitId={unitId}
+              unitTerms={unitTerms}
               onAudioError={onAudioError}
+              showToast={showToast}
               penalty
             />
           ))}
@@ -1461,7 +1627,7 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
 // Ученик увидит пул перемешанных букв и соберёт слово кликами (см. blocks-view.tsx).
 // Слово можно не набирать руками: «Выбрать из словаря» подставляет термин,
 // перевод, картинку и MP3 из глобального словаря (они уже собраны там один раз).
-function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'word_assembly' }> }) {
+function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'word_assembly' }> }) {
   const imgUp = isUploading(`${block.id}:img`)
   const audUp = isUploading(`${block.id}:aud`)
   const adj = langAdj(courseName)
@@ -1484,17 +1650,25 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
     })
   }
 
-  // Подтянуть свежие перевод/картинку/MP3 из словаря по текущему слову
+  // Подтянуть слово из словаря по введённому слову. Слова нет в словаре —
+  // карточка собирается автоматически (перевод/транскрипция/MP3/картинка),
+  // сохраняется в Глобальный словарь и привязывается к топику этого юнита:
+  // в пикере и колодах ГалИНКИ слово появится под «Юнит N».
   const syncFromDict = async () => {
-    const key = block.word.trim().toLowerCase()
-    if (!key) return
+    const word = block.word.trim()
+    if (!word || syncing) return
     setSyncing(true)
     try {
-      const res = await api.getVocabulary(block.word)
-      const entry = res.words.find((e) => e.word.trim().toLowerCase() === key)
-      if (entry) applyDictEntry(entry)
-    } catch {
-      // сеть моргнула — кнопку можно нажать ещё раз
+      const outcome = await ensureDictionaryWord(word, courseLang, unitId, unitTerms)
+      applyDictEntry(outcome.entry)
+      const warn = outcome.warnings.length ? ` Предупреждение: ${outcome.warnings[0]}` : ''
+      showToast(
+        outcome.created
+          ? `«${outcome.entry.word}» собрано автоматически и сохранено в словаре${outcome.linkedToUnit ? ' — добавлено в топик юнита' : ''}.${warn}`
+          : `Данные «${outcome.entry.word}» подтянуты из словаря.${warn}`,
+      )
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось подтянуть слово из словаря')
     } finally {
       setSyncing(false)
     }
@@ -1541,7 +1715,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
             type="button"
             onClick={() => void syncFromDict()}
             disabled={syncing}
-            title="Подтянуть из словаря перевод, картинку и MP3 для этого слова"
+            title="Подтянуть перевод, картинку и MP3; слова нет в словаре — карточка соберётся сама и добавится в топик юнита"
             aria-label="Обновить из словаря"
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4]/70 px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
           >
@@ -1550,7 +1724,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
           </button>
         )}
         <span className="text-[11px] leading-snug text-gray-400">
-          Слово из словаря привнесёт перевод, картинку и MP3 — собирать их заново не нужно
+          Слово из словаря привнесёт перевод, картинку и MP3. Слова нет в словаре — соберётся само (перевод, транскрипция, MP3, картинка) и добавится в топик этого юнита
         </span>
       </div>
 
@@ -2248,9 +2422,12 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const blockCardProps = {
     speechLang,
     courseName: unit.course.name,
+    unitId,
+    unitTerms: unit.words.map((w) => w.term.trim().toLowerCase()),
     uploadFile,
     isUploading,
     onAudioError: () => showToast('MP3 не заиграл: файл не скачался или не поддерживается браузером — загрузите его заново'),
+    showToast,
   }
 
   return (

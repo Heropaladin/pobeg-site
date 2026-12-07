@@ -36,12 +36,19 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
     const unit = await db.unit.findUnique({ where: { id } })
     if (!unit) return NextResponse.json({ error: 'Юнит не найден' }, { status: 404 })
+    // Дедуп: слово, уже лежащее в юните (без учёта регистра), второй раз не кладём —
+    // автоподгрузка «Из словаря» и двойной клик не плодят копий в списке юнита
+    const existing = await db.word.findMany({ where: { unitId: id }, select: { term: true } })
+    const existingTerms = new Set(existing.map((w) => w.term.trim().toLowerCase()))
+    const fresh = clean.filter((w) => !existingTerms.has(w.term.toLowerCase()))
     const base = await db.word.count({ where: { unitId: id } })
-    await db.word.createMany({
-      data: clean.map((w, i) => ({ ...w, unitId: id, order: base + i })),
-    })
+    if (fresh.length > 0) {
+      await db.word.createMany({
+        data: fresh.map((w, i) => ({ ...w, unitId: id, order: base + i })),
+      })
+    }
     const total = await db.word.count({ where: { unitId: id } })
-    return NextResponse.json({ added: clean.length, total }, { status: 201 })
+    return NextResponse.json({ added: fresh.length, total }, { status: 201 })
   } catch {
     return NextResponse.json({ error: 'Не удалось добавить слова' }, { status: 500 })
   }
