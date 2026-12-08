@@ -300,6 +300,18 @@ function langAdj(name: string): string {
   return 'изучаемом'
 }
 
+// Тот же язык в именительном падеже: «Целевое слово (английский)»,
+// «Категория юнита (английский язык)» — раньше стояло «английском язык»
+function langAdjNom(name: string): string {
+  const n = name.toLowerCase()
+  if (n.includes('испан')) return 'испанский'
+  if (n.includes('англи')) return 'английский'
+  if (n.includes('япон')) return 'японский'
+  if (n.includes('немец')) return 'немецкий'
+  if (n.includes('франц')) return 'французский'
+  return 'изучаемый'
+}
+
 function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
 }
@@ -2069,7 +2081,6 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
 function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'word_assembly' }> }) {
   const imgUp = isUploading(`${block.id}:img`)
   const audUp = isUploading(`${block.id}:aud`)
-  const adj = langAdj(courseName)
   const letters = block.word.trim().length
   // ── Словарь: выбор слова модалкой + «обновить из словаря» для уже введённого
   const courseLang = langFromSpeechLang(speechLang)
@@ -2117,7 +2128,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Целевое слово ({adj})</label>
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Целевое слово ({langAdjNom(courseName)})</label>
           <input
             type="text"
             value={block.word}
@@ -2228,7 +2239,6 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
 function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'typing' }> }) {
   const imgUp = isUploading(`${block.id}:img`)
   const audUp = isUploading(`${block.id}:aud`)
-  const adj = langAdj(courseName)
   const courseLang = langFromSpeechLang(speechLang)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -2278,7 +2288,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
     <div className="space-y-3">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
-          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Слово или фраза — эталон ({adj})</label>
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Слово или фраза — эталон ({langAdjNom(courseName)})</label>
           <input
             type="text"
             value={block.word}
@@ -3404,7 +3414,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                   setDirty(true)
                 }}
                 className="rounded-full bg-[#E6F7F4]/60 px-3 py-1 text-xs font-bold text-[#009682] outline-none focus:ring-2 focus:ring-[#00B49D]/30"
-                placeholder={`Категория юнита (${adj} язык)`}
+                placeholder={`Категория юнита (${langAdjNom(unit.course.name)} язык)`}
                 aria-label="Категория юнита"
               />
               <input

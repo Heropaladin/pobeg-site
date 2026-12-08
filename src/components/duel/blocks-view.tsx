@@ -859,8 +859,10 @@ function ContentQuizQuestionCard({
 
 // ── Блок «Тест»: вопросы идут ОДИН ЗА ДРУГИМ (не стопкой на одной странице) ────
 // Ученик отвечает на текущий вопрос → «Дальше» → следующий. При ОШИБКЕ в
-// обычном вопросе в очередь сразу вставляются штрафные вопросы блока
-// (penaltyQuestions): их нужно пройти, прежде чем тест продолжится.
+// обычном вопросе в очередь вставляются штрафные вопросы блока
+// (penaltyQuestions): их нужно пройти, прежде чем тест продолжится. Когда свои
+// штрафные кончились (или их не было), ошибку разбирает ШАГ: мгновенный повтор
+// случайного пройденного вопроса + возврат к ошибочному через 30 секунд.
 function ContentQuizView({
   block,
   lang,
@@ -874,7 +876,8 @@ function ContentQuizView({
   rate: number
   solvedIds: Set<string>
   onQuestionSolved: (qId: string) => void
-  onWrong: () => void
+  /** id ошибочного вопроса — шаг знает, какой штрафной/повтор запустить */
+  onWrong: (qId?: string) => void
 }) {
   // Незаполненные вопросы (учитель ещё не готовил) ученику не показываем
   const normal = useMemo(() => block.questions.filter(inlineQuestionAnswerable), [block.questions])
@@ -911,10 +914,21 @@ function ContentQuizView({
   const solvedCount = queue.filter((id) => solvedIds.has(id)).length
   const queueDone = solvedCount >= queue.length
 
+  // Повторное прохождение решённого вопроса («revisit» за ошибку): решённость
+  // снятого вопроса может оказаться РАНЬШЕ текущей позиции — отматываем к первому
+  // нерешённому, пока текущая карточка уже решена (иначе застряли бы на зелёном
+  // вопросе без кнопки «Дальше»). Шаблон React «регулировка состояния при смене
+  // пропсов» (без эффекта). Обычный ход не трогаем: после верного ответа первый
+  // нерешённый — ещё не показанный штрафной, его вводит «Дальше».
+  const firstUnsolvedIdx = queue.findIndex((id) => !solvedIds.has(id))
+  if (firstUnsolvedIdx >= 0 && firstUnsolvedIdx < safeIdx && currentSolved) {
+    setIdx(firstUnsolvedIdx)
+  }
+
   // Ошибка в обычном вопросе → вставляем ещё не показанные штрафные сразу после него.
   // Ошибка в самом штрафном новых штрафных не порождает.
   const handleWrong = (qId: string) => {
-    onWrong()
+    onWrong(qId)
     if (penalties.length === 0 || penaltyIdSet.has(qId)) return
     const fresh = penalties.map((p) => p.id).filter((id) => !insertedRef.current.has(id))
     if (!fresh.length) return
@@ -1728,7 +1742,13 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
 // ШТРАФНЫЕ ЗАДАНИЯ (блоки с penalty: true — «+ Штрафное задание» в редакторе):
 //   • ошибка в обычном задании → в голову очереди встают СРАЗУ штрафная
 //     страница и возврат к ошибочному заданию (перепроход);
-//   • штрафных в пуле нет → возврат к заданию через 30 секунд (обратный отсчёт);
+//   • ШТРАФНЫЕ КОНЧИЛИСЬ ИЛИ ИХ НЕ БЫЛО → сразу после ошибки ученик проходит
+//     СЛУЧАЙНЫЙ УЖЕ ПРОЙДЕННЫЙ вопрос/задание (revisit: решённость снята —
+//     проходит заново, хоть из этого же теста, хоть из другого задания),
+//     а ошибочное задание возвращается через 30 секунд (обратный отсчёт);
+//   • ошибка в САМОМ ШТРАФНОМ — та же схема: ещё один штрафной (если есть)
+//     сразу на экран и следом возврат к ошибочному; других штрафных нет —
+//     мгновенный повтор пройденного и возврат к ошибочному через 30 секунд;
 //   • очередь разбирается строго по порядку («в порядке очереди»), пока есть
 //     неразобранные ошибки и штрафные — шаг не завершить;
 //   • когда все обычные задания решены, оставшиеся штрафные блоки показываются
@@ -1773,13 +1793,17 @@ export interface StepProgressBinding {
 }
 
 /** Плашка «штрафной страницы»: почему ученик видит это задание прямо сейчас */
-function PenaltyPageBanner({ retry }: { retry?: boolean }) {
+function PenaltyPageBanner({ variant = 'penalty' }: { variant?: 'penalty' | 'retry' | 'revisit' }) {
+  const text =
+    variant === 'retry'
+      ? 'Повторите задание — в нём была ошибка'
+      : variant === 'revisit'
+        ? 'Закрепление: пройдите это задание ещё раз — за ошибку штрафных не осталось'
+        : 'Штрафное задание — дополнительное за ошибку'
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3" role="status">
       <span aria-hidden>⚠️</span>
-      <div className="min-w-0 flex-1 text-sm font-black text-rose-700">
-        {retry ? 'Повторите задание — в нём была ошибка' : 'Штрафное задание — дополнительное за ошибку'}
-      </div>
+      <div className="min-w-0 flex-1 text-sm font-black text-rose-700">{text}</div>
     </div>
   )
 }
@@ -1914,16 +1938,65 @@ export function LessonContentView({
     }
   }, [stepDone, onComplete])
 
-  // ── Ошибка в обычном задании → штрафная страница + перепроход в голову очереди ──
+  /** Случайный решённый вопрос обычного задания (вопрос теста, сборка или ввод).
+   *  Пройденные вопросы берутся в том числе из САМОГО ошибочного теста:
+   *  «прошёл 3 из 4, ошибся на 4-м — рандомно один из уже пройденных». */
+  const pickRevisitTask = useCallback((): { blockId: string; unmarkTaskId: string } | null => {
+    const solvedTasks: { blockId: string; taskId: string }[] = []
+    for (const t of regularRefs) {
+      for (const id of t.taskIds) {
+        if (taskDone[id]) solvedTasks.push({ blockId: t.blockId, taskId: id })
+      }
+    }
+    if (!solvedTasks.length) return null
+    const pick = solvedTasks[Math.floor(Math.random() * solvedTasks.length)]
+    return { blockId: pick.blockId, unmarkTaskId: pick.taskId }
+  }, [regularRefs, taskDone])
+
+  // Ошибка без свободного штрафного: мгновенный повтор случайного УЖЕ ПРОЙДЕННОГО
+  // вопроса/задания + возврат к ошибочному через 30 секунд.
+  const spawnRevisitAndRetry = useCallback(
+    (failedBlockId: string) => {
+      const target = pickRevisitTask()
+      if (target) {
+        // Снимаем решённость выбранного вопроса/задания — ученик проходит его заново
+        setTaskDone((prev) => (prev[target.unmarkTaskId] ? { ...prev, [target.unmarkTaskId]: false } : prev))
+        setQueue((q) => [
+          { kind: 'revisit', blockId: target.blockId, dueAt: null },
+          { kind: 'retry', blockId: failedBlockId, dueAt: Date.now() + PENALTY_COOLDOWN_MS },
+          ...q,
+        ])
+      } else {
+        // Пройденных ещё нет (ошибка в самом первом задании) — только обратный отсчёт
+        setQueue((q) => [{ kind: 'retry', blockId: failedBlockId, dueAt: Date.now() + PENALTY_COOLDOWN_MS }, ...q])
+      }
+    },
+    [pickRevisitTask],
+  )
+
+  // ── Ошибка в задании → штрафная страница / повтор пройденного / перепроход ────
+  // СХЕМА (запрос игрока): ошибка → СРАЗУ другой вопрос из списка (свободный
+  // штрафной блок, а если штрафных нет/кончились — случайный УЖЕ ПРОЙДЕННЫЙ),
+  // затем ошибочное задание возвращается через 30 секунд. Ошибка в самом
+  // штрафном — та же схема.
   const handleWrong = useCallback(
-    (block: LessonBlock) => {
+    (block: LessonBlock, failedQuestionId?: string) => {
       onWrong?.()
       const ref = allTaskRefs.find((t) => t.blockId === block.id)
-      if (!ref || ref.penalty) return // ошибки в самих штрафных новых штрафных не плодят
-      // Тест со СВОИМИ штрафными вопросами разбирается с ошибками внутри блока
-      if (block.type === 'quiz' && block.penaltyQuestions.filter(inlineQuestionAnswerable).length > 0) return
+      if (!ref) return // задание удалено учителем — реагировать не на что
+      // Инлайн-штрафные вопросы блока (block.penaltyQuestions) разбирает сам блок:
+      //   • ошибка в самом штрафном вопросе — его ученик повторяет кнопкой «Заново»
+      //     в карточке, навигацию шага не трогаем;
+      //   • есть непройденные штрафные — блок вставит их после текущего вопроса.
+      // Если же свои штрафные КОНЧИЛИСЬ (все решены) или их не было — схема шага:
+      // повтор пройденного + возврат к ошибочному через 30 секунд.
+      if (block.type === 'quiz') {
+        if (failedQuestionId && block.penaltyQuestions.some((p) => p.id === failedQuestionId)) return
+        const freshInline = block.penaltyQuestions.filter((p) => inlineQuestionAnswerable(p) && !taskDone[p.id])
+        if (freshInline.length > 0) return
+      }
       const busy = new Set([...penaltyDoneSet, ...activeQueue.map((q) => q.blockId)])
-      const nextPenalty = penaltyRefs.find((p) => !busy.has(p.blockId))
+      const nextPenalty = penaltyRefs.find((p) => !busy.has(p.blockId) && p.blockId !== block.id)
       if (nextPenalty) {
         // Штрафной сразу на экран, следом возврат к ошибочному заданию —
         // «даже если 30 секунд ещё не прошли» (паузу сыграла штрафная страница)
@@ -1932,12 +2005,11 @@ export function LessonContentView({
           { kind: 'retry', blockId: block.id, dueAt: null },
           ...q,
         ])
-      } else {
-        // Пул пуст: возврат к заданию через 30 секунд (обратный отсчёт на экране)
-        setQueue((q) => [{ kind: 'retry', blockId: block.id, dueAt: Date.now() + PENALTY_COOLDOWN_MS }, ...q])
+        return
       }
+      spawnRevisitAndRetry(block.id)
     },
-    [allTaskRefs, penaltyRefs, penaltyDoneSet, activeQueue, onWrong],
+    [allTaskRefs, penaltyRefs, penaltyDoneSet, activeQueue, taskDone, spawnRevisitAndRetry, onWrong],
   )
 
   // ── Персистентность: после каждого события шаг уезжает на сервер ──
@@ -1971,7 +2043,7 @@ export function LessonContentView({
                 .map((q) => q.id),
             )}
             onQuestionSolved={(qId) => setTaskDone((prev) => ({ ...prev, [qId]: true }))}
-            onWrong={() => handleWrong(block)}
+            onWrong={(qId) => handleWrong(block, qId)}
           />
         )
       case 'text':
@@ -2030,7 +2102,10 @@ export function LessonContentView({
   const paginated = pages.length > 1
 
   // ── Что показываем прямо сейчас ──
-  const retryPageIdx = head?.kind === 'retry' ? pages.findIndex((pg) => pg.some((b) => b.id === head.blockId)) : -1
+  const retryPageIdx =
+    head && (head.kind === 'retry' || head.kind === 'revisit')
+      ? pages.findIndex((pg) => pg.some((b) => b.id === head.blockId))
+      : -1
   const headPenaltyBlock = head?.kind === 'penalty' ? blocks.find((b) => b.id === head.blockId) : undefined
   const poolBlock = nextPoolPenalty ? blocks.find((b) => b.id === nextPoolPenalty.blockId) : undefined
 
@@ -2038,8 +2113,10 @@ export function LessonContentView({
   const viewMode: ViewMode = (() => {
     if (head) {
       if (head.kind === 'penalty' && headPenaltyBlock) return 'queue-penalty'
-      if (head.kind === 'retry') {
-        if (countdownActive) return 'queue-countdown'
+      if (head.kind === 'retry' || head.kind === 'revisit') {
+        // Обратный отсчёт только у retry с невышедшим дедлайном; revisit (и retry
+        // после штрафной страницы) показываются сразу
+        if (head.kind === 'retry' && countdownActive) return 'queue-countdown'
         if (retryPageIdx >= 0) return 'queue-retry'
       }
       return 'regular' // потерянная цель/штрафной — обычный вид (очередь самоочистится)
@@ -2117,10 +2194,10 @@ export function LessonContentView({
         </div>
       )}
 
-      {/* ── Возврат к ошибочному заданию (после штрафной страницы или отсчёта) ── */}
+      {/* ── Возврат к ошибочному заданию / повтор пройденного (после ошибки) ── */}
       {viewMode === 'queue-retry' && retryPageIdx >= 0 && (
         <>
-          <PenaltyPageBanner retry />
+          <PenaltyPageBanner variant={head.kind === 'revisit' ? 'revisit' : 'retry'} />
           {(pages[retryPageIdx] ?? []).map((block) => renderBlock(block))}
         </>
       )}

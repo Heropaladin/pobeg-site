@@ -13,7 +13,7 @@ import { db } from '@/lib/db'
 //
 // data — StoredStepProgress (см. src/lib/lesson-progress.ts):
 // { completed: boolean, solvedTasks: string[], penaltyDone: string[],
-//   queue: { kind: 'penalty'|'retry', blockId: string, dueAt: number|null }[],
+//   queue: { kind: 'penalty'|'retry'|'revisit', blockId: string, dueAt: number|null }[],
 //   pageIndex: number }
 
 function strList(raw: unknown, maxItems: number): string[] {
@@ -26,13 +26,13 @@ function strList(raw: unknown, maxItems: number): string[] {
   return out.slice(0, maxItems)
 }
 
-function sanitizeQueue(raw: unknown): { kind: 'penalty' | 'retry'; blockId: string; dueAt: number | null }[] {
+function sanitizeQueue(raw: unknown): { kind: 'penalty' | 'retry' | 'revisit'; blockId: string; dueAt: number | null }[] {
   if (!Array.isArray(raw)) return []
-  const out: { kind: 'penalty' | 'retry'; blockId: string; dueAt: number | null }[] = []
+  const out: { kind: 'penalty' | 'retry' | 'revisit'; blockId: string; dueAt: number | null }[] = []
   for (const item of raw.slice(0, 100)) {
     if (!item || typeof item !== 'object') continue
     const q = item as Record<string, unknown>
-    const kind = q.kind === 'penalty' ? 'penalty' : 'retry'
+    const kind = q.kind === 'penalty' ? 'penalty' : q.kind === 'revisit' ? 'revisit' : 'retry'
     const blockId = String(q.blockId ?? '').trim().slice(0, 80)
     if (!blockId) continue
     const dueAtRaw = Number(q.dueAt)
