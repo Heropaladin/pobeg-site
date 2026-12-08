@@ -20,8 +20,10 @@ import {
   interactiveBlockTasks,
   isPenaltyLessonBlock,
   isTaskLessonBlock,
+  looseEquals,
   quizAcceptedAnswers,
   quizInputIsCorrect,
+  quizOptionIsCorrect,
   typingAcceptedAnswers,
   typingAnswerable,
   typingIsCorrect,
@@ -630,7 +632,10 @@ function ContentQuizQuestionCard({
   const pickMc = (opt: string) => {
     if (done) return
     setSelected(opt)
-    if (opt === question.correctAnswer.trim()) onSolved()
+    // Регистр/пунктуация не важны: эталон мог храниться в другом регистре
+    // («СОК» из словаря против «сок» в вариантах) — верный ответ больше
+    // не считается неправильным
+    if (quizOptionIsCorrect(question, opt)) onSolved()
     else {
       setWrongFlash(true)
       onWrong()
@@ -728,7 +733,7 @@ function ContentQuizQuestionCard({
         <div className="grid grid-cols-2 gap-2.5" role="radiogroup" aria-label="Варианты ответа">
           {options.map((opt, optIdx) => {
             const isPicked = selected === opt
-            const isRight = opt === question.correctAnswer.trim()
+            const isRight = quizOptionIsCorrect(question, opt)
             const answeredNow = answered || done
             let style = 'border-orange-100 bg-orange-50/60 text-gray-800 hover:border-teal-300 hover:bg-teal-50'
             let chipCls = 'bg-white text-gray-400 ring-1 ring-orange-100'
@@ -1629,7 +1634,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
   }
 
   const answered = picked !== null
-  const pickedIsRight = picked !== null && picked === current.correct.trim()
+  const pickedIsRight = picked !== null && looseEquals(picked, current.correct)
   const options = current.options.map((o) => o.trim()).filter(Boolean)
 
   const advance = () => {
@@ -1649,7 +1654,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
   const pick = (opt: string) => {
     if (answered) return
     setPicked(opt)
-    const right = opt === current.correct.trim()
+    const right = looseEquals(opt, current.correct)
     setStats((s) => (right ? { ...s, right: s.right + 1 } : { ...s, wrong: s.wrong + 1 }))
     // Никаких «Проверить»/«Далее»: через мгновение — следующий вопрос
     timerRef.current = setTimeout(advance, right ? 650 : 1000)
@@ -1686,7 +1691,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
         {/* Варианты ответа: клик — мгновенная проверка */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3" role="group" aria-label="Варианты ответа">
           {options.map((opt) => {
-            const isCorrect = opt === current.correct.trim()
+            const isCorrect = looseEquals(opt, current.correct)
             const isPicked = picked === opt
             let style = 'border-orange-100 bg-white text-gray-800 hover:border-teal-300 hover:bg-teal-50'
             if (answered) {

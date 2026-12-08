@@ -134,6 +134,20 @@ export function quizInputIsCorrect(q: Pick<InlineQuizQuestion, 'correctAnswer'>,
   return accepted.length > 0 && given.length > 0 && accepted.includes(given)
 }
 
+/** Свободное равенство двух вариантов: регистр/пунктуация в конце/ё/пробелы не важны.
+ *  Для выбора варианта: эталон мог храниться в другом регистре («СОК» в словаре,
+ *  «сок» в вариантах) — строгое === признавало верный клик ошибкой. */
+export function looseEquals(a: string, b: string): boolean {
+  const x = answerNorm(a)
+  const y = answerNorm(b)
+  return x.length > 0 && x === y
+}
+
+/** Вариант выбора варианта верен: сравнение без учёта регистра/пунктуации */
+export function quizOptionIsCorrect(q: Pick<InlineQuizQuestion, 'correctAnswer'>, option: string): boolean {
+  return looseEquals(option, q.correctAnswer)
+}
+
 /**
  * Вопрос можно решить (учитель заполнил его полностью):
  * MC — есть непустой правильный вариант и минимум два разных варианта;
@@ -142,7 +156,8 @@ export function quizInputIsCorrect(q: Pick<InlineQuizQuestion, 'correctAnswer'>,
 export function inlineQuestionAnswerable(q: InlineQuizQuestion): boolean {
   if (q.type === 'input') return q.correctAnswer.trim().length > 0
   const opts = q.options.map((o) => o.trim()).filter(Boolean)
-  return opts.length >= 2 && opts.some((o) => o === q.correctAnswer.trim())
+  // Регистр не важен: эталон мог прийти из словаря в другом регистре («СОК» vs «сок»)
+  return opts.length >= 2 && opts.some((o) => quizOptionIsCorrect(q, o))
 }
 
 interface BlockBase {
