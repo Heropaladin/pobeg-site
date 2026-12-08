@@ -16,8 +16,10 @@
 //
 // Владелец (god) прямо здесь же правит и удаляет слова общего списка: карандаш
 // открывает форму правки (с кнопкой «Дозаполнить автоматически»), корзина —
-// подтверждение удаления. Слово исчезает из словаря целиком (карточки уже
-// собранных уроков остаются как были).
+// подтверждение удаления. ПЛЮС: кнопка «✨» рядом с карандашом — обновить слово
+// автосборкой БЕЗ открытия формы: пустые поля (перевод/транскрипция/MP3/картинка)
+// дозаполняются конвейером словаря и сохраняются, заполненные — не трогаются.
+// Слово исчезает из словаря целиком (карточки уже собранных уроков остаются как были).
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type VocabularyEntryDto } from '@/lib/api'
@@ -56,6 +58,7 @@ import {
   Pencil,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -114,6 +117,8 @@ export function VocabularyPickerDialog({
   const [editing, setEditing] = useState<VocabularyEntryDto | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<VocabularyEntryDto | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // «Обновить из словаря»: id слова, по которому сейчас идёт автосборка
+  const [refreshingId, setRefreshingId] = useState<string | null>(null)
   // ── Топики юнитов курса: слова группируются по юнитам, топик сворачивается ──
   const [unitTopics, setUnitTopics] = useState<UnitTopic[] | null>(null)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -396,6 +401,55 @@ export function VocabularyPickerDialog({
 
   const formMode = editing ? 'edit' : 'create'
 
+  // ── «Обновить из словаря» (god): автосборка дозаполняет пустые поля карточки ──
+  // Конвейер auto-enrich с existingId возвращает карточку с уже заполненными
+  // полями учителя и дозаполненными пустыми; PATCH сохраняет её в словарь.
+  // Ничего не открываем и не перетираем: нажал ✨ — слово стало полнее.
+  const refreshWord = async (w: VocabularyEntryDto) => {
+    if (refreshingId) return // один запрос за раз
+    setRefreshingId(w.id)
+    try {
+      const res = await api.autoEnrichWord(w.word, w.language || language || 'en', 'ru', w.id)
+      const filled: string[] = []
+      const patch: { translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string } = {}
+      if (!w.translation.trim() && res.word.translation.trim()) {
+        patch.translation = res.word.translation
+        filled.push('перевод')
+      }
+      if (!w.transcription.trim() && res.word.transcription.trim()) {
+        patch.transcription = res.word.transcription
+        filled.push('транскрипция')
+      }
+      if (!w.audioUrl.trim() && res.word.audioUrl.trim()) {
+        patch.audioUrl = res.word.audioUrl
+        filled.push('MP3')
+      }
+      if (!w.imageUrl.trim() && res.word.imageUrl.trim()) {
+        patch.imageUrl = res.word.imageUrl
+        if (res.word.imageThumbUrl) patch.imageThumbUrl = res.word.imageThumbUrl
+        filled.push('картинка')
+      }
+      if (filled.length === 0) {
+        toast({
+          title: `«${w.word}» уже заполнена полностью`,
+          description: 'Автозаполнению нечего добавить — поправьте слово вручную (карандаш).',
+        })
+        return
+      }
+      const updated = await api.updateVocabularyWord(w.id, patch)
+      setWords((prev) => (prev ? prev.map((x) => (x.id === updated.word.id ? updated.word : x)) : prev))
+      toast({
+        title: `«${updated.word.word}» дозаполнена из словаря`,
+        description: `Заполнено: ${filled.join(', ')}. Изменения увидят все уроки, где слово будет выбрано заново.`,
+      })
+      onDictionaryChanged?.()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : `Не удалось обновить «${w.word}»`, variant: 'destructive' })
+    } finally {
+      setRefreshingId(null)
+    }
+  }
+
   // ── Строка слова: общая для плоского списка и топиков ──
   const renderWordRow = (w: VocabularyEntryDto) => {
     const picked = isPicked(w)
@@ -445,9 +499,20 @@ export function VocabularyPickerDialog({
               <Music className="h-4 w-4" aria-hidden />
             </span>
           )}
-          {/* Владелец правит и удаляет слова прямо из общего списка */}
+          {/* Владелец: обновить слово автосборкой (без формы правки), править и удалять прямо из списка.
+              ✨ дозаполняет пустые поля (перевод/транскрипция/MP3/картинка) конвейером словаря */}
           {isGod && (
             <>
+              <button
+                type="button"
+                onClick={() => void refreshWord(w)}
+                disabled={refreshingId !== null}
+                aria-label={`Обновить слово «${w.word}» из словаря`}
+                title="Обновить из словаря: дозаполнить перевод, транскрипцию, MP3 и картинку (пустые поля)"
+                className="grid h-8 w-8 place-items-center rounded-full text-gray-300 transition hover:bg-violet-50 hover:text-violet-600 disabled:cursor-wait disabled:opacity-40"
+              >
+                {refreshingId === w.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+              </button>
               <button
                 type="button"
                 onClick={() => setEditing(w)}

@@ -15,6 +15,14 @@
 // юнита (шаги + блоки) в колонку Unit.content (JSONB) через PUT
 // /api/units/[id]/content. Заголовок/категория юнита сохраняются тем же
 // кликом (PATCH /api/units/[id]).
+//
+// ИСТОРИЯ ПРАВОК: Ctrl+Z / Ctrl+Shift+Z (и кнопки ↶/↷ в шапке) откатывают и
+// возвращают действия редактора — удаление блока/шага, добавление, правки.
+// В полях ввода работает нативный undo браузера; набор текста склеивается в
+// один шаг истории. Каждый ТИП блока имеет свой цвет шапки (тест — фиолетовый,
+// словарь — небесный, сборка — оранжевый…) — раньше все были бирюзовыми.
+// У примеров бейджей кнопка загрузки MP3 заменена на АВТОЗАПОЛНЕНИЕ из словаря
+// (Sparkles): перевод, транскрипция, MP3 и картинка одним тапом.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { pluralRu } from '@/lib/player'
@@ -88,17 +96,22 @@ import {
   HelpCircle,
   Image as ImageIcon,
   Italic,
+  Keyboard,
   Layers,
   List,
+  ListChecks,
   Loader2,
   Music,
   Pencil,
   Plus,
   Puzzle,
+  Redo2,
   RefreshCw,
+  Sparkles,
   Table as TableIcon,
   Trash2,
   Type,
+  Undo2,
   UploadCloud,
   X,
   Zap,
@@ -138,16 +151,143 @@ const TASK_TYPES: { type: 'quiz' | 'word_assembly' | 'typing'; title: string; de
 ]
 
 const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
-  text: '📝 Текст / Теория',
-  badge_rule: '🏷️ Бейджи и примеры с озвучкой',
-  vocabulary: '📚 Карточки слов (Словарь)',
-  quiz: '🎯 Тест (вопросы внутри блока)',
-  table: '📊 Таблица',
-  media: '🖼️ Медиа (Фото + Аудио)',
-  word_assembly: '🧩 Сборка слова из букв',
-  typing: '⌨️ Ввод слова вручную',
-  infinite_drill: '⚡ Бесконечный тренажер',
+  text: 'Текст / Теория',
+  badge_rule: 'Бейджи и примеры',
+  vocabulary: 'Карточки слов (Словарь)',
+  quiz: 'Тест',
+  table: 'Таблица',
+  media: 'Медиа (Фото + Аудио)',
+  word_assembly: 'Сборка слова',
+  typing: 'Ввод слова',
+  infinite_drill: 'Бесконечный тренажёр',
 }
+
+// ── Цветовая система типов блоков ─────────────────────────────────────────────
+// Раньше все карточки были бирюзовыми: шапки, кнопки, подсказки сливались в одно
+// пятно одного цвета, глазу не за что зацепиться. Теперь ТИП блока читается по
+// цвету шапки и акцентов: теория — зелёная, правила — бирюза, словарь — небесный,
+// тест — фиолетовый, сборка слова — оранжевая, ввод — лаймовый, таблица —
+// индиго, медиа — розовое, тренажёр — янтарный; штрафные по-прежнему красные.
+// Первичные действия страницы (Сохранить, «+ Задание», «Выбрать из словаря»)
+// остаются бирюзовыми — это цвет продукта, а не конкретного блока.
+interface BlockTheme {
+  /** рамка карточки */
+  border: string
+  /** рамка при наведении */
+  borderHover: string
+  /** шапка: фон + нижняя граница */
+  head: string
+  /** квадратик иконки типа */
+  icon: string
+  /** подпись типа в шапке */
+  label: string
+  /** мягкая акцентная кнопка «+ …» в теле блока */
+  add: string
+}
+
+const BLOCK_THEME: Record<LessonBlockType, BlockTheme> = {
+  text: {
+    border: 'border-emerald-200/80',
+    borderHover: 'hover:border-emerald-400',
+    head: 'border-emerald-100 bg-emerald-50/60',
+    icon: 'bg-emerald-100 text-emerald-600',
+    label: 'text-emerald-700',
+    add: 'bg-emerald-100 text-emerald-700 hover:bg-emerald-500 hover:text-white',
+  },
+  badge_rule: {
+    border: 'border-[#A7E8DC]',
+    borderHover: 'hover:border-[#00B49D]',
+    head: 'border-[#C6EFE7] bg-[#E6F7F4]/50',
+    icon: 'bg-[#C6EFE7] text-[#00775F]',
+    label: 'text-[#00775F]',
+    add: 'bg-[#E6F7F4] text-[#009682] hover:bg-[#00B49D] hover:text-white',
+  },
+  vocabulary: {
+    border: 'border-sky-200',
+    borderHover: 'hover:border-sky-400',
+    head: 'border-sky-100 bg-sky-50/60',
+    icon: 'bg-sky-100 text-sky-600',
+    label: 'text-sky-700',
+    add: 'bg-sky-100 text-sky-700 hover:bg-sky-500 hover:text-white',
+  },
+  quiz: {
+    border: 'border-violet-200',
+    borderHover: 'hover:border-violet-400',
+    head: 'border-violet-100 bg-violet-50/60',
+    icon: 'bg-violet-100 text-violet-600',
+    label: 'text-violet-700',
+    add: 'bg-violet-100 text-violet-700 hover:bg-violet-500 hover:text-white',
+  },
+  table: {
+    border: 'border-indigo-200',
+    borderHover: 'hover:border-indigo-400',
+    head: 'border-indigo-100 bg-indigo-50/60',
+    icon: 'bg-indigo-100 text-indigo-600',
+    label: 'text-indigo-700',
+    add: 'bg-indigo-100 text-indigo-700 hover:bg-indigo-500 hover:text-white',
+  },
+  media: {
+    border: 'border-rose-200',
+    borderHover: 'hover:border-rose-400',
+    head: 'border-rose-100 bg-rose-50/60',
+    icon: 'bg-rose-100 text-rose-600',
+    label: 'text-rose-700',
+    add: 'bg-rose-100 text-rose-700 hover:bg-rose-500 hover:text-white',
+  },
+  word_assembly: {
+    border: 'border-orange-200',
+    borderHover: 'hover:border-orange-400',
+    head: 'border-orange-100 bg-orange-50/60',
+    icon: 'bg-orange-100 text-orange-600',
+    label: 'text-orange-700',
+    add: 'bg-orange-100 text-orange-700 hover:bg-orange-500 hover:text-white',
+  },
+  typing: {
+    border: 'border-lime-300',
+    borderHover: 'hover:border-lime-500',
+    head: 'border-lime-200 bg-lime-50/70',
+    icon: 'bg-lime-200 text-lime-700',
+    label: 'text-lime-700',
+    add: 'bg-lime-100 text-lime-700 hover:bg-lime-500 hover:text-white',
+  },
+  infinite_drill: {
+    border: 'border-amber-200',
+    borderHover: 'hover:border-amber-400',
+    head: 'border-amber-100 bg-amber-50/70',
+    icon: 'bg-amber-100 text-amber-600',
+    label: 'text-amber-700',
+    add: 'bg-amber-100 text-amber-700 hover:bg-amber-500 hover:text-white',
+  },
+}
+
+/** Иконка типа блока для шапки карточки (цвет задаёт BLOCK_THEME) */
+function blockIcon(type: LessonBlockType): ReactNode {
+  switch (type) {
+    case 'text':
+      return <Type className="h-3.5 w-3.5" />
+    case 'badge_rule':
+      return <Layers className="h-3.5 w-3.5" />
+    case 'vocabulary':
+      return <BookOpen className="h-3.5 w-3.5" />
+    case 'quiz':
+      return <ListChecks className="h-3.5 w-3.5" />
+    case 'table':
+      return <TableIcon className="h-3.5 w-3.5" />
+    case 'media':
+      return <ImageIcon className="h-3.5 w-3.5" />
+    case 'word_assembly':
+      return <Puzzle className="h-3.5 w-3.5" />
+    case 'typing':
+      return <Keyboard className="h-3.5 w-3.5" />
+    case 'infinite_drill':
+      return <Zap className="h-3.5 w-3.5" />
+  }
+}
+
+// Ограничения истории undo/redo: 60 шагов; быстрая серия правок (набор текста)
+// склеивается в один шаг истории, если между правками меньше 700 мс
+const HISTORY_LIMIT = 60
+const HISTORY_COALESCE_MS = 700
 
 // Прилагательное языка курса для плейсхолдеров карточек слов
 function langAdj(name: string): string {
@@ -485,16 +625,18 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
   }
   // Штрафное задание — розовая рамка и плашка в шапке, чтобы учитель сразу видел
   const isPenalty = isPenaltyLessonBlock(props.block)
+  const theme = BLOCK_THEME[props.block.type]
   return (
     <div
       ref={setNodeRef}
       style={style}
       className={`group relative rounded-[20px] border bg-white shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all duration-200 ${
-        isPenalty ? 'border-rose-200 hover:border-rose-400' : 'border-[#EFECE6] hover:border-[#00B49D]/50'
+        isPenalty ? 'border-rose-200 hover:border-rose-400' : `${theme.border} ${theme.borderHover}`
       }`}
     >
-      {/* Шапка блока в стиле Notion: ручка перетаскивания + тип + действия */}
-      <div className={`flex items-center justify-between rounded-t-[20px] border-b px-4 py-2.5 ${isPenalty ? 'border-rose-100 bg-rose-50/60' : 'border-[#EFECE6]/80 bg-[#FAF6EC]/40'}`}>
+      {/* Шапка блока: цвет = ТИП блока (тест — фиолетовый, словарь — небесный,
+          сборка — оранжевый…), штрафные — красные. Иконка + подпись типа */}
+      <div className={`flex items-center justify-between rounded-t-[20px] border-b px-4 py-2.5 ${isPenalty ? 'border-rose-100 bg-rose-50/60' : theme.head}`}>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -506,7 +648,10 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
           >
             <GripVertical className="h-4 w-4" />
           </button>
-          <span className="text-xs font-bold uppercase tracking-wider text-gray-500">{BLOCK_TYPE_LABEL[props.block.type]}</span>
+          <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg ${isPenalty ? 'bg-rose-100 text-rose-600' : theme.icon}`} aria-hidden>
+            {blockIcon(props.block.type)}
+          </span>
+          <span className={`text-xs font-bold uppercase tracking-wider ${isPenalty ? 'text-rose-600' : theme.label}`}>{BLOCK_TYPE_LABEL[props.block.type]}</span>
           {isPenalty && (
             <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-600">штрафное</span>
           )}
@@ -604,7 +749,7 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError 
   )
 }
 
-function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'badge_rule' }> }) {
+function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'badge_rule' }> }) {
   // «Выбрать из словаря» для примеров: id примера, в который вставляем слово
   const [pickerExId, setPickerExId] = useState<string | null>(null)
   const courseLang = langFromSpeechLang(speechLang)
@@ -615,6 +760,57 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
       examples: item.examples.map((ex) => (ex.id === exId ? { ...ex, ...patch } : ex)),
     }))
     onUpdate({ ...block, items: next })
+  }
+
+  // ── Автозаполнение примера «как в словаре» (заменила ручную загрузку MP3) ──
+  // Фраза ищется в Глобальном словаре; нет — карточка собирается автоматически
+  // (перевод, транскрипция, MP3, картинка), сохраняется в словарь и привязывается
+  // к топику юнита. Заполненные учителем поля НЕ перетираются.
+  const [autoExId, setAutoExId] = useState<string | null>(null)
+
+  const autofillExample = async (exId: string) => {
+    if (autoExId) return // один запрос за раз
+    const ex = block.items.flatMap((i) => i.examples).find((e) => e.id === exId)
+    if (!ex) return
+    const phrase = ex.en.trim()
+    if (!phrase) {
+      showToast('Сначала введите фразу на изучаемом языке — автозаполнению нечего искать в словаре')
+      return
+    }
+    setAutoExId(exId)
+    try {
+      const outcome = await ensureDictionaryWord(phrase, courseLang, unitId, unitTerms)
+      const filled: string[] = []
+      const patch: Partial<(typeof block.items)[number]['examples'][number]> = {}
+      if (!ex.transcription.trim() && outcome.entry.transcription.trim()) {
+        patch.transcription = outcome.entry.transcription
+        filled.push('транскрипция')
+      }
+      if (!ex.ru.trim() && outcome.entry.translation.trim()) {
+        patch.ru = outcome.entry.translation
+        filled.push('перевод')
+      }
+      if (!ex.audioUrl.trim() && outcome.entry.audioUrl.trim()) {
+        patch.audioUrl = outcome.entry.audioUrl
+        filled.push('MP3')
+      }
+      if (!ex.imageUrl.trim() && outcome.entry.imageUrl.trim()) {
+        patch.imageUrl = outcome.entry.imageUrl
+        filled.push('картинка')
+      }
+      if (Object.keys(patch).length) patchExample(exId, patch)
+      const warn = outcome.warnings.length ? ` Предупреждение: ${outcome.warnings[0]}` : ''
+      const what = filled.length ? `Заполнено: ${filled.join(', ')}` : 'Все поля уже были заполнены — ничего не перетирали'
+      showToast(
+        outcome.created
+          ? `«${outcome.entry.word}» собрано автоматически, сохранено в словаре${outcome.linkedToUnit ? ' и добавлено в топик юнита' : ''}. ${what}.${warn}`
+          : `«${outcome.entry.word}» найдено в словаре. ${what}.${warn}`,
+      )
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось автозаполнить пример из словаря')
+    } finally {
+      setAutoExId(null)
+    }
   }
 
   return (
@@ -672,7 +868,6 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
             </div>
 
             {item.examples.map((ex, exIdx) => {
-              const uploading = isUploading(`${block.id}:${item.id}:${exIdx}`)
               return (
                 <div key={ex.id} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
                   <input
@@ -715,6 +910,18 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                     placeholder="Перевод (виден ученику сразу)"
                     className="min-w-[140px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-600 outline-none focus:border-[#00B49D]"
                   />
+                  {/* Автозаполнение «как в словаре» — СНАЧАЛА в ряду кнопок (левее всех):
+                      перевод, транскрипция, MP3 и картинка одним тапом, без модалок */}
+                  <button
+                    type="button"
+                    onClick={() => void autofillExample(ex.id)}
+                    disabled={autoExId !== null}
+                    title="Автозаполнить из словаря: перевод, транскрипция, MP3 и картинка (пустые поля)"
+                    aria-label="Автозаполнить пример из словаря"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 transition hover:bg-violet-500 hover:text-white disabled:cursor-wait disabled:opacity-60"
+                  >
+                    {autoExId === ex.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                  </button>
                   {(ex.en.trim() || ex.audioUrl) && (
                     <span className="flex items-center gap-1">
                       <AudioChip audioUrl={ex.audioUrl} text={ex.en || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
@@ -745,27 +952,6 @@ function BadgeRuleBlockBody({ block, onUpdate, uploadFile, isUploading, speechLa
                   >
                     <BookOpen className="h-3.5 w-3.5" />
                   </button>
-                  <UploadBtn
-                    kind="audio"
-                    label="MP3"
-                    doneLabel={ex.audioUrl ? '✓' : ''}
-                    uploading={uploading}
-                    onFile={(f) =>
-                      uploadFile(
-                        f,
-                        'audio',
-                        (url) => {
-                          const next = [...block.items]
-                          const nextEx = [...item.examples]
-                          nextEx[exIdx] = { ...ex, audioUrl: url }
-                          next[bIdx] = { ...item, examples: nextEx }
-                          onUpdate({ ...block, items: next })
-                        },
-                        `${block.id}:${item.id}:${exIdx}`,
-                      )
-                    }
-                    icon={<UploadCloud className="h-3.5 w-3.5" />}
-                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -942,16 +1128,16 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
             type="button"
             onClick={() => onUpdate({ ...block, reveal: 'visible' })}
             aria-pressed={block.reveal === 'visible'}
-            className={`rounded-lg px-3 py-1 text-xs font-bold transition ${block.reveal === 'visible' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`rounded-lg px-3 py-1 text-xs font-bold transition ${block.reveal === 'visible' ? 'bg-white text-sky-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
           >
             👀 Виден сразу
           </button>
         </div>
       </div>
 
-      <div className="flex items-start gap-2 rounded-2xl border border-[#A7E8DC] bg-[#E6F7F4]/50 px-3.5 py-2.5">
-        <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-[#009682]" aria-hidden />
-        <p className="text-xs leading-relaxed text-[#00775F]">
+      <div className="flex items-start gap-2 rounded-2xl border border-sky-200 bg-sky-50/60 px-3.5 py-2.5">
+        <BookOpen className="mt-0.5 h-4 w-4 shrink-0 text-sky-600" aria-hidden />
+        <p className="text-xs leading-relaxed text-sky-800">
           Слова берутся из <b>Глобального словаря</b> — MP3 грузится один раз и переиспользуется во всех уроках.
           Правки слов и загрузка аудио — на странице «Словарь курса» в Настройках.
         </p>
@@ -996,7 +1182,7 @@ function VocabularyBlockBody({ block, onUpdate, speechLang, courseName, onAudioE
                           disabled={syncingIdx === wIdx}
                           title="Обновить из словаря (перевод/транскрипция/аудио/картинка)"
                           aria-label={`Обновить «${w.word}» из словаря`}
-                          className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E6F7F4] text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-sky-50 text-sky-600 transition hover:bg-sky-500 hover:text-white disabled:opacity-60"
                         >
                           {syncingIdx === wIdx ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
                         </button>
@@ -1161,10 +1347,10 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
   }
 
   return (
-    <div className={`rounded-2xl border transition ${open ? 'border-[#00B49D]/50 bg-white shadow-sm' : penalty ? 'border-rose-200/70 bg-rose-50/30' : 'border-[#EFECE6] bg-[#FAF6EC]/40'}`}>
+    <div className={`rounded-2xl border transition ${open ? 'border-violet-300/80 bg-white shadow-sm' : penalty ? 'border-rose-200/70 bg-rose-50/30' : 'border-[#EFECE6] bg-[#FAF6EC]/40'}`}>
       {/* Сложенная карточка: номер, тип, текст вопроса, развернуть / удалить */}
       <div className="flex items-center gap-2 px-3 py-2.5">
-        <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-black ${open ? 'bg-[#00B49D] text-white' : penalty ? 'bg-rose-100 text-rose-600' : 'bg-[#E6F7F4] text-[#009682]'}`}>
+        <span className={`grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-black ${open ? 'bg-violet-500 text-white' : penalty ? 'bg-rose-100 text-rose-600' : 'bg-violet-100 text-violet-600'}`}>
           {index + 1}
         </span>
         {penalty && (
@@ -1184,7 +1370,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
         <button
           type="button"
           onClick={onToggle}
-          className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-[#009682]"
+          className="shrink-0 rounded-lg p-1.5 text-gray-400 transition hover:bg-white hover:text-violet-600"
           title={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
           aria-label={open ? 'Свернуть вопрос' : 'Редактировать вопрос'}
         >
@@ -1214,7 +1400,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
                 const options = q.options.length >= 2 ? q.options : [...q.options, '', ''].slice(0, 2)
                 onPatch({ type: 'multiple_choice', options })
               }}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'multiple_choice' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'multiple_choice' ? 'bg-white text-violet-700 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
             >
               ☑ Выбор варианта
             </button>
@@ -1223,7 +1409,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
               role="tab"
               aria-selected={q.type === 'input'}
               onClick={() => onPatch({ type: 'input' })}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'input' ? 'bg-white text-[#009682] shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${q.type === 'input' ? 'bg-white text-violet-700 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}
             >
               ⌨ Ввод текста
             </button>
@@ -1242,13 +1428,13 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
           {/* Словарь: слово из «кавычек» вопроса подтягивает перевод (в подсказку),
               картинку и MP3; слова нет в словаре — карточка соберётся автоматически
               и добавится в топик юнита (как «Выбрать из словаря» у сборки слова) */}
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#A7E8DC] bg-[#E6F7F4]/40 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-violet-200/70 bg-violet-50/60 px-3 py-2">
             <button
               type="button"
               onClick={() => void syncQuestionFromDict()}
               disabled={dictSyncing || !dictWord}
               title={dictWord ? `Найти «${dictWord}» в словаре (нет — собрать автоматически)` : 'Возьмите слово в тексте вопроса в кавычки-ёлочки «…»'}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-white px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:cursor-default disabled:opacity-50"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-violet-300 bg-white px-3.5 py-2 text-xs font-bold text-violet-600 transition hover:bg-violet-500 hover:text-white disabled:cursor-default disabled:opacity-50"
             >
               {dictSyncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
               Из словаря
@@ -1311,7 +1497,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
               <button
                 type="button"
                 onClick={() => onPatch({ options: [...q.options, ''] })}
-                className="rounded-full bg-[#E6F7F4] px-3 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+                className="rounded-full border border-dashed border-gray-300 bg-white px-3 py-1.5 text-xs font-bold text-gray-500 transition hover:border-violet-400 hover:text-violet-600"
               >
                 + Добавить вариант
               </button>
@@ -1355,8 +1541,8 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
                 aria-label={`Подсказка вопроса ${index + 1}`}
               />
             </div>
-            <div className="space-y-1.5 rounded-xl border border-[#00B49D]/20 bg-[#E6F7F4]/50 p-3">
-              <label className="flex items-center gap-1.5 text-xs font-bold text-[#007A6A]">
+            <div className="space-y-1.5 rounded-xl border border-violet-200/80 bg-violet-50/70 p-3">
+              <label className="flex items-center gap-1.5 text-xs font-bold text-violet-700">
                 <span aria-hidden>✅</span> Объяснение после ответа
               </label>
               <input
@@ -1364,7 +1550,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
                 value={q.explanation}
                 onChange={(e) => onPatch({ explanation: e.target.value })}
                 placeholder="Почему ответ правильный…"
-                className="w-full rounded-lg border border-[#00B49D]/30 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-[#00B49D]"
+                className="w-full rounded-lg border border-violet-200 bg-white px-3 py-1.5 text-xs text-gray-700 outline-none focus:border-violet-400"
                 aria-label={`Объяснение вопроса ${index + 1}`}
               />
             </div>
@@ -1489,7 +1675,7 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, u
       <button
         type="button"
         onClick={() => addQuestion('multiple_choice')}
-        className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+        className="inline-flex items-center gap-1.5 rounded-full bg-violet-100 px-3.5 py-2 text-xs font-bold text-violet-700 transition hover:bg-violet-500 hover:text-white"
       >
         <Plus className="h-3.5 w-3.5" /> Добавить вопрос
       </button>
@@ -1560,7 +1746,7 @@ function TableBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<L
     <div className="space-y-3 overflow-x-auto">
       <table className="w-full border-collapse text-sm">
         <thead>
-          <tr className="bg-[#E6F7F4]/80">
+          <tr className="bg-indigo-50/80">
             {block.headers.map((h, cIdx) => (
               <th key={cIdx} className="border border-[#EFECE6] p-2 text-left">
                 <input
@@ -1571,7 +1757,7 @@ function TableBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<L
                     nextH[cIdx] = e.target.value
                     onUpdate({ ...block, headers: nextH })
                   }}
-                  className="w-full bg-transparent text-xs font-bold uppercase tracking-wider text-[#007A6A] outline-none"
+                  className="w-full bg-transparent text-xs font-bold uppercase tracking-wider text-indigo-700 outline-none"
                   aria-label={`Заголовок колонки ${cIdx + 1}`}
                 />
               </th>
@@ -1616,7 +1802,7 @@ function TableBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<L
         <button
           type="button"
           onClick={() => onUpdate({ ...block, rows: [...block.rows, block.headers.map(() => '')] })}
-          className="rounded-full bg-[#E6F7F4] px-3 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+          className="rounded-full bg-indigo-100 px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-500 hover:text-white"
         >
           + Строка
         </button>
@@ -1657,7 +1843,7 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
           const file = e.dataTransfer.files?.[0]
           if (file) startUpload(file)
         }}
-        className="cursor-pointer rounded-2xl border-2 border-dashed border-[#00B49D]/40 bg-[#FAF6EC]/50 p-5 text-center transition hover:border-[#00B49D] hover:bg-[#E6F7F4]/30"
+        className="cursor-pointer rounded-2xl border-2 border-dashed border-rose-300/60 bg-[#FAF6EC]/50 p-5 text-center transition hover:border-rose-400 hover:bg-rose-50/40"
         title="Файл уедет в Supabase Storage, в блок сохранится публичная ссылка"
       >
         <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) startUpload(f); e.target.value = '' }} />
@@ -1665,13 +1851,13 @@ function MediaBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, 
           <div className="space-y-2">
             {/* Прямая ссылка Supabase Storage — NOT blob:, NOT base64 */}
             <img src={block.imageUrl} alt="Загруженное медиа" className="mx-auto max-h-56 rounded-xl object-cover shadow-sm" />
-            <div className="inline-block max-w-full truncate rounded-full border border-[#EFECE6] bg-white px-3 py-1 font-mono text-[11px] text-[#009682]" title={block.imageUrl}>
+            <div className="inline-block max-w-full truncate rounded-full border border-[#EFECE6] bg-white px-3 py-1 font-mono text-[11px] text-rose-500" title={block.imageUrl}>
               Supabase Storage: {block.storagePath || block.imageUrl}
             </div>
           </div>
         ) : (
           <div className="space-y-1.5 py-4">
-            {imgUp ? <Loader2 className="mx-auto h-8 w-8 animate-spin text-[#00B49D]" /> : <UploadCloud className="mx-auto h-8 w-8 text-[#00B49D]" />}
+            {imgUp ? <Loader2 className="mx-auto h-8 w-8 animate-spin text-rose-400" /> : <UploadCloud className="mx-auto h-8 w-8 text-rose-400" />}
             <div className="text-sm font-bold text-gray-700">{imgUp ? 'Загружаем в Supabase Storage…' : 'Перетащите изображение сюда или нажмите для загрузки'}</div>
             <div className="text-xs text-gray-400">Автоматическая загрузка в Supabase Storage (PNG, JPG, WEBP)</div>
           </div>
@@ -1775,7 +1961,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
             value={block.word}
             onChange={(e) => onUpdate({ ...block, word: e.target.value })}
             placeholder="Например: gracias"
-            className="w-full rounded-xl border border-violet-200 bg-violet-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-[#00B49D] focus:bg-white"
+            className="w-full rounded-xl border border-orange-200 bg-orange-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-orange-400 focus:bg-white"
             aria-label="Целевое слово"
           />
         </div>
@@ -1808,7 +1994,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
             disabled={syncing}
             title="Подтянуть перевод, картинку и MP3; слова нет в словаре — карточка соберётся сама и добавится в топик юнита"
             aria-label="Обновить из словаря"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4]/70 px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50/70 px-3.5 py-2 text-xs font-bold text-orange-600 transition hover:bg-orange-500 hover:text-white disabled:opacity-60"
           >
             {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
             Из словаря
@@ -1936,7 +2122,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
             value={block.word}
             onChange={(e) => onUpdate({ ...block, word: e.target.value })}
             placeholder="Например: to run"
-            className="w-full rounded-xl border border-emerald-200 bg-emerald-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-[#00B49D] focus:bg-white"
+            className="w-full rounded-xl border border-lime-300 bg-lime-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-lime-400 focus:bg-white"
             aria-label="Эталонное слово"
           />
         </div>
@@ -1977,7 +2163,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
             type="button"
             onClick={addVariant}
             disabled={!variantInput.trim()}
-            className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#00B49D] px-3.5 text-xs font-bold text-white transition hover:bg-[#009682] disabled:opacity-40"
+            className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-lime-500 px-3.5 text-xs font-bold text-white transition hover:bg-lime-600 disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5" /> Добавить
           </button>
@@ -1987,7 +2173,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
             {block.variants.map((v, i) => (
               <span
                 key={`${v}-${i}`}
-                className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-1 text-xs font-black text-gray-800"
+                className="inline-flex items-center gap-1 rounded-full border border-lime-300 bg-white px-2.5 py-1 text-xs font-black text-gray-800"
               >
                 {v}
                 <button
@@ -2023,7 +2209,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
             disabled={syncing}
             title="Подтянуть перевод, картинку и MP3; слова нет в словаре — карточка соберётся сама и добавится в топик юнита"
             aria-label="Обновить из словаря"
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4]/70 px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-lime-300 bg-lime-50/70 px-3.5 py-2 text-xs font-bold text-lime-700 transition hover:bg-lime-500 hover:text-white disabled:opacity-60"
           >
             {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
             Из словаря
@@ -2148,7 +2334,7 @@ function DrillItemCard({
           value={item.topic}
           onChange={(e) => onPatch({ topic: e.target.value })}
           placeholder="Тема (например: Present Simple)"
-          className="w-40 rounded-full border border-[#EFECE6] bg-white px-3 py-1.5 text-xs font-bold text-teal-700 outline-none transition focus:border-[#00B49D] sm:w-56"
+          className="w-40 rounded-full border border-[#EFECE6] bg-white px-3 py-1.5 text-xs font-bold text-amber-700 outline-none transition focus:border-[#00B49D] sm:w-56"
           aria-label={`Тема вопроса ${index + 1}`}
         />
         <button
@@ -2240,7 +2426,7 @@ function InfiniteDrillBlockBody({ block, onUpdate }: BlockBodyProps & { block: E
         onClick={() =>
           onUpdate({ ...block, items: [...block.items, { id: uid('d'), sentence: '', correct: '', options: ['', '', ''], topic: block.items.at(-1)?.topic.trim() || '' }] })
         }
-        className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+        className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3.5 py-2 text-xs font-bold text-amber-700 transition hover:bg-amber-500 hover:text-white"
       >
         <Plus className="h-3.5 w-3.5" /> Добавить вопрос
       </button>
@@ -2371,10 +2557,13 @@ function StepNavList({
   steps,
   activeIndex,
   onSelect,
+  onAddStep,
 }: {
   steps: ContentStep[]
   activeIndex: number
   onSelect: (idx: number) => void
+  /** Создать шаг прямо из панели: плюсик внизу списка (раньше — только в верхней панели) */
+  onAddStep?: () => void
 }) {
   return (
     <>
@@ -2411,6 +2600,17 @@ function StepNavList({
           </button>
         )
       })}
+
+      {onAddStep && (
+        <button
+          type="button"
+          onClick={onAddStep}
+          title="Создать новый шаг в конце юнита"
+          className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[#00B49D]/40 bg-[#E6F7F4]/30 px-2.5 py-2 text-xs font-bold text-[#009682] transition hover:border-[#00B49D] hover:bg-[#E6F7F4] hover:text-[#00775F]"
+        >
+          <Plus className="h-3.5 w-3.5" /> Новый шаг
+        </button>
+      )}
     </>
   )
 }
@@ -2468,6 +2668,10 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           setContent(stepsToContent(u))
         }
         setDirty(false)
+        // Новый документ: накопленная история undo/redo к нему не относится
+        pastRef.current = []
+        futureRef.current = []
+        setHistVersion((v) => v + 1)
       })
       .catch(() => showToast('Не удалось загрузить юнит'))
       .finally(() => {
@@ -2478,8 +2682,65 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     }
   }, [unitId, showToast])
 
+  // ── История правок (undo/redo) ──
+  // Каждая мутация контента сначала кладёт снимок «до» в past; Ctrl+Z возвращает
+  // снимок (текущее состояние уезжает в future), Ctrl+Shift+Z / Ctrl+Y возвращает
+  // вперёд. Быстрая серия правок (например набор текста) склеивается в ОДИН шаг
+  // истории (окно 700 мс) — иначе Ctrl+Z отматывал бы по одной букве. В полях
+  // ввода работает нативный undo браузера — глобальный слушатель их игнорирует.
+  // Ограничение — HISTORY_LIMIT шагов.
+  const pastRef = useRef<{ snapshot: UnitContent; at: number }[]>([])
+  const futureRef = useRef<UnitContent[]>([])
+  const contentRef = useRef<UnitContent | null>(null)
+  const [histVersion, setHistVersion] = useState(0) // перерисовка доступности кнопок
+
+  useEffect(() => {
+    contentRef.current = content
+  }, [content])
+
+  const undo = useCallback(() => {
+    const cur = contentRef.current
+    const entry = pastRef.current[pastRef.current.length - 1]
+    if (!cur || !entry) return
+    pastRef.current = pastRef.current.slice(0, -1)
+    futureRef.current = [...futureRef.current, cur]
+    contentRef.current = entry.snapshot
+    setContent(entry.snapshot)
+    setDirty(true)
+    setHistVersion((v) => v + 1)
+    showToast('Действие отменено')
+  }, [showToast])
+
+  const redo = useCallback(() => {
+    const cur = contentRef.current
+    const next = futureRef.current[futureRef.current.length - 1]
+    if (!cur || !next) return
+    futureRef.current = futureRef.current.slice(0, -1)
+    // at: 0 — запись redo никогда не склеивается с последующими правками
+    pastRef.current = [...pastRef.current, { snapshot: cur, at: 0 }].slice(-HISTORY_LIMIT)
+    contentRef.current = next
+    setContent(next)
+    setDirty(true)
+    setHistVersion((v) => v + 1)
+    showToast('Действие возвращено')
+  }, [showToast])
+
   // ── Мутации шагов/блоков ──
   const mutate = useCallback((fn: (c: UnitContent) => UnitContent) => {
+    const snapshot = contentRef.current
+    if (snapshot) {
+      const now = Date.now()
+      const last = pastRef.current[pastRef.current.length - 1]
+      if (last && now - last.at < HISTORY_COALESCE_MS) {
+        // Серия быстрых правок (набор текста): снимок ПЕРВОГО действия уже в past —
+        // только продлеваем окно склейки, чтобы Ctrl+Z не отматывал по одной букве
+        pastRef.current = [...pastRef.current.slice(0, -1), { snapshot: last.snapshot, at: now }]
+      } else {
+        pastRef.current = [...pastRef.current, { snapshot, at: now }].slice(-HISTORY_LIMIT)
+        futureRef.current = [] // новая ветка правок — redo больше недоступен
+      }
+      setHistVersion((v) => v + 1)
+    }
     setContent((prev) => (prev ? fn(prev) : prev))
     setDirty(true)
   }, [])
@@ -2701,6 +2962,28 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     return () => window.removeEventListener('keydown', onKey)
   }, [handleSave])
 
+  // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y → undo/redo истории правок. В полях ввода
+  // (input/textarea/contentEditable) работает нативный undo браузера — туда
+  // глобальный слушатель не вмешивается; клики по кнопкам, удаления блоков и
+  // шагов откатываются историей редактора.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return
+      const key = e.key.toLowerCase()
+      const isUndo = key === 'z' && !e.shiftKey
+      const isRedo = (key === 'z' && e.shiftKey) || key === 'y'
+      if (!isUndo && !isRedo) return
+      const target = e.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+      e.preventDefault()
+      if (isUndo) undo()
+      else redo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo, redo])
+
   // ⚠️ Защита от молчаливой потери правок: пока есть несохранённые изменения,
   // закрытие/обновление вкладки (F5, свайп «вниз» на мобильном) просит
   // подтверждение. Раньше refresh «сразу скидывал весь прогресс» без вопроса.
@@ -2732,6 +3015,10 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
 
   const speechLang = unit?.course.speechLang ?? 'en-US'
   const adj = useMemo(() => langAdj(unit?.course.name ?? ''), [unit?.course.name])
+
+  // История undo/redo: refs читаем при рендере, histVersion дёргает перерисовку
+  const canUndo = mode === 'editor' && pastRef.current.length > 0
+  const canRedo = mode === 'editor' && futureRef.current.length > 0
 
   if (loading || !content || !unit) {
     return (
@@ -2813,6 +3100,30 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
               <FileCode2 className="h-3.5 w-3.5" /> <span className="hidden sm:inline">JSON схема</span>
             </button>
             {mode === 'editor' && (
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-[#EFECE6] bg-[#FAF6EC] p-1" role="group" aria-label="История изменений">
+                <button
+                  type="button"
+                  onClick={undo}
+                  disabled={!canUndo}
+                  title="Отменить последнее действие (Ctrl+Z)"
+                  aria-label="Отменить последнее действие"
+                  className="grid h-7 w-7 place-items-center rounded-full text-gray-600 transition hover:bg-white hover:text-[#009682] disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-gray-600"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={redo}
+                  disabled={!canRedo}
+                  title="Вернуть отменённое (Ctrl+Shift+Z)"
+                  aria-label="Вернуть отменённое"
+                  className="grid h-7 w-7 place-items-center rounded-full text-gray-600 transition hover:bg-white hover:text-[#009682] disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-gray-600"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            {mode === 'editor' && (
               <button
                 type="button"
                 onClick={() => void handleSave()}
@@ -2837,7 +3148,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             aria-label="Навигация по шагам юнита"
             className="max-h-[calc(100vh-96px)] overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} />
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
           </nav>
         </aside>
 
@@ -3130,7 +3441,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             onClick={(e) => e.stopPropagation()}
             className="absolute bottom-[88px] right-4 max-h-[55vh] w-72 overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-2xl"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} />
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
           </div>
         </div>
       )}
