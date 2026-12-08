@@ -46,7 +46,7 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { api } from '@/lib/api'
 import type { VocabularyEntryDto } from '@/lib/api'
-import { langFromSpeechLang } from '@/lib/langs'
+import { langFromSpeechLang, langSamples } from '@/lib/langs'
 import { uploadLessonMedia, type MediaKind } from '@/lib/media'
 import {
   createLessonBlock,
@@ -762,7 +762,7 @@ function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError 
           </button>
           <button
             type="button"
-            onClick={() => onUpdate({ ...block, variant: 'callout', calloutTitle: block.calloutTitle || 'Главное правило проверки:' })}
+            onClick={() => onUpdate({ ...block, variant: 'callout' })}
             className={`rounded-lg px-3 py-1 text-xs font-bold transition ${block.variant === 'callout' ? 'bg-[#FFF5EE] text-[#F97316] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
           >
             Оранжевая врезка
@@ -813,6 +813,8 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
   // «Выбрать из словаря» для примеров: id примера, в который вставляем слово
   const [pickerExId, setPickerExId] = useState<string | null>(null)
   const courseLang = langFromSpeechLang(speechLang)
+  // Подсказки полей на ИЗУЧАЕМОМ языке: в английском юните «am / is», в испанском «soy / eres»
+  const samples = langSamples(courseLang)
 
   const patchExample = (exId: string, patch: Partial<(typeof block.items)[number]['examples'][number]>) => {
     const next = block.items.map((item) => ({
@@ -886,7 +888,7 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
                 next[bIdx] = { ...item, badge: e.target.value }
                 onUpdate({ ...block, items: next })
               }}
-              placeholder="am / is"
+              placeholder={samples.badgePair}
               className="w-24 rounded-full bg-[#00B49D] px-3 py-1.5 text-center text-sm font-bold text-white shadow-sm outline-none placeholder-white/70"
             />
             <input
@@ -1033,7 +1035,7 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
 
       <button
         type="button"
-        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: 'new', description: 'Описание новой формы…', examples: [{ id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '', imageUrl: '' }] }] })}
+        onClick={() => onUpdate({ ...block, items: [...block.items, { id: uid('b'), badge: '', description: '', examples: [{ id: uid('ex'), en: '', transcription: '', ru: '', audioUrl: '', imageUrl: '' }] }] })}
         className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
       >
         <Plus className="h-3.5 w-3.5" /> Добавить плашку с правилом
@@ -1671,7 +1673,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
                 type="text"
                 value={q.correctAnswer}
                 onChange={(e) => onPatch({ correctAnswer: e.target.value })}
-                placeholder="Например: I am at home, I'm at home"
+                placeholder={`Например: ${langSamples(courseLang).phrase}`}
                 className="w-full rounded-xl border border-[#00B49D]/30 bg-[#E6F7F4]/30 px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] focus:bg-white"
                 aria-label={`Правильный ответ вопроса ${index + 1}`}
               />
@@ -1916,7 +1918,8 @@ function TableBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<L
                     nextH[cIdx] = e.target.value
                     onUpdate({ ...block, headers: nextH })
                   }}
-                  className="w-full bg-transparent text-xs font-bold uppercase tracking-wider text-indigo-700 outline-none"
+                  placeholder={`Заголовок ${cIdx + 1}`}
+                  className="w-full bg-transparent text-xs font-bold uppercase tracking-wider text-indigo-700 outline-none placeholder:text-indigo-300 placeholder:font-medium placeholder:normal-case placeholder:tracking-normal"
                   aria-label={`Заголовок колонки ${cIdx + 1}`}
                 />
               </th>
@@ -2119,7 +2122,7 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
             type="text"
             value={block.word}
             onChange={(e) => onUpdate({ ...block, word: e.target.value })}
-            placeholder="Например: gracias"
+            placeholder={`Например: ${langSamples(courseLang).word}`}
             className="w-full rounded-xl border border-orange-200 bg-orange-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-orange-400 focus:bg-white"
             aria-label="Целевое слово"
           />
@@ -2280,7 +2283,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
             type="text"
             value={block.word}
             onChange={(e) => onUpdate({ ...block, word: e.target.value })}
-            placeholder="Например: to run"
+            placeholder={`Например: ${langSamples(courseLang).word}`}
             className="w-full rounded-xl border border-lime-300 bg-lime-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-lime-400 focus:bg-white"
             aria-label="Эталонное слово"
           />
@@ -2314,7 +2317,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
                 addVariant()
               }
             }}
-            placeholder={block.word.trim() ? `Например: ${block.word.trim()} без «to»…` : 'Например: run…'}
+            placeholder={block.word.trim() ? `Например: другой вариант «${block.word.trim()}»…` : 'Например: синоним или краткая форма…'}
             className="h-10 flex-1 rounded-xl border border-[#EFECE6] bg-white px-3.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
             aria-label="Новый вариант ответа"
           />
@@ -2436,7 +2439,7 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
 
 // Ввод вариантов через запятую: держим черновик в локальном стейте, чтобы
 // запятая не «съедалась» парсингом на каждый клавиш (в JSON — массив)
-function DrillOptionsInput({ value, onCommit }: { value: string[]; onCommit: (v: string[]) => void }) {
+function DrillOptionsInput({ value, onCommit, placeholder }: { value: string[]; onCommit: (v: string[]) => void; placeholder?: string }) {
   const joined = value.join(', ')
   const [draft, setDraft] = useState(joined)
   const [synced, setSynced] = useState(joined)
@@ -2463,7 +2466,7 @@ function DrillOptionsInput({ value, onCommit }: { value: string[]; onCommit: (v:
       type="text"
       value={draft}
       onChange={(e) => handleChange(e.target.value)}
-      placeholder="am, is, are"
+      placeholder={placeholder}
       className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2 text-sm text-gray-700 outline-none transition focus:border-[#00B49D]"
       aria-label="Варианты ответов через запятую"
     />
@@ -2476,11 +2479,14 @@ function DrillItemCard({
   index,
   onPatch,
   onRemove,
+  samples,
 }: {
   item: DrillItem
   index: number
   onPatch: (patch: Partial<DrillItem>) => void
   onRemove: () => void
+  /** Подсказки полей на изучаемом языке (langSamples) */
+  samples: ReturnType<typeof langSamples>
 }) {
   const ok = drillItemAnswerable(item)
   const blankOk = /_{2,}|\.{3}|…/.test(item.sentence)
@@ -2511,7 +2517,7 @@ function DrillItemCard({
         type="text"
         value={item.sentence}
         onChange={(e) => onPatch({ sentence: e.target.value })}
-        placeholder="Предложение с пропуском, например: I ___ happy"
+        placeholder={`Предложение с пропуском, например: ${samples.gapSentence}`}
         className={`w-full rounded-xl border bg-white px-3.5 py-2 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D] ${blankOk ? 'border-[#00B49D]/40' : 'border-amber-300'}`}
         aria-label={`Предложение вопроса ${index + 1}`}
       />
@@ -2526,14 +2532,14 @@ function DrillItemCard({
             type="text"
             value={item.correct}
             onChange={(e) => onPatch({ correct: e.target.value })}
-            placeholder="Например: am"
+            placeholder={`Например: ${samples.gapAnswer}`}
             className={`w-full rounded-xl border px-3.5 py-2 text-sm font-bold outline-none transition focus:border-[#00B49D] ${item.correct.trim() ? 'border-[#00B49D]/40 bg-[#E6F7F4]/30 text-gray-900' : 'border-[#EFECE6] bg-white text-gray-700'}`}
             aria-label={`Правильный ответ вопроса ${index + 1}`}
           />
         </div>
         <div className="space-y-1">
           <label className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Варианты (через запятую)</label>
-          <DrillOptionsInput value={item.options} onCommit={(options) => onPatch({ options })} />
+          <DrillOptionsInput value={item.options} onCommit={(options) => onPatch({ options })} placeholder={samples.gapVariants} />
         </div>
       </div>
 
@@ -2546,9 +2552,11 @@ function DrillItemCard({
   )
 }
 
-function InfiniteDrillBlockBody({ block, onUpdate }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'infinite_drill' }> }) {
+function InfiniteDrillBlockBody({ block, onUpdate, speechLang }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'infinite_drill' }> }) {
   const topics = drillTopics(block.items)
   const answerable = block.items.filter(drillItemAnswerable).length
+  // Подсказки полей на ИЗУЧАЕМОМ языке: «I ___ happy» в английском, «Yo ___ feliz» в испанском
+  const samples = langSamples(langFromSpeechLang(speechLang))
   return (
     <div className="space-y-3">
       <input
@@ -2575,6 +2583,7 @@ function InfiniteDrillBlockBody({ block, onUpdate }: BlockBodyProps & { block: E
           key={item.id}
           item={item}
           index={idx}
+          samples={samples}
           onPatch={(patch) => onUpdate({ ...block, items: block.items.map((x) => (x.id === item.id ? { ...x, ...patch } : x)) })}
           onRemove={() => onUpdate({ ...block, items: block.items.filter((x) => x.id !== item.id) })}
         />
@@ -2920,8 +2929,11 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
       const step: ContentStep = {
         id: uid('step'),
         label: `Шаг ${num}`,
-        title: `Шаг ${num}. Новый раздел урока`,
-        subtitle: 'Добавьте теорию, слова или мини-тест',
+        // Название/подзаголовок пустые: в полях видны СЕРЫЕ ПЛЕЙСХОЛДЕРЫ
+        // («Название шага…») — ничего стирать не нужно; в уроке ученика пустое
+        // название показывается плашкой «Шаг N» (contentToStepItems)
+        title: '',
+        subtitle: '',
         completed: false,
         blocks: [createLessonBlock('text')],
       }
@@ -3414,8 +3426,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             </div>
           ) : (
             <div className="pt-0.5">
-              <h1 className="text-lg font-extrabold leading-snug text-gray-900 sm:text-xl">{activeStep.title}</h1>
-              <p className="mt-0.5 text-xs text-gray-500 sm:text-sm">{activeStep.subtitle}</p>
+              {/* Пустое название — плашка шага («Шаг N»), как в уроке ученика (contentToStepItems) */}
+              <h1 className="text-lg font-extrabold leading-snug text-gray-900 sm:text-xl">{activeStep.title.trim() || activeStep.label}</h1>
+              {activeStep.subtitle.trim() && <p className="mt-0.5 text-xs text-gray-500 sm:text-sm">{activeStep.subtitle}</p>}
             </div>
           )}
         </section>

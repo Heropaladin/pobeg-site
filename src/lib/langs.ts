@@ -56,3 +56,79 @@ export function speechLangFor(lang: string): string {
   }
   return map[code] ?? 'es-ES'
 }
+
+// ── Серые подсказки редактора на ИЗУЧАЕМОМ языке ────────────────────────────────
+// Плейсхолдеры полей («Например: …») привязаны к языку курса: в английском
+// юните учитель видит «hello», а не испанское «gracias». Всё остальное
+// (пояснения, «Например:» и т.п.) остаётся на русском — языке учителя.
+
+export interface LangSamples {
+  /** Слово-пример для полей «слово/фраза» («hola», «hello») */
+  word: string
+  /** Фраза-пример для поля «правильный ответ» ввода текста */
+  phrase: string
+  /** Пара форм для подсказки бейджа правила («am / is», «soy / eres») */
+  badgePair: string
+  /** Предложение с пропуском для тренажёра («I ___ happy») */
+  gapSentence: string
+  /** Ответ на пропуск («am», «soy») */
+  gapAnswer: string
+  /** Варианты через запятую («am, is, are») */
+  gapVariants: string
+}
+
+const LANG_SAMPLES: Record<string, LangSamples> = {
+  es: {
+    word: 'hola',
+    phrase: 'Estoy en casa',
+    badgePair: 'soy / eres',
+    gapSentence: 'Yo ___ feliz',
+    gapAnswer: 'soy',
+    gapVariants: 'soy, eres, es',
+  },
+  en: {
+    word: 'hello',
+    phrase: "I am at home, I'm at home",
+    badgePair: 'am / is',
+    gapSentence: 'I ___ happy',
+    gapAnswer: 'am',
+    gapVariants: 'am, is, are',
+  },
+  fr: {
+    word: 'bonjour',
+    phrase: 'Je suis à la maison',
+    badgePair: 'suis / es',
+    gapSentence: 'Je ___ heureux',
+    gapAnswer: 'suis',
+    gapVariants: 'suis, es, est',
+  },
+  de: {
+    word: 'hallo',
+    phrase: 'Ich bin zu Hause',
+    badgePair: 'bin / bist',
+    gapSentence: 'Ich ___ glücklich',
+    gapAnswer: 'bin',
+    gapVariants: 'bin, bist, ist',
+  },
+  ja: {
+    word: 'こんにちは',
+    phrase: '家にいます',
+    badgePair: 'です',
+    gapSentence: '私は___',
+    gapAnswer: 'です',
+    gapVariants: 'です, ます',
+  },
+  ru: {
+    word: 'привет',
+    phrase: 'Я дома',
+    badgePair: 'я / ты',
+    gapSentence: 'Я ___ дома',
+    gapAnswer: 'есть',
+    gapVariants: 'есть, был, буду',
+  },
+}
+
+/** Примеры-подсказки на языке курса (неизвестный язык → английские примеры) */
+export function langSamples(lang: string): LangSamples {
+  return LANG_SAMPLES[normalizeLang(lang)] ?? LANG_SAMPLES.en
+}

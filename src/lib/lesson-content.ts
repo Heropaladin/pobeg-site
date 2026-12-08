@@ -390,9 +390,11 @@ export function newId(prefix: string): string {
 export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 'callout'): LessonBlock {
   switch (type) {
     case 'text':
+      // Пустые поля + СЕРЫЕ ПЛЕЙСХОЛДЕРЫ в редакторе: раньше текст был предзаполнен
+      // («Введите текст объяснения…») — учителю приходилось стирать его перед вводом
       return variant === 'callout'
-        ? { id: newId('blk'), type: 'text', variant: 'callout', calloutTitle: 'Главное правило проверки:', html: '<i>Введите текст важного правила или подсказки для ученика…</i>', audioText: '', audioUrl: '' }
-        : { id: newId('blk'), type: 'text', variant: 'standard', calloutTitle: '', html: 'Введите текст объяснения…', audioText: '', audioUrl: '' }
+        ? { id: newId('blk'), type: 'text', variant: 'callout', calloutTitle: '', html: '', audioText: '', audioUrl: '' }
+        : { id: newId('blk'), type: 'text', variant: 'standard', calloutTitle: '', html: '', audioText: '', audioUrl: '' }
     case 'badge_rule':
       return {
         id: newId('blk'),
@@ -400,8 +402,8 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         items: [
           {
             id: newId('b'),
-            badge: 'do',
-            description: 'используется с I, you, we, they.',
+            badge: '',
+            description: '',
             examples: [{ id: newId('ex'), en: '', transcription: '', ru: '', audioUrl: '', imageUrl: '' }],
           },
         ],
@@ -410,7 +412,7 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       return {
         id: newId('blk'),
         type: 'vocabulary',
-        title: 'Новые слова для изучения',
+        title: '',
         // Два вида блока (палитра «+ Добавить блок»): variant 'callout' — второй
         // вид «перевод виден сразу» (ученик не кликает спойлеры), 'standard' —
         // классический спойлер. Нормализация держит поле всегда заполненным.
@@ -428,10 +430,12 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       }
     }
     case 'table':
+      // Заголовки-плейсхолдеры: раньше стояли «КТО?/ФОРМА/ПРИМЕР» — их приходилось
+      // стирать под свою таблицу; сейчас серые подсказки в редакторе
       return {
         id: newId('blk'),
         type: 'table',
-        headers: ['КТО?', 'ФОРМА', 'ПРИМЕР'],
+        headers: ['', '', ''],
         rows: [
           ['', '', ''],
           ['', '', ''],
@@ -447,8 +451,8 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       return {
         id: newId('blk'),
         type: 'infinite_drill',
-        title: 'Тренажер',
-        items: [{ id: newId('d'), sentence: 'I ___ happy.', correct: '', options: ['', '', ''], topic: '' }],
+        title: '',
+        items: [{ id: newId('d'), sentence: '', correct: '', options: ['', '', ''], topic: '' }],
       }
   }
 }
@@ -895,9 +899,11 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
     else push(step.title, step.subtitle, [])
   }
 
-  // Совсем пустой юнит — один чистый шаг с текстом
+  // Совсем пустой юнит — один чистый шаг без названия: учитель сразу видит серые
+  // подсказки-плейсхолдеры («Название шага…», «Введите текст теории…»), ничего
+  // стирать не нужно
   if (!steps.length) {
-    push('Шаг 1. Новый раздел урока', 'Добавьте теорию, слова или мини-тест', [createLessonBlock('text')])
+    push('', '', [createLessonBlock('text')])
   }
 
   return { steps }
