@@ -45,6 +45,7 @@ import {
   drillItemAnswerable,
   drillTopics,
   inlineQuestionAnswerable,
+  isPenaltyLessonBlock,
   lessonBlocksSummary,
   newInlineQuizQuestion,
   normalizeUnitContent,
@@ -57,6 +58,7 @@ import {
   type LessonBlockType,
   type QuizLessonBlock,
   type QuizQuestionType,
+  type TypingBlock,
   type UnitContent,
 } from '@/lib/lesson-content'
 import type { UnitDetail } from '@/lib/types'
@@ -104,6 +106,11 @@ import {
 
 // ── Палитра типов блоков («+ Добавить блок») ───────────────────────────────────
 
+// Палитра «Добавить блок» — только КОНТЕНТНЫЕ блоки (теория, словарь, таблица…).
+// Решаемые задания (тест, сборка слова, ввод слова) собраны в отдельную кнопку
+// «+ Задание», а их штрафные версии — в «+ Штрафное задание» (см. TaskPickerMenu):
+// учитель на одной странице набирает обычные задания, а ниже отдельным блоком —
+// штрафные.
 const BLOCK_PALETTE: {
   type: LessonBlockType
   variant?: 'standard' | 'callout'
@@ -117,11 +124,17 @@ const BLOCK_PALETTE: {
   { type: 'badge_rule', title: 'Бейджи + Примеры', desc: 'Плашки (am/is/are) и фразы с переводом и озвучкой', icon: <Layers className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'vocabulary', title: 'Карточки слов (Словарь)', desc: 'Карточки из Глобального словаря: слово, перевод под спойлером, аудио и фото', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'vocabulary', variant: 'callout', title: 'Карточки слов — перевод сразу', desc: 'Тот же словарь, но перевод виден сразу, без спойлеров', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
-  { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: <HelpCircle className="h-4 w-4" />, color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: <ImageIcon className="h-4 w-4" />, color: 'bg-rose-50 text-rose-600 border-rose-200' },
-  { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Пул перемешанных букв — ученик кликами собирает слово', icon: <Puzzle className="h-4 w-4" />, color: 'bg-violet-50 text-violet-600 border-violet-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем, бесконечный цикл вопросов и живая статистика', icon: <Zap className="h-4 w-4" />, color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
+]
+
+// Три вида решаемых заданий: обычные (кнопка «+ Задание») и штрафные
+// (кнопка «+ Штрафное задание») — один и тот же набор
+const TASK_TYPES: { type: 'quiz' | 'word_assembly' | 'typing'; title: string; desc: string; icon: string }[] = [
+  { type: 'quiz', title: 'Тест (4 варианта)', desc: 'Вопросы с выбором варианта и вводом текста, по одному на странице', icon: '🎯' },
+  { type: 'word_assembly', title: 'Сборка слова', desc: 'Ученик собирает слово из перемешанных букв', icon: '🧩' },
+  { type: 'typing', title: 'Ввод слова вручную', desc: 'Ученик печатает ответ целиком; можно задать несколько принятых вариантов', icon: '⌨️' },
 ]
 
 const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
@@ -132,6 +145,7 @@ const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
   table: '📊 Таблица',
   media: '🖼️ Медиа (Фото + Аудио)',
   word_assembly: '🧩 Сборка слова из букв',
+  typing: '⌨️ Ввод слова вручную',
   infinite_drill: '⚡ Бесконечный тренажер',
 }
 
@@ -399,6 +413,47 @@ function BlockPickerMenu({ onSelect, onClose }: { onSelect: (type: LessonBlockTy
   )
 }
 
+// ── Меню выбора ЗАДАНИЯ: тест / сборка слова / ввод слова ─────────────────────
+// Одна кнопка «+ Задание» для обычных и «+ Штрафное задание» для штрафных:
+// тот же набор, у штрафных блок ставится флаг penalty — ученик видит их
+// отдельными страницами за ошибки.
+function TaskPickerMenu({ penalty, onSelect, onClose }: { penalty: boolean; onSelect: (type: 'quiz' | 'word_assembly' | 'typing') => void; onClose: () => void }) {
+  return (
+    <div className="my-2 animate-in fade-in zoom-in-95 rounded-2xl border border-[#EFECE6] bg-white p-3 shadow-xl duration-150">
+      <div className="mb-2 flex items-center justify-between border-b border-[#EFECE6] px-2 pb-2">
+        <span className={`text-xs font-bold uppercase tracking-wider ${penalty ? 'text-rose-500' : 'text-gray-400'}`}>
+          {penalty ? '⚠️ Штрафное задание — за ошибку ученика' : 'Выберите тип задания'}
+        </span>
+        <button type="button" onClick={onClose} className="rounded-lg p-1 text-gray-400 transition hover:bg-gray-100 hover:text-gray-600" aria-label="Закрыть">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        {TASK_TYPES.map((item) => (
+          <button
+            key={item.type}
+            type="button"
+            onClick={() => onSelect(item.type)}
+            className={`group flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
+              penalty
+                ? 'border-rose-100 bg-rose-50/50 hover:border-rose-300 hover:bg-rose-100/60'
+                : 'border-transparent hover:border-[#00B49D]/30 hover:bg-[#FAF6EC]/80'
+            }`}
+          >
+            <span className={`shrink-0 rounded-xl border p-2 text-lg transition-transform group-hover:scale-105 ${penalty ? 'border-rose-200 bg-white' : 'border-[#EFECE6] bg-white'}`} aria-hidden>
+              {item.icon}
+            </span>
+            <span className="min-w-0">
+              <span className={`block text-sm font-bold ${penalty ? 'text-rose-800' : 'text-gray-800 group-hover:text-[#009682]'}`}>{item.title}</span>
+              <span className="mt-0.5 block text-xs leading-snug text-gray-500">{item.desc}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 // ── Перетаскиваемая карточка блока (dnd-kit) ───────────────────────────────────
 
 interface BlockCardProps {
@@ -428,10 +483,18 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
     opacity: isDragging ? 0.6 : undefined,
     zIndex: isDragging ? 20 : undefined,
   }
+  // Штрафное задание — розовая рамка и плашка в шапке, чтобы учитель сразу видел
+  const isPenalty = isPenaltyLessonBlock(props.block)
   return (
-    <div ref={setNodeRef} style={style} className="group relative rounded-[20px] border border-[#EFECE6] bg-white shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all duration-200 hover:border-[#00B49D]/50">
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`group relative rounded-[20px] border bg-white shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all duration-200 ${
+        isPenalty ? 'border-rose-200 hover:border-rose-400' : 'border-[#EFECE6] hover:border-[#00B49D]/50'
+      }`}
+    >
       {/* Шапка блока в стиле Notion: ручка перетаскивания + тип + действия */}
-      <div className="flex items-center justify-between rounded-t-[20px] border-b border-[#EFECE6]/80 bg-[#FAF6EC]/40 px-4 py-2.5">
+      <div className={`flex items-center justify-between rounded-t-[20px] border-b px-4 py-2.5 ${isPenalty ? 'border-rose-100 bg-rose-50/60' : 'border-[#EFECE6]/80 bg-[#FAF6EC]/40'}`}>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -444,6 +507,9 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
             <GripVertical className="h-4 w-4" />
           </button>
           <span className="text-xs font-bold uppercase tracking-wider text-gray-500">{BLOCK_TYPE_LABEL[props.block.type]}</span>
+          {isPenalty && (
+            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-600">штрафное</span>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -1806,6 +1872,219 @@ function WordAssemblyBlockBody({ block, onUpdate, uploadFile, isUploading, speec
   )
 }
 
+// ── Блок «Ввод слова вручную» (редактор учителя) ──────────────────────────────
+// Эталонное слово/фраза + ПРИНЯТЫЕ ВАРИАНТЫ чипсами (Enter — добавить, × —
+// убрать): «to run» и «run» оба верны — никакой жёсткой проверки и никаких
+// вариантов через черточку. Слово можно подтянуть из Глобального словаря
+// («Выбрать из словаря» / «Из словаря») — вместе с переводом, картинкой и MP3.
+function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'typing' }> }) {
+  const imgUp = isUploading(`${block.id}:img`)
+  const audUp = isUploading(`${block.id}:aud`)
+  const adj = langAdj(courseName)
+  const courseLang = langFromSpeechLang(speechLang)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [variantInput, setVariantInput] = useState('')
+
+  const applyDictEntry = (entry: VocabularyEntryDto) => {
+    onUpdate({
+      ...block,
+      word: entry.word.trim() || block.word,
+      hint: entry.translation.trim() ? entry.translation : block.hint,
+      imageUrl: entry.imageUrl || block.imageUrl,
+      audioUrl: entry.audioUrl || block.audioUrl,
+    })
+  }
+
+  const syncFromDict = async () => {
+    const word = block.word.trim()
+    if (!word || syncing) return
+    setSyncing(true)
+    try {
+      const outcome = await ensureDictionaryWord(word, courseLang, unitId, unitTerms)
+      applyDictEntry(outcome.entry)
+      const warn = outcome.warnings.length ? ` Предупреждение: ${outcome.warnings[0]}` : ''
+      showToast(
+        outcome.created
+          ? `«${outcome.entry.word}» собрано автоматически и сохранено в словаре${outcome.linkedToUnit ? ' — добавлено в топик юнита' : ''}.${warn}`
+          : `Данные «${outcome.entry.word}» подтянуты из словаря.${warn}`,
+      )
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось подтянуть слово из словаря')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const addVariant = () => {
+    const v = variantInput.trim()
+    if (!v) return
+    const dup =
+      v.toLowerCase() === block.word.trim().toLowerCase() ||
+      block.variants.some((x) => x.trim().toLowerCase() === v.toLowerCase())
+    if (!dup) onUpdate({ ...block, variants: [...block.variants, v].slice(0, 12) })
+    setVariantInput('')
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Слово или фраза — эталон ({adj})</label>
+          <input
+            type="text"
+            value={block.word}
+            onChange={(e) => onUpdate({ ...block, word: e.target.value })}
+            placeholder="Например: to run"
+            className="w-full rounded-xl border border-emerald-200 bg-emerald-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-[#00B49D] focus:bg-white"
+            aria-label="Эталонное слово"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Подсказка / перевод</label>
+          <input
+            type="text"
+            value={block.hint}
+            onChange={(e) => onUpdate({ ...block, hint: e.target.value })}
+            placeholder="Например: бегать"
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Подсказка или перевод"
+          />
+        </div>
+      </div>
+
+      {/* Принятые варианты чипсами: «run» при эталоне «to run» — оба верны */}
+      <div className="space-y-2 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        <label className="block text-xs font-bold uppercase tracking-wider text-gray-400">
+          Принятые варианты ответа <span className="font-medium normal-case text-gray-400">(необязательно — Enter или «+»)</span>
+        </label>
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={variantInput}
+            onChange={(e) => setVariantInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                addVariant()
+              }
+            }}
+            placeholder={block.word.trim() ? `Например: ${block.word.trim()} без «to»…` : 'Например: run…'}
+            className="h-10 flex-1 rounded-xl border border-[#EFECE6] bg-white px-3.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Новый вариант ответа"
+          />
+          <button
+            type="button"
+            onClick={addVariant}
+            disabled={!variantInput.trim()}
+            className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#00B49D] px-3.5 text-xs font-bold text-white transition hover:bg-[#009682] disabled:opacity-40"
+          >
+            <Plus className="h-3.5 w-3.5" /> Добавить
+          </button>
+        </div>
+        {block.variants.length > 0 && (
+          <div className="flex flex-wrap gap-1.5" aria-label="Принятые варианты">
+            {block.variants.map((v, i) => (
+              <span
+                key={`${v}-${i}`}
+                className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-white px-2.5 py-1 text-xs font-black text-gray-800"
+              >
+                {v}
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ ...block, variants: block.variants.filter((_, j) => j !== i) })}
+                  className="rounded-full p-0.5 text-gray-400 transition hover:bg-rose-50 hover:text-rose-500"
+                  aria-label={`Убрать вариант ${v}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <p className="text-[11px] leading-snug text-gray-400">
+          Засчитывается эталон и любой из вариантов — без учёта регистра и пунктуации. Никаких «to run | run» через черточку.
+        </p>
+      </div>
+
+      {/* Словарь: подгрузить слово с готовой картинкой и MP3, не набирая руками */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#009682]"
+        >
+          <BookOpen className="h-3.5 w-3.5" aria-hidden /> Выбрать из словаря
+        </button>
+        {block.word.trim() && (
+          <button
+            type="button"
+            onClick={() => void syncFromDict()}
+            disabled={syncing}
+            title="Подтянуть перевод, картинку и MP3; слова нет в словаре — карточка соберётся сама и добавится в топик юнита"
+            aria-label="Обновить из словаря"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4]/70 px-3.5 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:opacity-60"
+          >
+            {syncing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden />}
+            Из словаря
+          </button>
+        )}
+        <span className="text-[11px] leading-snug text-gray-400">
+          Слово из словаря привнесёт перевод, картинку и MP3. Слова нет в словаре — соберётся само и добавится в топик этого юнита
+        </span>
+      </div>
+
+      {/* Картинка-подсказка + озвучка */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        {block.imageUrl ? (
+          <div className="relative inline-block">
+            <img src={block.imageUrl} alt={block.word || 'Картинка-подсказка'} className="h-20 w-auto rounded-xl border border-[#EFECE6] object-cover" />
+            <button
+              type="button"
+              onClick={() => onUpdate({ ...block, imageUrl: '' })}
+              className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1 text-white transition hover:bg-black"
+              aria-label="Убрать картинку"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+        <UploadBtn
+          kind="image"
+          label="+ Картинка"
+          doneLabel={block.imageUrl ? 'Сменить картинку' : '+ Картинка'}
+          uploading={imgUp}
+          onFile={(f) => uploadFile(f, 'image', (url) => onUpdate({ ...block, imageUrl: url }), `${block.id}:img`)}
+        />
+        <UploadBtn
+          kind="audio"
+          label="+ MP3 слова"
+          doneLabel={block.audioUrl ? 'MP3 ✓' : '+ MP3 слова'}
+          uploading={audUp}
+          onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }), `${block.id}:aud`)}
+        />
+        {(block.word.trim() || block.audioUrl) && (
+          <span className="flex items-center gap-1">
+            <AudioChip audioUrl={block.audioUrl} text={block.word || 'audio'} lang={speechLang} rate={0.9} onFileError={onAudioError} />
+            {block.audioUrl && <AudioRemoveBtn onRemove={() => onUpdate({ ...block, audioUrl: '' })} />}
+          </span>
+        )}
+      </div>
+      <p className="text-[11px] text-gray-400">
+        Ученик увидит подсказку{block.imageUrl ? ' и картинку' : ''} и напечатает ответ целиком на клавиатуре. Без MP3 слово озвучится синтезом речи при верном вводе.
+      </p>
+
+      <VocabularyPickerDialog
+        open={pickerOpen}
+        language={courseLang}
+        onOpenChange={setPickerOpen}
+        pickedWords={block.word.trim() ? [block.word] : []}
+        onPick={applyDictEntry}
+      />
+    </div>
+  )
+}
+
 // ── Блок «Бесконечный тренажер» (редактор учителя) ─────────────────────────────
 // Список вопросов: предложение с пропуском «___», правильный ответ, варианты
 // через запятую и тема. Вопросы хранятся в items[] JSONB блока.
@@ -2150,6 +2429,8 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const [mode, setMode] = useState<'editor' | 'student'>('editor')
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [openPickerAt, setOpenPickerAt] = useState<number | null>(null)
+  // Открытое меню добавления ЗАДАНИЙ: 'task' — обычное, 'penalty' — штрафное
+  const [openTaskPicker, setOpenTaskPicker] = useState<'task' | 'penalty' | null>(null)
   const [showJson, setShowJson] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -2298,6 +2579,32 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     updateStep(activeStepIndex, { blocks: nextBlocks })
     setOpenPickerAt(null)
     showToast('Блок добавлен')
+  }
+
+  // ── Добавление ЗАДАНИЯ: обычного (в конец обычных) или штрафного (в конец, в секцию штрафных) ──
+  // Обычные задания встают после последнего обычного блока — выше секции штрафных;
+  // штрафные — в самый конец шага. Учитель набирает на одной странице, например,
+  // 5 сборок слов, а ниже вторым блоком — штрафные тесты.
+  const handleInsertTask = (type: 'quiz' | 'word_assembly' | 'typing', penalty: boolean) => {
+    if (!currentStep) return
+    const base = createLessonBlock(type)
+    const newBlock = (penalty ? { ...base, penalty: true } : base) as LessonBlock
+    const nextBlocks = [...currentStep.blocks]
+    if (penalty) {
+      nextBlocks.push(newBlock)
+    } else {
+      let lastRegularIdx = -1
+      for (let i = nextBlocks.length - 1; i >= 0; i--) {
+        if (!isPenaltyLessonBlock(nextBlocks[i])) {
+          lastRegularIdx = i
+          break
+        }
+      }
+      nextBlocks.splice(lastRegularIdx + 1, 0, newBlock)
+    }
+    updateStep(activeStepIndex, { blocks: nextBlocks })
+    setOpenTaskPicker(null)
+    showToast(penalty ? 'Штрафное задание добавлено' : 'Задание добавлено')
   }
 
   const handleUpdateBlock = (blockIdx: number, updated: LessonBlock) => {
@@ -2661,7 +2968,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                   <BlockPickerMenu onSelect={(t, v) => handleInsertBlock(0, t, v)} onClose={() => setOpenPickerAt(null)} />
                 )}
 
-                {activeStep.blocks.map((block, bIdx) => (
+                {activeStep.blocks.filter((b) => !isPenaltyLessonBlock(b)).map((block) => {
+                  const bIdx = activeStep.blocks.findIndex((b) => b.id === block.id)
+                  return (
                   <div key={block.id}>
                     <SortableBlockCard
                       block={block}
@@ -2677,6 +2986,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       {block.type === 'table' && <TableBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'media' && <MediaBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'word_assembly' && <WordAssemblyBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                      {block.type === 'typing' && <TypingBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'infinite_drill' && <InfiniteDrillBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                     </SortableBlockCard>
 
@@ -2694,11 +3004,78 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       <BlockPickerMenu onSelect={(t, v) => handleInsertBlock(bIdx + 1, t, v)} onClose={() => setOpenPickerAt(null)} />
                     )}
                   </div>
-                ))}
+                  )
+                })}
+
+                {/* ── Панель заданий: обычные и штрафные — два отдельных меню ── */}
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setOpenTaskPicker(openTaskPicker === 'task' ? null : 'task')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#009682]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Задание (тест · сборка · ввод)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOpenTaskPicker(openTaskPicker === 'penalty' ? null : 'penalty')}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-500 hover:text-white"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Штрафное задание
+                  </button>
+                </div>
+                {openTaskPicker === 'task' && (
+                  <TaskPickerMenu penalty={false} onSelect={(t) => handleInsertTask(t, false)} onClose={() => setOpenTaskPicker(null)} />
+                )}
+                {openTaskPicker === 'penalty' && (
+                  <TaskPickerMenu penalty onSelect={(t) => handleInsertTask(t, true)} onClose={() => setOpenTaskPicker(null)} />
+                )}
+
+                {/* ── Секция штрафных заданий: ниже обычных, отдельным блоком ── */}
+                {activeStep.blocks.some((b) => isPenaltyLessonBlock(b)) && (
+                  <div className="space-y-3 rounded-[20px] border border-rose-200 bg-rose-50/50 p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-sm font-extrabold text-rose-700">
+                          <span aria-hidden>⚠️</span> Штрафные задания ({activeStep.blocks.filter((b) => isPenaltyLessonBlock(b)).length})
+                        </div>
+                        <p className="mt-0.5 text-xs leading-snug text-gray-500">
+                          Ошибка в обычном задании → штрафная страница сразу на экран, затем перепроход ошибочного. Если ошибок не было — штрафные показываются после всех обычных. Все их нужно пройти, прежде чем шаг завершится.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setOpenTaskPicker(openTaskPicker === 'penalty' ? null : 'penalty')}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Штрафное
+                      </button>
+                    </div>
+
+                    {activeStep.blocks.map((block, bIdx) => {
+                      if (!isPenaltyLessonBlock(block)) return null
+                      return (
+                        <div key={block.id}>
+                          <SortableBlockCard
+                            block={block}
+                            onUpdate={(updated) => handleUpdateBlock(bIdx, updated)}
+                            onDelete={() => handleDeleteBlock(bIdx)}
+                            onDuplicate={() => handleDuplicateBlock(bIdx)}
+                            {...blockCardProps}
+                          >
+                            {block.type === 'quiz' && <QuizBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                            {block.type === 'word_assembly' && <WordAssemblyBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                            {block.type === 'typing' && <TypingBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                          </SortableBlockCard>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
 
                 {activeStep.blocks.length === 0 && (
                   <div className="space-y-3 rounded-[20px] border-2 border-dashed border-[#EFECE6] bg-white p-10 text-center">
-                    <p className="text-sm text-gray-500">В этом шаге пока нет ни одного блока. Добавьте теорию, слова или мини-тест!</p>
+                    <p className="text-sm text-gray-500">В этом шаге пока нет ни одного блока. Добавьте теорию, слова или задания!</p>
                     <button
                       type="button"
                       onClick={() => setOpenPickerAt(-1)}

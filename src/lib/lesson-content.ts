@@ -18,6 +18,7 @@ export type LessonBlockType =
   | 'table'
   | 'media'
   | 'word_assembly'
+  | 'typing'
   | 'infinite_drill'
 
 // Пример-фраза внутри плашки badge_rule: англ + транскрипция + рус + своя озвучка (mp3).
@@ -183,10 +184,14 @@ export interface VocabularyBlock extends BlockBase {
 // банк вопросов — урок самодостаточен в JSONB.
 // penaltyQuestions — «штрафные» вопросы: при ошибке в обычном вопросе ученик
 // проходит эти дополнительные, прежде чем двигаться дальше.
+// penalty — блок целиком ШТРАФНЫЙ: добавляется кнопкой «+ Штрафное задание»,
+// показывается ученику как отдельная страница за ошибку в обычном задании.
 export interface QuizLessonBlock extends BlockBase {
   type: 'quiz'
   questions: InlineQuizQuestion[]
   penaltyQuestions: InlineQuizQuestion[]
+  /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
+  penalty?: boolean
 }
 
 // Таблица правил: шапка + строки (редактируется нормальным UI, не через «|»)
@@ -212,6 +217,7 @@ export interface MediaLessonBlock extends BlockBase {
 // Сборка слова из букв: ученик кликает буквы из перемешанного пула и собирает
 // слово в пустые клеточки. Клик по букве в слове возвращает её в пул.
 // Слово собрано верно → зелёная галочка, озвучка, кнопка «Собрать заново».
+// penalty — блок целиком ШТРАФНЫЙ (аналогично quiz.penalty).
 export interface WordAssemblyBlock extends BlockBase {
   type: 'word_assembly'
   /** Целевое слово (например «gracias») */
@@ -222,6 +228,29 @@ export interface WordAssemblyBlock extends BlockBase {
   imageUrl: string
   /** mp3 слова; пусто — синтез речи по word (звучит при правильной сборке) */
   audioUrl: string
+  /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
+  penalty?: boolean
+}
+
+// Ввод слова вручную: ученик печатает ответ ЦЕЛИКОМ на клавиатуре — без
+// клеточек и пула букв. Засчитывается ЛЮБОЙ из принятых вариантов (эталон word
+// плюс variants) без учёта регистра/пунктуации: «run» и «to run» оба верны.
+// Учитель добавляет варианты удобными чипсами (Enter — добавить, клик по × —
+// убрать), никаких «to run | run» через черточку.
+export interface TypingBlock extends BlockBase {
+  type: 'typing'
+  /** Эталонное слово/фраза (главный ответ; по нему звучит озвучка без mp3) */
+  word: string
+  /** Дополнительные принятые варианты («run» при эталоне «to run») */
+  variants: string[]
+  /** Подсказка/перевод (например «бегать») */
+  hint: string
+  /** Опциональная картинка-подсказка */
+  imageUrl: string
+  /** mp3; пусто — синтез речи по word (звучит при верном вводе) */
+  audioUrl: string
+  /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
+  penalty?: boolean
 }
 
 // Вопрос бесконечного тренажёра: предложение с пропуском «I ___ happy»,
@@ -273,7 +302,64 @@ export type LessonBlock =
   | TableLessonBlock
   | MediaLessonBlock
   | WordAssemblyBlock
+  | TypingBlock
   | InfiniteDrillBlock
+
+// ── Задания шага (гейты «Дальше», очередь штрафных, серверная валидация) ──────
+
+/** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод) */
+export interface InteractiveTaskRef {
+  blockId: string
+  type: 'quiz' | 'word_assembly' | 'typing'
+  /** Штрафной блок — потребляется за ошибки, не входит в базовый минимум */
+  penalty: boolean
+  /** id задач, которые должны быть решены (вопросы quiz — по id вопроса;
+   *  сборка/ввод — id самого блока). Пусто у штрафного quiz без вопросов. */
+  taskIds: string[]
+}
+
+/** Все решаемые задания массива блоков по порядку расположения (обычные и штрафные вперемешку, как лежат) */
+export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef[] {
+  const out: InteractiveTaskRef[] = []
+  for (const b of blocks) {
+    if (b.type === 'quiz') {
+      const taskIds = b.questions.filter(inlineQuestionAnswerable).map((q) => q.id)
+      if (taskIds.length > 0) out.push({ blockId: b.id, type: 'quiz', penalty: b.penalty === true, taskIds })
+    } else if (b.type === 'word_assembly') {
+      if (b.word.trim()) out.push({ blockId: b.id, type: 'word_assembly', penalty: b.penalty === true, taskIds: [b.id] })
+    } else if (b.type === 'typing') {
+      if (typingAnswerable(b)) out.push({ blockId: b.id, type: 'typing', penalty: b.penalty === true, taskIds: [b.id] })
+    }
+  }
+  return out
+}
+
+/** Штрафной блок уровня шага (quiz / word_assembly / typing с флагом penalty) */
+export function isPenaltyLessonBlock(b: LessonBlock): boolean {
+  return (b.type === 'quiz' || b.type === 'word_assembly' || b.type === 'typing') && b.penalty === true
+}
+
+/** Задание можно решать: учитель заполнил эталон и (хотя бы один) принятый вариант */
+export function typingAnswerable(b: Pick<TypingBlock, 'word' | 'variants'>): boolean {
+  return b.word.trim().length > 0 || b.variants.some((v) => v.trim().length > 0)
+}
+
+/** Все принятые варианты ввода: эталон + variants (нормализованные, без пустых) */
+export function typingAcceptedAnswers(b: Pick<TypingBlock, 'word' | 'variants'>): string[] {
+  const out: string[] = []
+  for (const raw of [b.word, ...b.variants]) {
+    const v = answerNorm(raw)
+    if (v && !out.includes(v)) out.push(v)
+  }
+  return out
+}
+
+/** Сверка ответа ученика с эталоном и вариантами (без учёта регистра/пунктуации) */
+export function typingIsCorrect(b: Pick<TypingBlock, 'word' | 'variants'>, input: string): boolean {
+  const accepted = typingAcceptedAnswers(b)
+  const given = answerNorm(input)
+  return accepted.length > 0 && given.length > 0 && accepted.includes(given)
+}
 
 // ── Шаги и юнит ────────────────────────────────────────────────────────────────
 
@@ -355,6 +441,8 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       return { id: newId('blk'), type: 'media', imageUrl: '', storagePath: '', caption: '', audioText: '', audioUrl: '' }
     case 'word_assembly':
       return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '' }
+    case 'typing':
+      return { id: newId('blk'), type: 'typing', word: '', variants: [], hint: '', imageUrl: '', audioUrl: '' }
     case 'infinite_drill':
       return {
         id: newId('blk'),
@@ -490,6 +578,9 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         type: 'quiz',
         questions,
         penaltyQuestions,
+        // Штрафной блок уровня шага (за ошибку в обычном задании) — у старых
+        // юнитов поля нет, поэтому undefined → false
+        penalty: b.penalty === true,
       }
     }
     case 'table': {
@@ -524,7 +615,27 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         hint: str(b.hint, 500),
         imageUrl: str(b.imageUrl, 2000),
         audioUrl: str(b.audioUrl, 2000),
+        penalty: b.penalty === true,
       }
+    case 'typing': {
+      // Варианты — массив строк; на всякий случай принимаем и строку через «|»
+      // (старые черновики), но нормальный путь — чипсы в редакторе
+      const rawVariants = Array.isArray(b.variants)
+        ? b.variants.map((v) => (typeof v === 'string' ? v.slice(0, 300) : ''))
+        : typeof b.variants === 'string'
+          ? (b.variants as string).split('|').map((v) => v.trim().slice(0, 300))
+          : []
+      return {
+        id,
+        type: 'typing',
+        word: str(b.word, 300),
+        variants: rawVariants.filter((v) => v.trim()).slice(0, 12),
+        hint: str(b.hint, 500),
+        imageUrl: str(b.imageUrl, 2000),
+        audioUrl: str(b.audioUrl, 2000),
+        penalty: b.penalty === true,
+      }
+    }
     case 'infinite_drill': {
       // Варианты в JSON — массив строк; на всякий случай принимаем и строку
       // «am, is, are» (учитель мог ввести варианты через запятую напрямую в JSON)
@@ -794,11 +905,9 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
 
 // ── UnitContent → шаги урока ученика (kind = 'BLOCKS') ─────────────────────────
 
-/**
- * Превращает блочный контент юнита в LessonStepItem[] для страницы урока:
+/** Превращает блочный контент юнита в LessonStepItem[] для страницы урока:
  * каждый шаг становится BLOCKS-шагом с body { blocks, format: 'gemini' }.
- * Рендер — LessonContentView (blocks-view.tsx), блокировка «Дальше» — по тест-блокам.
- */
+ * Рендер — LessonContentView (blocks-view.tsx), блокировка «Дальше» — по тест-блокам. */
 export function contentToStepItems(content: UnitContent): import('./types').LessonStepItem[] {
   return content.steps.map((step, i) => ({
     id: step.id,
@@ -811,11 +920,144 @@ export function contentToStepItems(content: UnitContent): import('./types').Less
   }))
 }
 
+// ── Шаги урока юнита: единая логика для страницы урока и серверной валидации ────
+// Приоритет: блочный контент (Unit.content) → шаги из таблицы LessonStep →
+// авто-сборка из материалов юнита (fallback). Одинаковый порядок и ids на
+// клиенте и на сервере — иначе «Завершить урок» не сойдётся с тем, что прошёл
+// ученик (бипка начисляется только за шаги, которые видит сервер).
+
+const LESSON_STEP_KINDS = ['INTRO', 'THEORY', 'QUIZ', 'VOCABULARY', 'VOCAB_TEST', 'BLOCKS'] as const
+
+/** Минимальные материалы юнита для сборки шагов урока (Prisma-строки сойдёт) */
+export interface UnitMaterialsForSteps {
+  content?: unknown
+  steps: { id: string; order?: number; kind: string; title: string; subtitle: string; body: unknown }[]
+  words: { id: string; term: string; translation: string }[]
+  grammar: { id: string; title: string; explanation: string; examples: unknown }[]
+  questions: { id: string }[]
+}
+
+/** Для юнитов без сохранённых шагов собираем урок автоматически из их контента:
+ * обзор → правила грамматики → проверка → слова и фразы */
+export function composeFallbackSteps(unit: UnitMaterialsForSteps): import('./types').LessonStepItem[] {
+  const steps: import('./types').LessonStepItem[] = []
+
+  const objectives: string[] = []
+  if (unit.words.length > 0) {
+    objectives.push(`Запомнить ${unit.words.length} слов/фраз юнита и научиться слышать их`)
+  }
+  for (const g of unit.grammar) {
+    objectives.push(`Разобрать правило: ${g.title}`)
+  }
+  if (unit.questions.length > 0) {
+    objectives.push(`Проверить себя на ${unit.questions.length} вопросах`)
+  }
+  if (objectives.length === 0) {
+    objectives.push('Познакомиться с темой юнита')
+  }
+  steps.push({
+    id: 'fallback-intro',
+    order: 0,
+    kind: 'INTRO',
+    title: 'Обзор юнита',
+    subtitle: 'Короткий обзор урока',
+    body: {
+      objectives,
+      applications: [
+        'В практике юнита: эти слова и правила сразу встретятся в вопросах после урока',
+        'В дуэлях: быстрые вопросы на скорость помогут закрепить материал',
+        'В реальной жизни: чтение, письмо и разговор на языке курса',
+      ],
+    },
+  })
+
+  let order = 1
+  for (const g of unit.grammar) {
+    steps.push({
+      id: `fallback-grammar-${g.id}`,
+      order: order++,
+      kind: 'THEORY',
+      title: g.title,
+      subtitle: 'Грамматика',
+      body: {
+        sections: [
+          {
+            paragraphs: [g.explanation],
+            examples: Array.isArray(g.examples) ? (g.examples as { text: string; translation?: string }[]) : [],
+          },
+        ],
+      },
+    })
+  }
+
+  if (unit.questions.length > 0) {
+    steps.push({
+      id: 'fallback-quiz',
+      order: order++,
+      kind: 'QUIZ',
+      title: 'Проверка',
+      subtitle: 'Ответьте на вопросы юнита',
+      body: { questionIds: unit.questions.map((q) => q.id), intro: 'Пройдите проверку, чтобы завершить урок.' },
+    })
+  }
+
+  if (unit.words.length > 0) {
+    steps.push({
+      id: 'fallback-vocab',
+      order: order++,
+      kind: 'VOCABULARY',
+      title: 'Слова и фразы юнита',
+      subtitle: 'Нажмите на 🔊, чтобы прослушать',
+      body: {},
+    })
+  }
+
+  return steps
+}
+
+/** Шаги урока юнита (страница урока и валидация «Завершить урок» — из одной точки) */
+export function unitLessonSteps(unit: UnitMaterialsForSteps): import('./types').LessonStepItem[] {
+  const content = normalizeUnitContent(unit.content)
+  const contentUsable = content.steps.some((s) => s.blocks.length > 0)
+  if (contentUsable) return contentToStepItems(content)
+  if (unit.steps.length > 0) {
+    return unit.steps.map((raw) => {
+      const kind = (LESSON_STEP_KINDS as readonly string[]).includes(raw.kind)
+        ? (raw.kind as (typeof LESSON_STEP_KINDS)[number])
+        : 'THEORY'
+      return {
+        id: raw.id,
+        order: raw.order ?? 0,
+        kind,
+        title: raw.title,
+        subtitle: raw.subtitle,
+        body: (raw.body ?? {}) as import('./types').LessonStepBody,
+      }
+    })
+  }
+  return composeFallbackSteps(unit)
+}
+
 /** Есть ли в контенте юнита отвечаемые тест-блоки (для блокировки «Дальше») */
 export function contentHasAnswerableQuiz(content: UnitContent): boolean {
   return content.steps.some((step) =>
     step.blocks.some((b) => b.type === 'quiz' && b.questions.some(inlineQuestionAnswerable)),
   )
+}
+
+/**
+ * Есть ли в шаге интерактивные задания, блокирующие «К следующему шагу» в уроке:
+ * тест с заполненными вопросами, сборка слова или ввод слова (пока они не решены
+ * — шаг нельзя перепрыгнуть). Понимает оба формата: legacy-блоки (correctIds)
+ * и «эталон Gemini» (Unit.content). Штрафные блоки тоже блокируют: их нужно
+ * пройти, прежде чем шаг считается завершённым.
+ */
+export function hasGateBlocks(body: unknown): boolean {
+  if (body && typeof body === 'object' && (body as { format?: string }).format === 'gemini') {
+    const blocks = arr((body as { blocks?: unknown }).blocks, normalizeLessonBlock)
+    return interactiveBlockTasks(blocks).length > 0
+  }
+  return blocksOfBody(body).some((b) => b.type === 'quiz')
 }
 
 // ── Метки блоков для меню «Добавить блок» и структуры ──────────────────────────
@@ -836,6 +1078,7 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: '🖼️', color: 'bg-rose-50 text-rose-600 border-rose-200' },
   { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Ученик кликами собирает слово из перемешанных букв', icon: '🧩', color: 'bg-violet-50 text-violet-600 border-violet-200' },
+  { type: 'typing', title: 'Ввод слова вручную', desc: 'Ученик печатает слово целиком; можно задать несколько принятых вариантов', icon: '⌨️', color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем и бесконечный цикл вопросов со статистикой', icon: '⚡', color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
 ]
 
@@ -847,6 +1090,7 @@ export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
   table: 'Таблица',
   media: 'Медиа',
   word_assembly: 'Сборка слова',
+  typing: 'Ввод слова',
   infinite_drill: 'Тренажер',
 }
 

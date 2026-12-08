@@ -18,9 +18,37 @@ import { contentTotals, runContentSeed } from '@/lib/server/content-seed'
 //     курсы/юниты/слова/вопросы и никогда не трогает игроков.
 //
 // Схема при старте НЕ синхронизируется: DDL делает `prisma db push` на этапе
-// сборки/обновления (DIRECT_URL), не в рантайме.
+// сборки/обновления (DIRECT_URL), не в рантайме. ЕДИНСТВЕННОЕ исключение ниже —
+// аддитивный страховочный DDL для НОВЫХ таблиц (CREATE TABLE IF NOT EXISTS):
+// если деплой уехал раньше db push, приложение само создаст недостающую таблицу
+// и не будет сыпать 500-ми. Прочие расхождения схемы рантаймом не трогаются.
 
 let seedChecked = false // досев проверяем один раз за жизнь процесса
+let schemaEnsured = false // страховочный DDL выполняем один раз за жизнь процесса
+
+/** Новые таблицы, которых может не быть в базе, пока `prisma db push` не добрался до Supabase */
+async function ensureNewTables(): Promise<void> {
+  // Детальный прогресс урока по шагам (model LessonProgress) — фича
+  // «перезагрузка не сбрасывает задания + серверная валидация завершения урока»
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "LessonProgress" (
+      "id" TEXT NOT NULL,
+      "playerId" TEXT NOT NULL,
+      "unitId" TEXT NOT NULL,
+      "stepId" TEXT NOT NULL,
+      "data" JSONB NOT NULL DEFAULT '{}'::jsonb,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(3) NOT NULL,
+      CONSTRAINT "LessonProgress_pkey" PRIMARY KEY ("id")
+    )
+  `)
+  await db.$executeRawUnsafe(
+    `CREATE UNIQUE INDEX IF NOT EXISTS "LessonProgress_playerId_unitId_stepId_key" ON "LessonProgress"("playerId", "unitId", "stepId")`,
+  )
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "LessonProgress_playerId_unitId_idx" ON "LessonProgress"("playerId", "unitId")`,
+  )
+}
 
 export async function runPersistenceRoutine(): Promise<void> {
   const host = (() => {
@@ -38,6 +66,18 @@ export async function runPersistenceRoutine(): Promise<void> {
   } catch (e) {
     console.error('[db-persistence] внешняя база недоступна:', e instanceof Error ? e.message : e)
     return // дальше без базы нечего делать
+  }
+
+  // 1.5) Страховочный DDL для новых таблиц (аддитивный, безопасен при повторах)
+  if (!schemaEnsured) {
+    schemaEnsured = true
+    try {
+      await ensureNewTables()
+      console.log('[db-persistence] схема новых таблиц проверена (LessonProgress на месте)')
+    } catch (e) {
+      schemaEnsured = false // повторим на следующем старте
+      console.error('[db-persistence] страховочный DDL не удался:', e instanceof Error ? e.message : e)
+    }
   }
 
   // 2) Досев учебного контента, если база пуста

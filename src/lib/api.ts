@@ -530,6 +530,32 @@ export const api = {
       { method: 'POST', body: JSON.stringify(data) },
     ),
 
+  // ─── Детальный прогресс урока по шагам (перезагрузка не сбрасывает задания) ─
+
+  getLessonProgress: (playerId: string, unitId: string) =>
+    json<{ steps: Record<string, import('./lesson-progress').StoredStepProgress> }>(
+      `/api/player/lesson-progress?playerId=${encodeURIComponent(playerId)}&unitId=${encodeURIComponent(unitId)}`,
+    ),
+
+  saveLessonProgress: (data: {
+    playerId: string
+    unitId: string
+    stepId: string
+    data: import('./lesson-progress').StoredStepProgress
+  }) =>
+    json<{ ok: boolean; data: import('./lesson-progress').StoredStepProgress }>('/api/player/lesson-progress', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Завершение урока с серверной проверкой: бипка ставится только если
+  // сервер видит решёнными ВСЕ задания урока (нельзя допрыгнуть до конца)
+  completeLesson: (data: { playerId: string; unitId: string }) =>
+    json<{ ok: boolean; unsolved?: number; error?: string }>('/api/player/lesson-complete', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
   // ─── Похожие вопросы для пенальти (ошибка → +5 похожих) ──────────────────
 
   getSimilarQuestions: (data: { questionId: string; excludeIds?: string[]; count?: number }) =>

@@ -154,6 +154,28 @@ model UnitProgress {
   @@index([unitId])
 }
 
+// Прогресс урока по шагам (детальный): какие задания каждого шага решены верно,
+// какие штрафные задания потреблены и какая очередь перепрохождения открыта.
+// Сохраняется на сервере после каждого события (решено задание, ошибка, штрафной)
+// — перезагрузка страницы возвращает ученика ровно туда, где он остановился,
+// и завершить урок нельзя, пока сервер не видит решёнными ВСЕ задания урока
+// (защита от «перепрыгнул шаги и получил бипку»).
+// data — JSON: { completed: boolean, solvedTasks: string[], penaltyDone: string[],
+//                queue: { kind: 'penalty'|'retry', blockId: string, dueAt: number|null }[],
+//                pageIndex: number }
+model LessonProgress {
+  id        String   @id @default(cuid())
+  playerId  String
+  unitId    String
+  stepId    String // id шага (из Unit.content.steps или LessonStep)
+  data      Json     @default("{}") // структура StoredStepProgress (src/lib/lesson-progress.ts)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([playerId, unitId, stepId])
+  @@index([playerId, unitId])
+}
+
 // Пользовательский список слов для мини-игры «БРОкколи диета от Галлины».
 // Отдельно от юнитов: игрок сам набирает слова или фразовые глаголы под игру.
 model BroccoliList {

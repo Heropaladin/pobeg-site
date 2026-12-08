@@ -25,9 +25,16 @@ import {
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
 import { sanitizeRichHtml } from '@/lib/rich-text'
-import { hasGateBlocks } from '@/lib/blocks'
+import { hasGateBlocks } from '@/lib/lesson-content'
 import { StepBlocksView } from './blocks-view'
 import { useEnterAction } from '@/hooks/use-enter-action'
+import {
+  createLessonProgressStore,
+  loadLocalLessonProgress,
+  persistStepProgress,
+  type LessonProgressStore,
+  type StoredStepProgress,
+} from '@/lib/lesson-progress'
 import type {
   IntroBody,
   LessonExample,
@@ -2541,6 +2548,7 @@ export function LessonStepper({
   nextUnitId,
 }: LessonStepperProps) {
   const settings = usePlayer((s) => s.settings)
+  const profile = usePlayer((s) => s.profile)
   const speechLang = unit.course.speechLang
   const speechRate = settings.speechRate
   const steps = unit.steps
@@ -2555,6 +2563,59 @@ export function LessonStepper({
   const [completed, setCompleted] = useState<number[]>(initial.completed)
   const [quizResults, setQuizResults] = useState<Record<number, { correct: number; total: number }>>({})
 
+  // ── Детальный прогресс урока на сервере (перезагрузка не сбрасывает задания) ──
+  // Сервер — источник правды: грузим ДО рендера урока, чтобы шаги восстановились
+  // сразу в правильном состоянии (решённые задания, очередь штрафных, страница).
+  // Пока загрузка идёт — показываем спиннер (юнит и так грузится асинхронно).
+  // LessonStepper монтируется заново на каждый юнит (key={unit.id}) — сброс в
+  // null не нужен, стартовое состояние и так loading.
+  const [serverSteps, setServerSteps] = useState<Record<string, StoredStepProgress> | null>(null)
+  useEffect(() => {
+    let alive = true
+    api
+      .getLessonProgress(profile.id, unit.id)
+      .then((res) => {
+        if (!alive) return
+        const loaded = res.steps ?? {}
+        setServerSteps(loaded)
+        // Флаги завершённых шагов с сервера: объединяем с localStorage-прогрессом —
+        // урок, законченный на другом устройстве, открывается уже пройденным
+        const idToIdx = new Map(steps.map((s, i) => [s.id, i]))
+        const fromServer = Object.entries(loaded)
+          .filter(([, d]) => d?.completed === true)
+          .map(([sid]) => idToIdx.get(sid))
+          .filter((i): i is number => i !== undefined)
+        if (fromServer.length > 0) {
+          setCompleted((prev) => Array.from(new Set([...prev, ...fromServer])).sort((a, b) => a - b))
+        }
+      })
+      .catch(() => {
+        if (alive) setServerSteps({}) // сервер недоступен — живём на localStorage
+      })
+    return () => {
+      alive = false
+    }
+    // Шаги юнита стабильны в рамках монтирования (unit загружен до рендера
+    // степпера), поэтому перезапускать загрузку на каждое обновление steps не нужно
+  }, [unit.id, profile.id])
+
+  // Стор прогресса: серверные данные + localStorage-фолбэк для шагов, которых
+  // на сервере ещё нет (офлайн-прохождение)
+  const progressStore = useMemo<LessonProgressStore>(() => {
+    const local = loadLocalLessonProgress(profile.id, unit.id)
+    const merged: Record<string, StoredStepProgress> = { ...local }
+    for (const [sid, data] of Object.entries(serverSteps ?? {})) merged[sid] = data
+    return createLessonProgressStore(merged)
+  }, [serverSteps, profile.id, unit.id])
+
+  const persistStep = useCallback(
+    (stepId: string, data: StoredStepProgress) => {
+      progressStore.setStep(stepId, data)
+      persistStepProgress(profile.id, unit.id, stepId, data)
+    },
+    [progressStore, profile.id, unit.id],
+  )
+
   // Сохранение прогресса при изменениях
   useEffect(() => {
     try {
@@ -2565,8 +2626,18 @@ export function LessonStepper({
   }, [completed, unit.id, signature])
 
   const markCompleted = useCallback(
-    (i: number) => setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b))),
-    [],
+    (i: number) => {
+      setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b)))
+      // Флаг шага на сервер: для legacy-шагов (теория, проверка, тест слов,
+      // старые блочные) это ЕДИНСТВЕННЫЙ сигнал завершённости — сервер требует
+      // его при валидации «Завершить урок». Блочным шагам «эталона Gemini»
+      // флаг ставит сам LessonContentView (вместе с решёнными заданиями).
+      const st = steps[i]
+      if (!st) return
+      const isGeminiBlocks = st.kind === 'BLOCKS' && (st.body as { format?: string } | null)?.format === 'gemini'
+      if (!isGeminiBlocks) persistStep(st.id, { completed: true })
+    },
+    [steps, persistStep],
   )
 
   // ── Бипки: юнит пройден — отмечаем учебный день на сервере ──
@@ -2576,32 +2647,47 @@ export function LessonStepper({
 
   const finishLesson = useCallback(() => {
     const p = usePlayer.getState().profile
-    // Прогресс юнита: урок полностью пройден (для меню юнитов)
-    void api.saveUnitProgress({ playerId: p.id, unitId: unit.id, completed: true }).catch(() => undefined)
     const dayPayload = {
       playerId: p.id,
       unitId: unit.id,
       localDay: localDayKey(),
       tzOffset: localTzOffset(),
     }
+    // СЕРВЕРНАЯ ПРОВЕРКА: бипка и «урок пройден» только если решены задания
+    // ВСЕХ шагов. Раньше можно было допрыгнуть до последнего шага чипсами и
+    // получить бипку, не проходя сам урок — теперь сервер это отсекает.
     api
-      .recordStudyDay({ ...dayPayload, name: p.name, avatar: p.avatar })
+      .completeLesson({ playerId: p.id, unitId: unit.id })
       .then((res) => {
-        applyServerStats(res.stats)
-        const daysLeft = BUN_STREAK_AT - (res.streak % BUN_STREAK_AT)
-        if (res.bun) {
-          const awarded = bunKind(res.bun.index)
-          setBunAwarded(res.bun)
-          setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Бипок: ${res.streak} подряд`)
+        if (!res.ok) {
           toast({
-            title: `${awarded.emoji} ${awarded.name} — ваша!`,
-            description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
+            title: 'Урок ещё не пройден полностью',
+            description: 'Пройдите задания всех шагов урока — бипка начисляется только за полностью пройденный урок.',
+            variant: 'destructive',
           })
-        } else if (res.countedToday) {
-          setStudyNote(`⚡ Бипка за сегодня! Бипок: ${res.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
-        } else {
-          setStudyNote(`⚡ Бипка за сегодня уже получена · бипок: ${res.streak}`)
+          return
         }
+        // Прогресс юнита: урок полностью пройден (для меню юнитов)
+        void api.saveUnitProgress({ playerId: p.id, unitId: unit.id, completed: true }).catch(() => undefined)
+        return api
+          .recordStudyDay({ ...dayPayload, name: p.name, avatar: p.avatar })
+          .then((res2) => {
+            applyServerStats(res2.stats)
+            const daysLeft = BUN_STREAK_AT - (res2.streak % BUN_STREAK_AT)
+            if (res2.bun) {
+              const awarded = bunKind(res2.bun.index)
+              setBunAwarded(res2.bun)
+              setStudyNote(`${awarded.emoji} ${awarded.name} — ваша! Бипок: ${res2.streak} подряд`)
+              toast({
+                title: `${awarded.emoji} ${awarded.name} — ваша!`,
+                description: '30 бипок подряд — булочка Галлины на складе. Обменяйте её на подарок в профиле!',
+              })
+            } else if (res2.countedToday) {
+              setStudyNote(`⚡ Бипка за сегодня! Бипок: ${res2.streak} · до булочки Галлины: ${daysLeft} ${daysLeft === 1 ? 'день' : 'дн.'}`)
+            } else {
+              setStudyNote(`⚡ Бипка за сегодня уже получена · бипок: ${res2.streak}`)
+            }
+          })
       })
       .catch(() => {
         // Сервер недоступен — бипка не теряется: уйдёт в очередь и дОтправится
@@ -2706,6 +2792,25 @@ export function LessonStepper({
     )
   }
 
+  // Детальный прогресс шагов ещё грузится — короткий спиннер вместо урока,
+  // чтобы шаги не мигали «непройденным» состоянием до восстановления
+  if (serverSteps === null) {
+    return (
+      <div className="grid place-items-center py-16 text-teal-500">
+        <Loader2 className="h-7 w-7 animate-spin" />
+      </div>
+    )
+  }
+
+  // ── Блокировка чипсов шагов: перепрыгнуть непройденные нельзя ──
+  // Раньше любой шаг открывался кликом: допрыгнул до последнего, нажал «Далее»
+  // — и урок «завершён» с бипкой, без прохождения самого урока. Теперь открытой
+  // является только граница: пройденные шаги (обзор) + первый непройденный.
+  const frontier = (() => {
+    for (let i = 0; i < steps.length; i++) if (!completed.includes(i)) return i
+    return steps.length // всё пройдено
+  })()
+
   const step = steps[Math.min(current, steps.length - 1)]
   const quizBody = step.kind === 'QUIZ' ? (step.body as QuizBody) : null
   // Вопросы QUIZ-шага: если у шага есть questionIds, но ВСЕ они «мёртвые»
@@ -2747,30 +2852,38 @@ export function LessonStepper({
           {finished ? 'Урок пройден полностью.' : `Пройдено ${completed.length} из ${steps.length} шагов.`}
         </div>
 
-        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди — любой можно выбрать сам (запрос игрока) */}
+        {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди. Впереди — ЗАКРЫТО:
+            перейти можно только к пройденным шагам и к границе (первому
+            непройденному) — перепрыгивать задания нельзя */}
         <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
           {steps.map((s, i) => {
             const done = completed.includes(i)
             const isCurrent = i === current
+            const locked = !edit && i > frontier
             return (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => {
+                  if (locked) return
                   setCurrent(i)
                   window.scrollTo({ top: 0, behavior: 'smooth' })
                 }}
-                aria-label={`${STEP_KIND_META[s.kind].label}: ${s.title}${done ? ' (пройден)' : ''}`}
+                disabled={locked}
+                aria-label={`${STEP_KIND_META[s.kind].label}: ${s.title}${done ? ' (пройден)' : locked ? ' (закрыт — сначала пройдите предыдущие шаги)' : ''}`}
                 aria-current={isCurrent ? 'step' : undefined}
-                className={`flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
-                  isCurrent
-                    ? 'bg-orange-500 text-white shadow-sm'
-                    : done
-                      ? 'bg-teal-100 text-teal-700 hover:bg-teal-200'
-                      : 'bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600'
+                title={locked ? 'Шаг закрыт: сначала пройдите предыдущие' : undefined}
+                className={`flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-black transition ${
+                  locked
+                    ? 'cursor-not-allowed bg-gray-100 text-gray-300'
+                    : isCurrent
+                      ? 'cursor-pointer bg-orange-500 text-white shadow-sm'
+                      : done
+                        ? 'cursor-pointer bg-teal-100 text-teal-700 hover:bg-teal-200'
+                        : 'cursor-pointer bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600'
                 }`}
               >
-                {done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
+                {locked ? <span aria-hidden>🔒</span> : done ? <Check className="h-3.5 w-3.5" /> : <span aria-hidden>{STEP_KIND_META[s.kind].icon}</span>}
                 {s.label ?? (s.kind === 'INTRO' ? 'Обзор' : s.kind === 'QUIZ' ? `Шаг ${i} · Проверка` : s.kind === 'VOCAB_TEST' ? `Шаг ${i} · Слова` : `Шаг ${i}`)}
               </button>
             )
@@ -2867,6 +2980,13 @@ export function LessonStepper({
                   body={step.body}
                   speechLang={speechLang}
                   speechRate={speechRate}
+                  // Персистентный прогресс шага: решённые задания и очередь
+                  // штрафных живут на сервере — перезагрузка не сбрасывает
+                  progress={{
+                    store: progressStore,
+                    stepId: step.id,
+                    persist: (data: StoredStepProgress) => persistStep(step.id, data),
+                  }}
                   onComplete={() => {
                     markCompleted(current)
                     window.scrollTo({ top: 0, behavior: 'smooth' })

@@ -6,7 +6,7 @@
 // Шаг с тестами нельзя пропустить: «Дальше» активируется, когда все тест-блоки
 // решены верно (onComplete), каждая ошибка уходит в прогресс юнита (onWrong).
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Loader2, RotateCcw, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { useMounted } from '@/lib/use-mounted'
@@ -17,13 +17,20 @@ import {
   drillItemAnswerable,
   drillTopics,
   inlineQuestionAnswerable,
+  interactiveBlockTasks,
+  isPenaltyLessonBlock,
   quizAcceptedAnswers,
   quizInputIsCorrect,
+  typingAcceptedAnswers,
+  typingAnswerable,
+  typingIsCorrect,
   type DrillItem,
   type InfiniteDrillBlock,
   type InlineQuizQuestion,
+  type TypingBlock,
   type WordAssemblyBlock,
 } from '@/lib/lesson-content'
+import type { LessonProgressStore, PenaltyQueueItem, StoredStepProgress } from '@/lib/lesson-progress'
 import {
   blockBgClass,
   blocksOfBody,
@@ -880,9 +887,15 @@ function ContentQuizView({
   }, [block])
   const penaltyIdSet = useMemo(() => new Set(penalties.map((p) => p.id)), [penalties])
 
-  // Очередь показа: обычные вопросы; штрафные вставляются на место ошибки
+  // Очередь показа: обычные вопросы; штрафные вставляются на место ошибки.
+  // Возврат к тесту с уже решёнными вопросами (перезагрузка страницы, возврат
+  // из штрафной страницы) — стартуем с первого НЕрешённого вопроса: перечитывать
+  // решённые заново не приходится (прогресс шага живёт на сервере).
   const [queue, setQueue] = useState<string[]>(() => normal.map((q) => q.id))
-  const [idx, setIdx] = useState(0)
+  const [idx, setIdx] = useState(() => {
+    const first = normal.findIndex((q) => !solvedIds.has(q.id))
+    return first < 0 ? 0 : first
+  })
   // Каждый штрафной показывается максимум один раз: повторные ошибки не плодят копии
   const insertedRef = useRef<Set<string>>(new Set())
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -1330,6 +1343,152 @@ function WordAssemblyView({
   )
 }
 
+// ── Блок «Ввод слова вручную»: ученик печатает ответ ЦЕЛИКОМ на клавиатуре ────
+// Засчитывается любой из принятых вариантов (эталон word + variants) без учёта
+// регистра/пунктуации: «run» и «to run» оба верны. Верно → зелёная подсветка +
+// озвучка; неверно → красная плашка и «Дальше» заблокирован, пока не исправит.
+function TypingView({
+  block,
+  lang,
+  rate,
+  initialSolved = false,
+  onSolvedChange,
+  onWrong,
+}: {
+  block: TypingBlock
+  lang: string
+  rate: number
+  /** Страница уже пройдена (ученик вернулся к решённому вводу) — сразу успех */
+  initialSolved?: boolean
+  /** Сообщаем наверх: слово введено верно / сброшено — это блокирует «Дальше» страницы */
+  onSolvedChange?: (solved: boolean) => void
+  /** Неверный ввод — ошибка уходит в прогресс юнита и в очередь штрафных */
+  onWrong?: () => void
+}) {
+  const soundOn = usePlayer((s) => s.settings.sound)
+  // Эталон для озвучки: слово, а если пусто — первый принятый вариант
+  const word = block.word.trim() || block.variants.find((v) => v.trim())?.trim() || ''
+  const [typed, setTyped] = useState('')
+  const [solvedBefore, setSolvedBefore] = useState(initialSolved)
+  const [wrongState, setWrongState] = useState(false)
+
+  const solved = solvedBefore
+
+  const reportRef = useSyncedRef(onSolvedChange)
+  useEffect(() => {
+    reportRef.current?.(solved)
+  }, [solved, reportRef])
+
+  const check = () => {
+    if (solved || !typed.trim()) return
+    if (typingIsCorrect(block, typed)) {
+      setWrongState(false)
+      setSolvedBefore(true)
+      playQuestionAudio({ audioUrl: block.audioUrl, audioText: word }, lang, rate)
+    } else {
+      setWrongState(true)
+      if (soundOn) sfx.wrong()
+      onWrong?.()
+    }
+  }
+
+  if (!word) return null
+  const acceptedCount = typingAcceptedAnswers(block).length
+
+  return (
+    <div
+      className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${
+        solved ? 'border-teal-300 bg-teal-50/30' : wrongState ? 'border-red-300 bg-red-50/40' : 'border-emerald-200'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black uppercase tracking-wider ${
+            solved ? 'bg-teal-100 text-teal-700' : wrongState ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'
+          }`}
+        >
+          <span aria-hidden>⌨️</span> Введите слово
+        </span>
+      </div>
+
+      {/* Подсказка: картинка + перевод */}
+      <div className="flex flex-wrap items-center gap-3">
+        {block.imageUrl?.trim() && (
+          <img src={block.imageUrl} alt={block.hint || word} className="h-24 w-24 shrink-0 rounded-2xl border border-emerald-100 bg-emerald-50 object-cover" />
+        )}
+        {block.hint.trim() && (
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Напишите на изучаемом языке</div>
+            <div className="text-lg font-black leading-snug text-gray-900">{block.hint}</div>
+          </div>
+        )}
+      </div>
+
+      {!solved && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            type="text"
+            value={typed}
+            onChange={(e) => {
+              setTyped(e.target.value)
+              setWrongState(false)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                check()
+              }
+            }}
+            placeholder="Введите слово целиком…"
+            aria-label="Ответ"
+            autoComplete="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            className="h-12 flex-1 rounded-2xl border-2 border-emerald-200 bg-white px-4 text-[15px] font-black tracking-wide text-gray-800 outline-none transition focus:border-teal-400"
+          />
+          <button
+            type="button"
+            onClick={check}
+            disabled={!typed.trim()}
+            className="h-12 shrink-0 cursor-pointer rounded-2xl bg-teal-500 px-6 text-sm font-black text-white transition hover:bg-teal-600 disabled:opacity-40"
+          >
+            Проверить
+          </button>
+        </div>
+      )}
+
+      {/* Верно: зелёная плашка + озвучка */}
+      {solved && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3">
+          <Check className="h-5 w-5 shrink-0 text-teal-600" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-teal-900">Верно!</div>
+            <div className="text-xs font-semibold text-teal-700">{word}</div>
+          </div>
+          <AudioChip audioUrl={block.audioUrl} text={word} lang={lang} rate={rate} />
+        </div>
+      )}
+
+      {/* Ошибка: красная плашка висит, пока не исправят */}
+      {wrongState && !solved && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3" role="alert">
+          <X className="h-5 w-5 shrink-0 text-red-500" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-red-700">Пока не то — попробуйте ещё раз!</div>
+            <div className="text-xs font-semibold text-red-600">Регистр и пунктуация не важны. «Дальше» откроется, когда слово будет введено верно.</div>
+          </div>
+        </div>
+      )}
+
+      {!solved && (
+        <p className="text-xs font-semibold text-gray-400">
+          Регистр и пунктуация не важны{acceptedCount > 1 ? ' — примется любой из вариантов учителя' : ''}.
+        </p>
+      )}
+    </div>
+  )
+}
+
 // ── Блок «Бесконечный тренажер»: выбор тем → бесконечный цикл вопросов ─────────
 // Клик по варианту — мгновенная проверка (без «Проверить»/«Далее»), через
 // 0.6–1 с автоматически показывается следующий вопрос; вопросы кончились —
@@ -1560,15 +1719,26 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
   )
 }
 
-// ── Пагинация блоков шага ──────────────────────────────────────────────────────
+// ── Пагинация блоков шага + очередь штрафных заданий ──────────────────────────
 // Несколько тестов в одном шаге (учитель собрал цепочку «тест → сборка слова →
-// тест») раньше шли сплошной стопкой — длинная простыня, все задания на одном
-// экране. Теперь, когда интерактивных блоков два и больше, каждый идёт на СВОЕЙ
-// странице, друг за другом: неинтерактивные блоки (текст, врезка, словарь,
-// таблица, медиа) группируются в «теоретические» страницы между тестами.
-// Один интерактивный блок на шаге — шаг и так короткий, пагинация не включается.
+// тест») идут по одному на странице, друг за другом: неинтерактивные блоки
+// (текст, врезка, словарь, таблица, медиа) группируются в «теоретические»
+// страницы между заданиями. Один интерактивный блок — пагинация не включается.
+//
+// ШТРАФНЫЕ ЗАДАНИЯ (блоки с penalty: true — «+ Штрафное задание» в редакторе):
+//   • ошибка в обычном задании → в голову очереди встают СРАЗУ штрафная
+//     страница и возврат к ошибочному заданию (перепроход);
+//   • штрафных в пуле нет → возврат к заданию через 30 секунд (обратный отсчёт);
+//   • очередь разбирается строго по порядку («в порядке очереди»), пока есть
+//     неразобранные ошибки и штрафные — шаг не завершить;
+//   • когда все обычные задания решены, оставшиеся штрафные блоки показываются
+//     сами, по одному на странице: урок нельзя завершить, не пройдя их.
+//
+// ПРОГРЕСС ШАГА живёт на сервере (LessonProgress, привязка progress-пропом):
+// решёнными считаются только ПОЛНОСТЬЮ завершённые задания, и после
+// перезагрузки страницы ученик продолжает ровно с того же места.
 
-const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'infinite_drill'])
+const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'infinite_drill'])
 
 function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
   const interactiveCount = blocks.filter((b) => INTERACTIVE_PAGE_TYPES.has(b.type)).length
@@ -1588,79 +1758,265 @@ function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
   return pages
 }
 
-/** Рендер массива блоков «эталона Gemini» + блокировка «Дальше» по тест-блокам */
+/** Штрафной блок уровня шага (quiz / word_assembly / typing с флагом penalty) */
+const isPenaltyTaskBlock = isPenaltyLessonBlock
+
+/** 30 секунд на «перепроход ошибочного задания», когда штрафных в пуле не осталось */
+const PENALTY_COOLDOWN_MS = 30_000
+
+// ── Привязка персистентного прогресса шага ────────────────────────────────────
+export interface StepProgressBinding {
+  store: LessonProgressStore
+  stepId: string
+  /** Сохранить состояние шага: localStorage-зеркало + сервер (fire-and-forget) */
+  persist: (data: StoredStepProgress) => void
+}
+
+/** Плашка «штрафной страницы»: почему ученик видит это задание прямо сейчас */
+function PenaltyPageBanner({ retry }: { retry?: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3" role="status">
+      <span aria-hidden>⚠️</span>
+      <div className="min-w-0 flex-1 text-sm font-black text-rose-700">
+        {retry ? 'Повторите задание — в нём была ошибка' : 'Штрафное задание — дополнительное за ошибку'}
+      </div>
+    </div>
+  )
+}
+
+/** Рендер массива блоков «эталона Gemini»: пагинация, штрафная очередь, прогресс */
 export function LessonContentView({
   blocks,
   speechLang,
   speechRate,
   onComplete,
   onWrong,
+  progress,
 }: {
   blocks: LessonBlock[]
   speechLang: string
   speechRate: number
   onComplete?: () => void
   onWrong?: () => void
+  /** Персистентный прогресс шага (в превью редактора не передаётся) */
+  progress?: StepProgressBinding
 }) {
-  const [solved, setSolved] = useState<Record<string, boolean>>({})
-  // Отдельно — решённые сборки слова (id блока → собрано верно):
-  // пока хоть одна не собрана, шаг нельзя завершить (запрос игрока)
-  const [solvedAssemblies, setSolvedAssemblies] = useState<Record<string, boolean>>({})
-  const reportedRef = useRef(false)
-  // ── Страницы шага: тест/сборка/тренажёр — по одному на страницу ──
-  const pages = useMemo(() => paginateLessonBlocks(blocks), [blocks])
-  const [pageIndex, setPageIndex] = useState(0)
+  // ── Задания шага: обычные (базовый минимум) и штрафные (пул) ──
+  const allTaskRefs = useMemo(() => interactiveBlockTasks(blocks), [blocks])
+  const regularRefs = useMemo(() => allTaskRefs.filter((t) => !t.penalty), [allTaskRefs])
+  const penaltyRefs = useMemo(() => allTaskRefs.filter((t) => t.penalty), [allTaskRefs])
+
+  // ── Состояние, восстановимое с сервера при монтировании ──
+  const storedInit = progress?.store.getStep(progress.stepId) ?? {}
+  const [taskDone, setTaskDone] = useState<Record<string, boolean>>(() => {
+    const out: Record<string, boolean> = {}
+    for (const id of storedInit.solvedTasks ?? []) out[id] = true
+    return out
+  })
+  // Потреблённые штрафные читаются из хранилища при монтировании; всё остальное
+  // (включая только что отработанные) — производная penaltyDoneSet ниже
+  const [penaltyDone] = useState<string[]>(() => storedInit.penaltyDone ?? [])
+  const [queue, setQueue] = useState<PenaltyQueueItem[]>(() => storedInit.queue ?? [])
+  const [pageIndex, setPageIndex] = useState(() => Math.max(0, storedInit.pageIndex ?? 0))
   const wrapRef = useRef<HTMLDivElement>(null)
-  const safePage = Math.min(pageIndex, pages.length - 1)
+
+  // ── Обычные страницы шага (штрафные блоки в пагинации не участвуют) ──
+  const regularBlocks = useMemo(() => blocks.filter((b) => !isPenaltyTaskBlock(b)), [blocks])
+  const pages = useMemo(() => paginateLessonBlocks(regularBlocks), [regularBlocks])
+  const safePage = Math.min(pageIndex, Math.max(0, pages.length - 1))
   const pageBlocks = pages[safePage] ?? []
 
-  // Отвечаемые вопросы всех тест-блоков шага + сборки слова (ключ «Дальше» —
-  // решены/собраны ВСЕ): вопросы хранятся прямо в JSONB блока quiz
-  const answerableQuizIds = useMemo(
-    () =>
-      blocks.flatMap((b) =>
-        b.type === 'quiz' ? b.questions.filter(inlineQuestionAnswerable).map((q) => q.id) : [],
-      ),
-    [blocks],
+  const taskIdsOfPage = useCallback(
+    (pg: LessonBlock[]) => {
+      const ids = new Set(pg.map((b) => b.id))
+      return allTaskRefs.filter((t) => ids.has(t.blockId)).flatMap((t) => t.taskIds)
+    },
+    [allTaskRefs],
   )
-  const assemblyIds = useMemo(
-    () =>
-      blocks.flatMap((b) => (b.type === 'word_assembly' && (b as WordAssemblyBlock).word.trim() ? [b.id] : [])),
-    [blocks],
-  )
-  const hasGates = answerableQuizIds.length > 0 || assemblyIds.length > 0
-  const allDone =
-    hasGates &&
-    answerableQuizIds.every((id) => solved[id]) &&
-    assemblyIds.every((id) => solvedAssemblies[id])
 
-  // Задания ТЕКУЩЕЙ страницы: пока не решены — «Дальше» заблокирован
-  // (тесты и сборки идут друг за другом, перепрыгнуть непройденное нельзя)
-  const pageQuizIds = useMemo(
-    () =>
-      pageBlocks.flatMap((b) =>
-        b.type === 'quiz' ? b.questions.filter(inlineQuestionAnswerable).map((q) => q.id) : [],
-      ),
-    [pageBlocks],
-  )
-  const pageAssemblyIds = useMemo(
-    () =>
-      pageBlocks.flatMap((b) => (b.type === 'word_assembly' && (b as WordAssemblyBlock).word.trim() ? [b.id] : [])),
-    [pageBlocks],
-  )
-  const pageQuizDone = pageQuizIds.every((id) => solved[id]) && pageAssemblyIds.every((id) => solvedAssemblies[id])
+  // ── Гейты завершения: базовый минимум + весь пул штрафных ──
 
+  // Очередь штрафных страниц/перепроходов РАЗРЕШАЕТСЯ на лету: элемент с головы
+  // считается отработанным, когда его задания уже решены (или блок удалён
+  // учителем) — производная величина без эффектов и каскадных перерендеров.
+  // FIFO: пока голова не отработана, остальные элементы ждут своей очереди.
+  const resolvedPrefix = useMemo(() => {
+    let i = 0
+    while (i < queue.length) {
+      const item = queue[i]
+      if (item.kind === 'penalty') {
+        const ref = penaltyRefs.find((p) => p.blockId === item.blockId)
+        if (!ref || ref.taskIds.every((id) => taskDone[id])) {
+          i += 1 // блок удалён учителем или уже решён — элемент отработан
+          continue
+        }
+        break
+      }
+      const pageIdx = pages.findIndex((pg) => pg.some((b) => b.id === item.blockId))
+      if (pageIdx < 0) {
+        i += 1 // задание удалено — выбрасываем
+        continue
+      }
+      const ids = taskIdsOfPage(pages[pageIdx])
+      if (ids.length === 0 || ids.every((id) => taskDone[id])) {
+        i += 1
+        continue
+      }
+      break
+    }
+    return i
+  }, [queue, penaltyRefs, pages, taskDone, taskIdsOfPage])
+
+  const activeQueue = useMemo(() => queue.slice(resolvedPrefix), [queue, resolvedPrefix])
+
+  // Потреблённые штрафные: сохранённые + решённые (любой штрафной, чьи задания
+  // решены — неважно, попал он в очередь за ошибкой или показался в конце
+  // шага из пула) + отработанные с головы очереди
+  const penaltyDoneSet = useMemo(() => {
+    const set = new Set(penaltyDone)
+    for (const p of penaltyRefs) {
+      if (p.taskIds.every((id) => taskDone[id])) set.add(p.blockId)
+    }
+    for (let i = 0; i < resolvedPrefix; i++) {
+      const item = queue[i]
+      if (item.kind === 'penalty') set.add(item.blockId)
+    }
+    return set
+  }, [penaltyDone, penaltyRefs, taskDone, resolvedPrefix, queue])
+
+  const regularTaskIds = useMemo(() => regularRefs.flatMap((t) => t.taskIds), [regularRefs])
+  const allRegularDone = regularTaskIds.every((id) => taskDone[id])
+  const nextPoolPenalty = useMemo(
+    () => penaltyRefs.find((p) => !penaltyDoneSet.has(p.blockId)),
+    [penaltyRefs, penaltyDoneSet],
+  )
+  const hasTasks = allTaskRefs.length > 0
+  const stepDone = hasTasks && allRegularDone && !nextPoolPenalty && activeQueue.length === 0
+
+  // ── Обратный отсчёт 30 секунд (когда штрафных в пуле не осталось) ──
+  const [, forceTick] = useState(0)
+  const head = activeQueue[0]
+  const countdownDue = head && head.kind === 'retry' ? head.dueAt : null
+  const countdownLeft = countdownDue ? Math.max(0, Math.ceil((countdownDue - Date.now()) / 1000)) : 0
+  const countdownActive = Boolean(countdownDue && countdownLeft > 0)
   useEffect(() => {
-    if (allDone && !reportedRef.current) {
+    if (!countdownActive) return
+    const t = setInterval(() => forceTick((n) => n + 1), 500)
+    return () => clearInterval(t)
+  }, [countdownActive])
+
+  // ── Завершение шага: сообщаем наверх один раз ──
+  const reportedRef = useRef(false)
+  useEffect(() => {
+    if (stepDone && !reportedRef.current) {
       reportedRef.current = true
       onComplete?.()
     }
-  }, [allDone, onComplete])
+  }, [stepDone, onComplete])
 
-  const goPage = (next: number) => {
-    setPageIndex(Math.max(0, Math.min(next, pages.length - 1)))
-    // Листаем страницу теста — поднимаемся к её началу (шапка липкая, reserve под неё)
-    wrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  // ── Ошибка в обычном задании → штрафная страница + перепроход в голову очереди ──
+  const handleWrong = useCallback(
+    (block: LessonBlock) => {
+      onWrong?.()
+      const ref = allTaskRefs.find((t) => t.blockId === block.id)
+      if (!ref || ref.penalty) return // ошибки в самих штрафных новых штрафных не плодят
+      // Тест со СВОИМИ штрафными вопросами разбирается с ошибками внутри блока
+      if (block.type === 'quiz' && block.penaltyQuestions.filter(inlineQuestionAnswerable).length > 0) return
+      const busy = new Set([...penaltyDoneSet, ...activeQueue.map((q) => q.blockId)])
+      const nextPenalty = penaltyRefs.find((p) => !busy.has(p.blockId))
+      if (nextPenalty) {
+        // Штрафной сразу на экран, следом возврат к ошибочному заданию —
+        // «даже если 30 секунд ещё не прошли» (паузу сыграла штрафная страница)
+        setQueue((q) => [
+          { kind: 'penalty', blockId: nextPenalty.blockId, dueAt: null },
+          { kind: 'retry', blockId: block.id, dueAt: null },
+          ...q,
+        ])
+      } else {
+        // Пул пуст: возврат к заданию через 30 секунд (обратный отсчёт на экране)
+        setQueue((q) => [{ kind: 'retry', blockId: block.id, dueAt: Date.now() + PENALTY_COOLDOWN_MS }, ...q])
+      }
+    },
+    [allTaskRefs, penaltyRefs, penaltyDoneSet, activeQueue, onWrong],
+  )
+
+  // ── Персистентность: после каждого события шаг уезжает на сервер ──
+  // Хранится УЖЕ разрешённое состояние: очередь без отработанных голов,
+  // штрафные с учётом только что потреблённых
+  const progressRef = useSyncedRef(progress)
+  useEffect(() => {
+    const p = progressRef.current
+    if (!p) return
+    p.persist({
+      completed: stepDone,
+      solvedTasks: Object.keys(taskDone).filter((k) => taskDone[k]),
+      penaltyDone: [...penaltyDoneSet],
+      queue: activeQueue,
+      pageIndex: safePage,
+    })
+  }, [taskDone, penaltyDoneSet, activeQueue, safePage, stepDone, progressRef])
+
+  const renderBlock = (block: LessonBlock) => {
+    switch (block.type) {
+      case 'quiz':
+        return (
+          <ContentQuizView
+            key={block.id}
+            block={block as QuizLessonBlock}
+            lang={speechLang}
+            rate={speechRate}
+            solvedIds={new Set(
+              [...(block as QuizLessonBlock).questions, ...(block as QuizLessonBlock).penaltyQuestions]
+                .filter((q) => taskDone[q.id])
+                .map((q) => q.id),
+            )}
+            onQuestionSolved={(qId) => setTaskDone((prev) => ({ ...prev, [qId]: true }))}
+            onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'text':
+        return <ContentTextView key={block.id} block={block as TextLessonBlock} lang={speechLang} rate={speechRate} />
+      case 'badge_rule':
+        return <ContentBadgeView key={block.id} block={block as BadgeRuleBlock} lang={speechLang} rate={speechRate} />
+      case 'vocabulary':
+        return <ContentVocabularyView key={block.id} block={block as VocabularyBlock} lang={speechLang} rate={speechRate} />
+      case 'table':
+        return <ContentTableView key={block.id} block={block as TableLessonBlock} />
+      case 'media':
+        return <ContentMediaView key={block.id} block={block as MediaLessonBlock} lang={speechLang} rate={speechRate} />
+      case 'word_assembly':
+        return (
+          <WordAssemblyView
+            key={block.id}
+            block={block as WordAssemblyBlock}
+            lang={speechLang}
+            rate={speechRate}
+            initialSolved={Boolean(taskDone[block.id])}
+            onSolvedChange={(value) =>
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+            }
+            onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'typing':
+        return (
+          <TypingView
+            key={block.id}
+            block={block as TypingBlock}
+            lang={speechLang}
+            rate={speechRate}
+            initialSolved={Boolean(taskDone[block.id])}
+            onSolvedChange={(value) =>
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+            }
+            onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'infinite_drill':
+        return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
+      default:
+        return null
+    }
   }
 
   if (!blocks.length) {
@@ -1673,72 +2029,116 @@ export function LessonContentView({
 
   const paginated = pages.length > 1
 
+  // ── Что показываем прямо сейчас ──
+  const retryPageIdx = head?.kind === 'retry' ? pages.findIndex((pg) => pg.some((b) => b.id === head.blockId)) : -1
+  const headPenaltyBlock = head?.kind === 'penalty' ? blocks.find((b) => b.id === head.blockId) : undefined
+  const poolBlock = nextPoolPenalty ? blocks.find((b) => b.id === nextPoolPenalty.blockId) : undefined
+
+  type ViewMode = 'queue-penalty' | 'queue-retry' | 'queue-countdown' | 'pool' | 'regular'
+  const viewMode: ViewMode = (() => {
+    if (head) {
+      if (head.kind === 'penalty' && headPenaltyBlock) return 'queue-penalty'
+      if (head.kind === 'retry') {
+        if (countdownActive) return 'queue-countdown'
+        if (retryPageIdx >= 0) return 'queue-retry'
+      }
+      return 'regular' // потерянная цель/штрафной — обычный вид (очередь самоочистится)
+    }
+    if (allRegularDone && poolBlock) return 'pool'
+    return 'regular'
+  })()
+
+  const pageTaskIds = taskIdsOfPage(pageBlocks)
+  const pageDone = pageTaskIds.every((id) => taskDone[id])
+
+  // ── Шкала заполнения: только ПОЛНОСТЬЮ завершённые задания ──
+  const doneRegularPages = pages.filter((pg) => {
+    const ids = taskIdsOfPage(pg)
+    return ids.length > 0 && ids.every((id) => taskDone[id])
+  }).length
+  const totalTaskPages = pages.filter((pg) => taskIdsOfPage(pg).length > 0).length + penaltyRefs.length
+  const doneTaskPages = doneRegularPages + penaltyDoneSet.size
+
+  const goPage = (next: number) => {
+    setPageIndex(Math.max(0, Math.min(next, pages.length - 1)))
+    // Листаем страницу задания — поднимаемся к её началу (шапка липкая, reserve под неё)
+    wrapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   return (
     <div ref={wrapRef} className="scroll-mt-20 space-y-4">
-      {/* Прогресс страниц шага: тонкая шкала + счётчик (только когда шаг разбит) */}
-      {paginated && (
+      {/* Шкала заполнения шага: решённые задания (частично пройденный тест не считается) */}
+      {totalTaskPages > 0 && (
         <div className="flex items-center gap-3 rounded-2xl border border-[#EFECE6] bg-white px-4 py-2.5 shadow-sm">
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-orange-50">
-            <div className="h-full rounded-full bg-teal-500 transition-all duration-300" style={{ width: `${Math.round(((safePage + 1) / pages.length) * 100)}%` }} />
+            <div
+              className="h-full rounded-full bg-teal-500 transition-all duration-300"
+              style={{ width: `${Math.round((doneTaskPages / totalTaskPages) * 100)}%` }}
+            />
           </div>
           <span className="shrink-0 text-xs font-black text-gray-500">
-            {safePage + 1}/{pages.length}
+            {doneTaskPages}/{totalTaskPages}
           </span>
         </div>
       )}
 
-      {pageBlocks.map((block) => {
-        switch (block.type) {
-          case 'quiz':
-            return (
-              <ContentQuizView
-                key={block.id}
-                block={block as QuizLessonBlock}
-                lang={speechLang}
-                rate={speechRate}
-                solvedIds={new Set(
-                  [...(block as QuizLessonBlock).questions, ...(block as QuizLessonBlock).penaltyQuestions]
-                    .filter((q) => solved[q.id])
-                    .map((q) => q.id),
-                )}
-                onQuestionSolved={(qId) => setSolved((prev) => ({ ...prev, [qId]: true }))}
-                onWrong={() => onWrong?.()}
-              />
-            )
-          case 'text':
-            return <ContentTextView key={block.id} block={block as TextLessonBlock} lang={speechLang} rate={speechRate} />
-          case 'badge_rule':
-            return <ContentBadgeView key={block.id} block={block as BadgeRuleBlock} lang={speechLang} rate={speechRate} />
-          case 'vocabulary':
-            return <ContentVocabularyView key={block.id} block={block as VocabularyBlock} lang={speechLang} rate={speechRate} />
-          case 'table':
-            return <ContentTableView key={block.id} block={block as TableLessonBlock} />
-          case 'media':
-            return <ContentMediaView key={block.id} block={block as MediaLessonBlock} lang={speechLang} rate={speechRate} />
-          case 'word_assembly':
-            return (
-              <WordAssemblyView
-                key={block.id}
-                block={block as WordAssemblyBlock}
-                lang={speechLang}
-                rate={speechRate}
-                initialSolved={Boolean(solvedAssemblies[block.id])}
-                onSolvedChange={(value) =>
-                  setSolvedAssemblies((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
-                }
-                onWrong={() => onWrong?.()}
-              />
-            )
-          case 'infinite_drill':
-            return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
-          default:
-            return null
-        }
-      })}
+      {/* ── ШТРАФНАЯ СТРАНИЦА из очереди (за последнюю ошибку) ── */}
+      {viewMode === 'queue-penalty' && headPenaltyBlock && (
+        <>
+          <PenaltyPageBanner />
+          {renderBlock(headPenaltyBlock)}
+        </>
+      )}
 
-      {/* Навигация по страницам шага: «Дальше» активно, когда задания страницы решены
-          (тест и сборка слова; штрафные вопросы тоже должны быть пройдены) */}
-      {paginated && (
+      {/* ── Оставшиеся штрафные задания: показываются сами после всех обычных ── */}
+      {viewMode === 'pool' && poolBlock && (
+        <>
+          <PenaltyPageBanner />
+          {renderBlock(poolBlock)}
+        </>
+      )}
+
+      {/* ── Обратный отсчёт: штрафных в пуле не осталось → перепроход через 30 сек ── */}
+      {viewMode === 'queue-countdown' && (
+        <div className="rounded-3xl border-2 border-red-300 bg-red-50 p-6 text-center" role="alert">
+          <div className="text-4xl" aria-hidden>
+            ⏱️
+          </div>
+          <div className="mt-2 text-lg font-black text-red-700">Ошибка — задание нужно пройти ещё раз</div>
+          <p className="mt-1 text-sm font-semibold text-red-600">
+            Повторите его через {countdownLeft} {countdownLeft === 1 ? 'секунду' : 'сек'} — штрафных заданий в этом шаге больше не осталось.
+          </p>
+          <div className="mx-auto mt-4 h-2.5 w-56 overflow-hidden rounded-full bg-red-100">
+            <div
+              className="h-full rounded-full bg-red-400 transition-all duration-500"
+              style={{ width: `${Math.max(0, Math.min(100, 100 - (countdownLeft / (PENALTY_COOLDOWN_MS / 1000)) * 100))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* ── Возврат к ошибочному заданию (после штрафной страницы или отсчёта) ── */}
+      {viewMode === 'queue-retry' && retryPageIdx >= 0 && (
+        <>
+          <PenaltyPageBanner retry />
+          {(pages[retryPageIdx] ?? []).map((block) => renderBlock(block))}
+        </>
+      )}
+
+      {/* ── Обычная страница шага ── */}
+      {viewMode === 'regular' && (
+        <>
+          {pageBlocks.map((block) => renderBlock(block))}
+          {!pageBlocks.length && (
+            <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
+              Этот шаг пока пуст — учитель ещё готовит его.
+            </div>
+          )}
+        </>
+      )}
+
+      {/* ── Навигация по обычным страницам: на штрафных видах её нет — не убежать ── */}
+      {viewMode === 'regular' && paginated && (
         <div className="flex items-center justify-between gap-3 pt-1">
           <button
             type="button"
@@ -1752,8 +2152,8 @@ export function LessonContentView({
             <button
               type="button"
               onClick={() => goPage(safePage + 1)}
-              disabled={!pageQuizDone}
-              title={pageQuizDone ? 'Следующее задание' : 'Сначала завершите задание на этой странице'}
+              disabled={!pageDone}
+              title={pageDone ? 'Следующее задание' : 'Сначала завершите задание на этой странице'}
               className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-teal-500 px-6 py-3 text-sm font-black text-white shadow-md shadow-teal-200/60 transition hover:bg-teal-600 disabled:cursor-default disabled:opacity-40 disabled:shadow-none"
             >
               Дальше →
@@ -1761,7 +2161,7 @@ export function LessonContentView({
           ) : (
             <span className="inline-flex items-center gap-2 rounded-full bg-teal-50 px-5 py-2.5 text-sm font-black text-teal-700">
               <Check className="h-4 w-4 shrink-0 text-teal-600" aria-hidden />
-              {allDone ? 'Все задания шага решены!' : 'Последнее задание шага'}
+              {stepDone ? 'Все задания шага решены!' : 'Последнее задание шага'}
             </span>
           )}
         </div>
@@ -1780,6 +2180,8 @@ export function StepBlocksView(props: {
   speechRate: number
   onComplete?: () => void
   onWrong?: () => void
+  /** Персистентный прогресс шага (только для формата «эталона Gemini») */
+  progress?: StepProgressBinding
 }) {
   const isGemini =
     Boolean(props.body) &&
@@ -1788,7 +2190,16 @@ export function StepBlocksView(props: {
 
   if (isGemini) {
     const blocks = normalizeLessonBlocks(props.body)
-    return <LessonContentView blocks={blocks} speechLang={props.speechLang} speechRate={props.speechRate} onComplete={props.onComplete} onWrong={props.onWrong} />
+    return (
+      <LessonContentView
+        blocks={blocks}
+        speechLang={props.speechLang}
+        speechRate={props.speechRate}
+        onComplete={props.onComplete}
+        onWrong={props.onWrong}
+        progress={props.progress}
+      />
+    )
   }
   return <BlocksView body={props.body} speechLang={props.speechLang} speechRate={props.speechRate} onComplete={props.onComplete} onWrong={props.onWrong} />
 }
