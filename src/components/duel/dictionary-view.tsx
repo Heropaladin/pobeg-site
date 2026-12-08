@@ -82,6 +82,9 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const [deleting, setDeleting] = useState(false)
   // Пересжатие всех картинок словаря в лёгкие WebP (display ≤15 КБ + thumb ≤6 КБ)
   const [compressing, setCompressing] = useState(false)
+  // «Дозаполнить» слово: у каждой строки свой спиннер, несколько кнопок можно
+  // нажать ПОДРЯД — запросы идут параллельно, кнопки не блокируют друг друга
+  const [enrichingIds, setEnrichingIds] = useState<Set<string>>(() => new Set())
 
   // ── «Умное добавление» (Smart Add): автосбор карточки слова ──────────────
   // Слово + язык → сервер сам ищет перевод/транскрипцию, озвучку и картинку,
@@ -164,6 +167,46 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   const openEdit = (entry: VocabularyEntryDto) => {
     setEditing(entry)
     setFormOpen(true)
+  }
+
+  // ── «Дозаполнить» слово словаря одним кликом ──────────────────────────
+  // Сервер собирает ТОЛЬКО пустые поля (MP3, картинка, перевод, транскрипция),
+  // заполненное не трогает; результат сразу сохраняется в словарь (доп. инфа
+  // обновляется) и список перечитывается. Кнопки работают параллельно.
+  const autoFillWord = async (entry: VocabularyEntryDto) => {
+    if (enrichingIds.has(entry.id)) return
+    setEnrichingIds((prev) => new Set(prev).add(entry.id))
+    try {
+      const res = await api.autoEnrichWord(entry.word, entry.language || 'es', 'ru', entry.id)
+      const merged = res.word
+      await api.updateVocabularyWord(entry.id, {
+        word: merged.word,
+        translation: merged.translation,
+        transcription: merged.transcription,
+        audioUrl: merged.audioUrl,
+        imageUrl: merged.imageUrl,
+        imageThumbUrl: merged.imageThumbUrl ?? '',
+        language: merged.language || entry.language,
+      })
+      const filled: string[] = []
+      if (!entry.audioUrl?.trim() && merged.audioUrl?.trim()) filled.push('MP3')
+      if (!entry.imageUrl?.trim() && merged.imageUrl?.trim()) filled.push('картинка')
+      if (!entry.transcription?.trim() && merged.transcription?.trim()) filled.push('транскрипция')
+      if (!entry.translation?.trim() && merged.translation?.trim()) filled.push('перевод')
+      toast({
+        title: filled.length ? `«${entry.word}»: заполнено — ${filled.join(', ')}` : `«${entry.word}» — всё уже на месте`,
+        description: res.warnings.length ? res.warnings.join(' ') : 'Словарь обновлён.',
+      })
+      load()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : `Не удалось дозаполнить «${entry.word}»`, variant: 'destructive' })
+    } finally {
+      setEnrichingIds((prev) => {
+        const next = new Set(prev)
+        next.delete(entry.id)
+        return next
+      })
+    }
   }
 
   // ── «Умное добавление»: ввод → загрузка → карточка на проверку ──────────
@@ -441,6 +484,19 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
                     >
                       <VolumeX className="h-4 w-4" aria-hidden />
                     </span>
+                  )}
+                  {/* Дозаполнить: MP3 + картинка + доп.инфа одним кликом (параллельно для нескольких слов) */}
+                  {(!w.audioUrl?.trim() || !w.imageUrl?.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => void autoFillWord(w)}
+                      disabled={enrichingIds.has(w.id)}
+                      title={`Дозаполнить «${w.word}»: озвучка MP3, картинка и доп.инфа из словарных источников`}
+                      aria-label={`Дозаполнить слово ${w.word}`}
+                      className="grid h-8 w-8 place-items-center rounded-full bg-[#E6F7F4] text-[#009682] transition hover:bg-[#00B49D] hover:text-white disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {enrichingIds.has(w.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                    </button>
                   )}
                   <button
                     type="button"

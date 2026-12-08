@@ -62,6 +62,7 @@ import {
   quizAcceptedAnswers,
   stepsToContent,
   taskBlockTitle,
+  type BadgeExample,
   type ContentStep,
   type DrillItem,
   type InlineQuizQuestion,
@@ -733,7 +734,8 @@ function TaskTitleChip({ title, onRename }: { title: string; onRename: (t: strin
 
 interface BlockCardProps {
   block: LessonBlock
-  onUpdate: (block: LessonBlock) => void
+  /** Объект или функциональный апдейтер (параллельные автозаполнения без гонок) */
+  onUpdate: (block: LessonBlock | ((prev: LessonBlock) => LessonBlock)) => void
   onDelete: () => void
   onDuplicate: () => void
   speechLang: string
@@ -897,22 +899,31 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
   // Подсказки полей на ИЗУЧАЕМОМ языке: в английском юните «am / is», в испанском «soy / eres»
   const samples = langSamples(courseLang)
 
-  const patchExample = (exId: string, patch: Partial<(typeof block.items)[number]['examples'][number]>) => {
-    const next = block.items.map((item) => ({
-      ...item,
-      examples: item.examples.map((ex) => (ex.id === exId ? { ...ex, ...patch } : ex)),
-    }))
-    onUpdate({ ...block, items: next })
+  // Функциональный патч: строится из АКТУАЛЬНОГО блока в момент применения —
+  // несколько параллельных автозаполнений не перетирают результаты друг друга
+  const patchExample = (exId: string, patch: Partial<BadgeExample>) => {
+    onUpdate((prevBlock) => {
+      if (prevBlock.type !== 'badge_rule') return prevBlock
+      return {
+        ...prevBlock,
+        items: prevBlock.items.map((item) => ({
+          ...item,
+          examples: item.examples.map((ex) => (ex.id === exId ? { ...ex, ...patch } : ex)),
+        })),
+      }
+    })
   }
 
   // ── Автозаполнение примера «как в словаре» (заменила ручную загрузку MP3) ──
   // Фраза ищется в Глобальном словаре; нет — карточка собирается автоматически
   // (перевод, транскрипция, MP3, картинка), сохраняется в словарь и привязывается
   // к топику юнита. Заполненные учителем поля НЕ перетираются.
-  const [autoExId, setAutoExId] = useState<string | null>(null)
+  // ЗАГРУЗКА ПАРАЛЛЕЛЬНАЯ: у каждой кнопки свой спиннер, нажать можно несколько
+  // кнопок подряд — запросы идут одновременно, кнопки НЕ блокируют друг друга.
+  const [autoExIds, setAutoExIds] = useState<Set<string>>(() => new Set())
 
   const autofillExample = async (exId: string) => {
-    if (autoExId) return // один запрос за раз
+    if (autoExIds.has(exId)) return // этот пример уже грузится — остальные свободны
     const ex = block.items.flatMap((i) => i.examples).find((e) => e.id === exId)
     if (!ex) return
     const phrase = ex.en.trim()
@@ -920,11 +931,11 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
       showToast('Сначала введите фразу на изучаемом языке — автозаполнению нечего искать в словаре')
       return
     }
-    setAutoExId(exId)
+    setAutoExIds((prev) => new Set(prev).add(exId))
     try {
       const outcome = await ensureDictionaryWord(phrase, courseLang, unitId, unitTerms)
       const filled: string[] = []
-      const patch: Partial<(typeof block.items)[number]['examples'][number]> = {}
+      const patch: Partial<BadgeExample> = {}
       if (!ex.transcription.trim() && outcome.entry.transcription.trim()) {
         patch.transcription = outcome.entry.transcription
         filled.push('транскрипция')
@@ -952,7 +963,11 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
     } catch (e) {
       showToast(e instanceof Error ? e.message : 'Не удалось автозаполнить пример из словаря')
     } finally {
-      setAutoExId(null)
+      setAutoExIds((prev) => {
+        const next = new Set(prev)
+        next.delete(exId)
+        return next
+      })
     }
   }
 
@@ -1054,16 +1069,17 @@ function BadgeRuleBlockBody({ block, onUpdate, speechLang, unitId, unitTerms, sh
                     className="min-w-[140px] flex-1 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm text-gray-600 outline-none focus:border-[#00B49D]"
                   />
                   {/* Автозаполнение «как в словаре» — СНАЧАЛА в ряду кнопок (левее всех):
-                      перевод, транскрипция, MP3 и картинка одним тапом, без модалок */}
+                      перевод, транскрипция, MP3 и картинка одним тапом, без модалок.
+                      Кнопки не блокируют друг друга: у каждой свой спиннер */}
                   <button
                     type="button"
                     onClick={() => void autofillExample(ex.id)}
-                    disabled={autoExId !== null}
+                    disabled={autoExIds.has(ex.id)}
                     title="Автозаполнить из словаря: перевод, транскрипция, MP3 и картинка (пустые поля)"
                     aria-label="Автозаполнить пример из словаря"
                     className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-violet-100 text-violet-600 transition hover:bg-violet-500 hover:text-white disabled:cursor-wait disabled:opacity-60"
                   >
-                    {autoExId === ex.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                    {autoExIds.has(ex.id) ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
                   </button>
                   {(ex.en.trim() || ex.audioUrl) && (
                     <span className="flex items-center gap-1">
@@ -1896,9 +1912,19 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, c
           index={qIdx}
           open={expandedIds.has(q.id)}
           onToggle={() => toggleExpand(q.id)}
-          onPatch={(patch) => onUpdate({ ...block, questions: block.questions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) })}
+          // Функциональный патч: параллельные автозаполнения разных вопросов
+          // строятся из актуального блока и не перетирают результаты друг друга
+          onPatch={(patch) =>
+            onUpdate((prevBlock) => {
+              if (prevBlock.type !== 'quiz') return prevBlock
+              return { ...prevBlock, questions: prevBlock.questions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) }
+            })
+          }
           onRemove={() => {
-            onUpdate({ ...block, questions: block.questions.filter((x) => x.id !== q.id) })
+            onUpdate((prevBlock) => {
+              if (prevBlock.type !== 'quiz') return prevBlock
+              return { ...prevBlock, questions: prevBlock.questions.filter((x) => x.id !== q.id) }
+            })
             toggleExpand(q.id)
           }}
           uploadFile={uploadFile}
@@ -1961,9 +1987,17 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, c
               index={qIdx}
               open={expandedIds.has(q.id)}
               onToggle={() => toggleExpand(q.id)}
-              onPatch={(patch) => onUpdate({ ...block, penaltyQuestions: block.penaltyQuestions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) })}
+              onPatch={(patch) =>
+                onUpdate((prevBlock) => {
+                  if (prevBlock.type !== 'quiz') return prevBlock
+                  return { ...prevBlock, penaltyQuestions: prevBlock.penaltyQuestions.map((x) => (x.id === q.id ? { ...x, ...patch } : x)) }
+                })
+              }
               onRemove={() => {
-                onUpdate({ ...block, penaltyQuestions: block.penaltyQuestions.filter((x) => x.id !== q.id) })
+                onUpdate((prevBlock) => {
+                  if (prevBlock.type !== 'quiz') return prevBlock
+                  return { ...prevBlock, penaltyQuestions: prevBlock.penaltyQuestions.filter((x) => x.id !== q.id) }
+                })
                 toggleExpand(q.id)
               }}
               uploadFile={uploadFile}
@@ -2804,6 +2838,11 @@ function SortableStepPill({
 // ПОД-ТЕМЫ: задания шага (тест / сборка слова / ввод слова) выводятся ВОЛОЖЕННО
 // под своим шагом — теория = топик, задания = под-топики. Клик по под-теме
 // открывает шаг и подсвечивает карточку задания (режим редактора).
+//
+// РЕДАКТИРОВАНИЕ ПРЯМО В ПАНЕЛИ (режим редактора): у шага и у каждой под-темы
+// есть кнопки ✏️ «редактировать» (переименовать инлайн) и 🗑 «удалить» —
+// не нужно сначала открывать шаг/карточку, чтобы поправить название или убрать
+// лишнее. Строки — div role="button": внутри лежат настоящие кнопки действий.
 function StepNavList({
   steps,
   activeIndex,
@@ -2812,6 +2851,10 @@ function StepNavList({
   onSelectTask,
   onAddTask,
   onAddStep,
+  onDeleteStep,
+  onRenameStep,
+  onDeleteTask,
+  onRenameTask,
 }: {
   steps: ContentStep[]
   activeIndex: number
@@ -2824,10 +2867,46 @@ function StepNavList({
   onAddTask?: (idx: number) => void
   /** Создать шаг прямо из панели: плюсик внизу списка (раньше — только в верхней панели) */
   onAddStep?: () => void
+  /** Удалить шаг прямо из панели (режим редактора) */
+  onDeleteStep?: (idx: number) => void
+  /** Переименовать плашку шага инлайн (режим редактора) */
+  onRenameStep?: (idx: number, label: string) => void
+  /** Удалить задание-подтему прямо из панели (режим редактора) */
+  onDeleteTask?: (stepIdx: number, blockId: string) => void
+  /** Переименовать под-тему инлайн (режим редактора) */
+  onRenameTask?: (stepIdx: number, blockId: string, title: string) => void
 }) {
   // Иконка под-темы по типу задания (цвет наследуется от активности)
   const taskIcon = (type: LessonBlockType) =>
     type === 'quiz' ? <ListChecks className="h-3 w-3" /> : type === 'word_assembly' ? <Puzzle className="h-3 w-3" /> : <Keyboard className="h-3 w-3" />
+
+  // Инлайн-переименование: шаг (по индексу) или под-тема (по id блока)
+  const [editingStep, setEditingStep] = useState<number | null>(null)
+  const [stepDraft, setStepDraft] = useState('')
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [taskDraft, setTaskDraft] = useState('')
+
+  const commitStep = () => {
+    if (editingStep !== null && onRenameStep) {
+      const v = stepDraft.trim().slice(0, 40)
+      if (v && v !== steps[editingStep]?.label.trim()) onRenameStep(editingStep, v)
+    }
+    setEditingStep(null)
+  }
+
+  const commitTask = () => {
+    if (editingTaskId && onRenameTask) {
+      onRenameTask(steps.findIndex((s) => s.blocks.some((b) => b.id === editingTaskId)), editingTaskId, taskDraft.trim().slice(0, 120))
+    }
+    setEditingTaskId(null)
+  }
+
+  const rowKeyDown = (e: React.KeyboardEvent, activate: () => void) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      activate()
+    }
+  }
 
   return (
     <>
@@ -2836,13 +2915,16 @@ function StepNavList({
         const active = idx === activeIndex
         // Под-темы шага: обычные (не штрафные) задания — тест / сборка / ввод
         const tasks = step.blocks.filter((b) => isTaskLessonBlock(b) && !isPenaltyLessonBlock(b))
+        const editingThisStep = editingStep === idx
         return (
           <div key={step.id}>
-            <button
-              type="button"
-              onClick={() => onSelect(idx)}
+            <div
+              role="button"
+              tabIndex={editingThisStep ? -1 : 0}
               aria-current={active ? 'step' : undefined}
-              className={`flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
+              onClick={() => !editingThisStep && onSelect(idx)}
+              onKeyDown={(e) => rowKeyDown(e, () => onSelect(idx))}
+              className={`group/step flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
                 active ? 'bg-[#00B49D] shadow-sm' : 'hover:bg-[#FAF6EC]'
               }`}
             >
@@ -2855,7 +2937,32 @@ function StepNavList({
                 {step.completed && !active ? '✓' : idx + 1}
               </span>
               <span className="min-w-0 flex-1">
-                <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
+                {editingThisStep ? (
+                  <input
+                    value={stepDraft}
+                    autoFocus
+                    onChange={(e) => setStepDraft(e.target.value)}
+                    onBlur={commitStep}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitStep()
+                      }
+                      if (e.key === 'Escape') {
+                        e.preventDefault()
+                        setEditingStep(null)
+                      }
+                    }}
+                    maxLength={40}
+                    onClick={(e) => e.stopPropagation()}
+                    aria-label="Название шага"
+                    title="Название шага (Enter — сохранить, Esc — отменить)"
+                    placeholder="Шаг 1"
+                    className="w-full rounded-lg border border-[#00B49D]/60 bg-white px-2 py-0.5 text-xs font-black text-gray-800 outline-none"
+                  />
+                ) : (
+                  <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
+                )}
                 <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>{step.title}</span>
                 <span className={`block text-[10px] font-bold ${active ? 'text-white/70' : 'text-gray-300'}`}>
                   {step.blocks.length > 0
@@ -2863,28 +2970,124 @@ function StepNavList({
                     : 'нет блоков'}
                 </span>
               </span>
-            </button>
+              {/* Редактирование прямо в панели: ✏️ переименовать · 🗑 удалить шаг */}
+              {!editingThisStep && (onRenameStep || onDeleteStep) && (
+                <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover/step:opacity-100 focus-within:opacity-100">
+                  {onRenameStep && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setStepDraft(step.label)
+                        setEditingStep(idx)
+                      }}
+                      title={`Переименовать «${step.label}»`}
+                      aria-label={`Переименовать шаг ${step.label}`}
+                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-300 hover:bg-white hover:text-[#009682]'}`}
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  )}
+                  {onDeleteStep && steps.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        onDeleteStep(idx)
+                      }}
+                      title={`Удалить шаг «${step.label}» вместе с содержимым`}
+                      aria-label={`Удалить шаг ${step.label}`}
+                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-300 hover:bg-rose-50 hover:text-rose-500'}`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  )}
+                </span>
+              )}
+            </div>
 
             {/* Под-темы (задания) шага: вложенный список под топиком */}
             {tasks.length > 0 && (
               <div className={`ml-[18px] space-y-0.5 border-l-2 pl-2.5 ${active ? 'border-[#00B49D]/60' : 'border-[#EFECE6]'}`}>
                 {tasks.map((b) => {
                   const taskActive = active && activeBlockId === b.id
+                  const editingThisTask = editingTaskId === b.id
                   return (
-                    <button
+                    <div
                       key={b.id}
-                      type="button"
-                      onClick={() => (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx))}
+                      role="button"
+                      tabIndex={editingThisTask ? -1 : 0}
+                      onClick={() => !editingThisTask && (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx))}
+                      onKeyDown={(e) => rowKeyDown(e, () => (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx)))}
                       title={`Под-тема шага «${step.label}»: ${taskBlockTitle(b)}`}
-                      className={`flex w-full cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition ${
+                      className={`group/task flex w-full cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition ${
                         taskActive ? 'bg-[#E6F7F4] text-[#00775F] shadow-[inset_2px_0_0_#00B49D]' : active ? 'text-white/85 hover:bg-white/10' : 'text-gray-500 hover:bg-[#FAF6EC] hover:text-gray-700'
                       }`}
                     >
                       <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-md ${taskActive ? 'bg-[#00B49D] text-white' : active ? 'bg-white/20' : 'bg-gray-100'}`} aria-hidden>
                         {taskIcon(b.type)}
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[11px] font-bold">{taskBlockTitle(b)}</span>
-                    </button>
+                      {editingThisTask ? (
+                        <input
+                          value={taskDraft}
+                          autoFocus
+                          onChange={(e) => setTaskDraft(e.target.value)}
+                          onBlur={commitTask}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              commitTask()
+                            }
+                            if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setEditingTaskId(null)
+                            }
+                          }}
+                          maxLength={120}
+                          onClick={(e) => e.stopPropagation()}
+                          aria-label="Название под-темы"
+                          title="Название под-темы (Enter — сохранить, Esc — отменить)"
+                          placeholder="Название под-темы…"
+                          className="min-w-0 flex-1 rounded-lg border border-[#00B49D]/60 bg-white px-1.5 py-0.5 text-[11px] font-bold text-gray-800 outline-none"
+                        />
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate text-[11px] font-bold">{taskBlockTitle(b)}</span>
+                      )}
+                      {/* ✏️ переименовать · 🗑 удалить под-тему — прямо в панели */}
+                      {!editingThisTask && (onRenameTask || onDeleteTask) && (
+                        <span className={`flex shrink-0 items-center gap-0.5 transition group-hover/task:opacity-100 focus-within:opacity-100 ${taskActive ? 'opacity-100' : 'opacity-0'}`}>
+                          {onRenameTask && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setTaskDraft(taskBlockTitle(b))
+                                setEditingTaskId(b.id)
+                              }}
+                              title={`Переименовать под-тему «${taskBlockTitle(b)}»`}
+                              aria-label={`Переименовать под-тему ${taskBlockTitle(b)}`}
+                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-300 hover:bg-white hover:text-[#009682]'}`}
+                            >
+                              <Pencil className="h-2.5 w-2.5" />
+                            </button>
+                          )}
+                          {onDeleteTask && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                onDeleteTask(idx, b.id)
+                              }}
+                              title={`Удалить задание «${taskBlockTitle(b)}»`}
+                              aria-label={`Удалить под-тему ${taskBlockTitle(b)}`}
+                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-300 hover:bg-rose-50 hover:text-rose-500'}`}
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          )}
+                        </span>
+                      )}
+                    </div>
                   )
                 })}
 
@@ -3161,6 +3364,40 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  // ── Редактирование прямо в панели навигации (режим редактора) ──
+  // Удалить задание-подтему из ЛЮБОГО шага (не только активного)
+  const handleNavDeleteTask = (stepIdx: number, blockId: string) => {
+    const step = content?.steps[stepIdx]
+    const blockIdx = step?.blocks.findIndex((b) => b.id === blockId) ?? -1
+    if (!step || blockIdx < 0) return
+    const name = taskBlockTitle(step.blocks[blockIdx])
+    mutate((c) => ({
+      ...c,
+      steps: c.steps.map((s, i) => (i === stepIdx ? { ...s, blocks: s.blocks.filter((b) => b.id !== blockId) } : s)),
+    }))
+    if (focusBlockId === blockId) setFocusBlockId(null)
+    showToast(`Задание «${name}» удалено`)
+  }
+
+  // Переименовать под-тему из панели (инлайн-поле в навигации)
+  const handleNavRenameTask = (stepIdx: number, blockId: string, title: string) => {
+    mutate((c) => ({
+      ...c,
+      steps: c.steps.map((s, i) =>
+        i === stepIdx
+          ? { ...s, blocks: s.blocks.map((b) => (b.id === blockId && isTaskLessonBlock(b) ? ({ ...b, taskTitle: title } as LessonBlock) : b)) }
+          : s,
+      ),
+    }))
+  }
+
+  // Переименовать плашку шага из панели (инлайн-поле в навигации): дефолтные
+  // «Шаг N» при этом перестают быть дефолтными — своё название сохраняется
+  const handleNavRenameStep = (idx: number, label: string) => {
+    updateStep(idx, { label })
+    showToast('Название шага обновлено')
+  }
+
   // ── dnd-kit сенсоры: клик по полям ввода не должен стартовать перетаскивание ──
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -3254,8 +3491,22 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     updateStep(activeStepIndex, { blocks: nextBlocks })
   }
 
-  const handleUpdateBlock = (blockIdx: number, updated: LessonBlock) => {
+  const handleUpdateBlock = (blockIdx: number, updated: LessonBlock | ((prev: LessonBlock) => LessonBlock)) => {
     if (!currentStep) return
+    if (typeof updated === 'function') {
+      // Функциональный апдейтер: патч строится из АКТУАЛЬНОГО блока в момент
+      // применения (mutate получает prev-контент) — параллельные автозаполнения
+      // («несколько кнопок подряд») не перетирают результаты друг друга
+      mutate((c) => ({
+        ...c,
+        steps: c.steps.map((s, i) =>
+          i === activeStepIndex
+            ? { ...s, blocks: s.blocks.map((b, bi) => (bi === blockIdx ? updated(b) : b)) }
+            : s,
+        ),
+      }))
+      return
+    }
     const nextBlocks = currentStep.blocks.map((b, i) => (i === blockIdx ? updated : b))
     updateStep(activeStepIndex, { blocks: nextBlocks })
   }
@@ -3535,7 +3786,19 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             aria-label="Навигация по шагам юнита"
             className="max-h-[calc(100vh-96px)] overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} activeBlockId={focusBlockId} onSelect={jumpToStep} onSelectTask={mode === 'editor' ? jumpToTask : undefined} onAddTask={mode === 'editor' ? handleNavAddTask : undefined} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
+            <StepNavList
+              steps={content.steps}
+              activeIndex={activeStepIndex}
+              activeBlockId={focusBlockId}
+              onSelect={jumpToStep}
+              onSelectTask={mode === 'editor' ? jumpToTask : undefined}
+              onAddTask={mode === 'editor' ? handleNavAddTask : undefined}
+              onAddStep={mode === 'editor' ? handleAddStep : undefined}
+              onDeleteStep={mode === 'editor' ? handleDeleteStep : undefined}
+              onRenameStep={mode === 'editor' ? handleNavRenameStep : undefined}
+              onDeleteTask={mode === 'editor' ? handleNavDeleteTask : undefined}
+              onRenameTask={mode === 'editor' ? handleNavRenameTask : undefined}
+            />
           </nav>
         </aside>
 
@@ -3854,7 +4117,19 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             onClick={(e) => e.stopPropagation()}
             className="absolute bottom-[88px] right-4 max-h-[55vh] w-72 overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-2xl"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} activeBlockId={focusBlockId} onSelect={jumpToStep} onSelectTask={mode === 'editor' ? jumpToTask : undefined} onAddTask={mode === 'editor' ? handleNavAddTask : undefined} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
+            <StepNavList
+              steps={content.steps}
+              activeIndex={activeStepIndex}
+              activeBlockId={focusBlockId}
+              onSelect={jumpToStep}
+              onSelectTask={mode === 'editor' ? jumpToTask : undefined}
+              onAddTask={mode === 'editor' ? handleNavAddTask : undefined}
+              onAddStep={mode === 'editor' ? handleAddStep : undefined}
+              onDeleteStep={mode === 'editor' ? handleDeleteStep : undefined}
+              onRenameStep={mode === 'editor' ? handleNavRenameStep : undefined}
+              onDeleteTask={mode === 'editor' ? handleNavDeleteTask : undefined}
+              onRenameTask={mode === 'editor' ? handleNavRenameTask : undefined}
+            />
           </div>
         </div>
       )}

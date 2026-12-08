@@ -98,12 +98,26 @@ export function newInlineQuizQuestion(type: QuizQuestionType): InlineQuizQuestio
   }
 }
 
-// Ответ ученика к нормализации: регистр/ё/пробелы/конечная пунктуация не важны
+// Латинские буквы-двойники кириллицы: «СОК» мог быть набран ЛАТИНИЦЕЙ (копипаст
+// из словаря/подсказки), а вариант ответа — кириллицей. Буквы визуально
+// идентичны, но Unicode-разные, из-за чего ПРАВИЛЬНЫЙ вариант считался ошибкой
+// («el jugo → сок» горело красным). Нормализация переводит двойники к кириллице.
+// Замена СИММЕТРИЧНА (применяется и к эталону, и к ответу ученика), поэтому
+// семантика сравнения не меняется — совпадать продолжают только одинаковые строки.
+const HOMOGLYPH_TO_CYR: Record<string, string> = {
+  a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у',
+  A: 'а', B: 'в', C: 'с', E: 'е', H: 'н', K: 'к', M: 'м', O: 'о', P: 'р', T: 'т', X: 'х', Y: 'у',
+}
+
+// Ответ ученика к нормализации: регистр/ё/пробелы/невидимые символы/конечная
+// пунктуация не важны; латинские двойники сводятся к кириллице
 function answerNorm(s: string): string {
   return s
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, '') // невидимые zero-width символы из копипаста
     .trim()
     .toLowerCase()
     .replaceAll('ё', 'е')
+    .replace(/[abcehkmoptxy]/g, (ch) => HOMOGLYPH_TO_CYR[ch] ?? ch)
     .replace(/\s+/g, ' ')
     .replace(/[.!?…]+$/, '')
     .replace(/^[«'"]+|[»'"]+$/g, '')
@@ -386,8 +400,11 @@ const DEFAULT_STEP_LABEL_RE_MERGE = /^Шаг\s*\d+$/i
  * Шаг, состоящий ТОЛЬКО из заданий (тест/сборка/ввод, штрафные тоже), больше не
  * нужен отдельной страницей: его блоки переезжают в ПРЕДЫДУЩИЙ шаг под-темами,
  * а сам шаг исчезает. Название съеденного шага становится именем первой
- * под-темы (taskTitle). Шаг без предыдущего (в начале юнита) и шаг-задание,
- * следующий за другим шагом-заданием, остаются как есть.
+ * под-темы (taskTitle).
+ * Если предыдущий шаг — тоже шаг-задание (в начале юнита теории ещё не было),
+ * задание всё равно прикрепляется К НЕМУ: цепочка «т1 → т2 → т3» собирается
+ * в одну страницу заданий, а не остаётся тремя отдельными шагами.
+ * Шаг без предыдущего (самый первый) остаётся как есть.
  * Возвращает новый контент и число прикреплённых шагов.
  */
 export function mergeTaskStepsIntoTheories(content: UnitContent): { content: UnitContent; merged: number } {
@@ -396,8 +413,7 @@ export function mergeTaskStepsIntoTheories(content: UnitContent): { content: Uni
   for (const step of content.steps) {
     const isTaskOnly = step.blocks.length > 0 && step.blocks.every(isTaskLessonBlock)
     const host = out[out.length - 1]
-    const hostIsTaskOnly = host ? host.blocks.length > 0 && host.blocks.every(isTaskLessonBlock) : false
-    if (!isTaskOnly || !host || hostIsTaskOnly) {
+    if (!isTaskOnly || !host) {
       out.push({ ...step, blocks: [...step.blocks] })
       continue
     }
