@@ -192,6 +192,8 @@ export interface QuizLessonBlock extends BlockBase {
   penaltyQuestions: InlineQuizQuestion[]
   /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
   penalty?: boolean
+  /** Название под-темы задания в навигации («Тест на сбор буквами»); пусто — метка типа */
+  taskTitle?: string
 }
 
 // Таблица правил: шапка + строки (редактируется нормальным UI, не через «|»)
@@ -230,6 +232,8 @@ export interface WordAssemblyBlock extends BlockBase {
   audioUrl: string
   /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
   penalty?: boolean
+  /** Название под-темы задания в навигации; пусто — метка типа */
+  taskTitle?: string
 }
 
 // Ввод слова вручную: ученик печатает ответ ЦЕЛИКОМ на клавиатуре — без
@@ -251,6 +255,8 @@ export interface TypingBlock extends BlockBase {
   audioUrl: string
   /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
   penalty?: boolean
+  /** Название под-темы задания в навигации; пусто — метка типа */
+  taskTitle?: string
 }
 
 // Вопрос бесконечного тренажёра: предложение с пропуском «I ___ happy»,
@@ -337,6 +343,68 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
 /** Штрафной блок уровня шага (quiz / word_assembly / typing с флагом penalty) */
 export function isPenaltyLessonBlock(b: LessonBlock): boolean {
   return (b.type === 'quiz' || b.type === 'word_assembly' || b.type === 'typing') && b.penalty === true
+}
+
+// ── Под-темы шага: задания, прикреплённые к теории ────────────────────────────
+// Тест/сборка/ввод больше не живут отдельными ШАГАМИ (слишком много страниц):
+// они — под-темы шага-теории. В навигации редактора они выводятся вложенно под
+// своим шагом, у каждого задания есть необязательное имя (taskTitle).
+
+const TASK_BLOCK_TYPES: LessonBlockType[] = ['quiz', 'word_assembly', 'typing']
+
+/** Решаемое задание (тест / сборка слова / ввод слова) — кандидат в под-темы */
+export function isTaskLessonBlock(b: LessonBlock): boolean {
+  return TASK_BLOCK_TYPES.includes(b.type)
+}
+
+/** Имя под-темы задания: имя от учителя или метка типа («Тест», «Сборка слова»…) */
+export function taskBlockTitle(b: LessonBlock): string {
+  if (!isTaskLessonBlock(b)) return ''
+  const t = (b as { taskTitle?: string }).taskTitle?.trim() ?? ''
+  return t || LESSON_BLOCK_LABEL[b.type]
+}
+
+const DEFAULT_STEP_LABEL_RE_MERGE = /^Шаг\s*\d+$/i
+
+/**
+ * Прикрепляет задания-шаги к предыдущей теории (топику).
+ * Шаг, состоящий ТОЛЬКО из заданий (тест/сборка/ввод, штрафные тоже), больше не
+ * нужен отдельной страницей: его блоки переезжают в ПРЕДЫДУЩИЙ шаг под-темами,
+ * а сам шаг исчезает. Название съеденного шага становится именем первой
+ * под-темы (taskTitle). Шаг без предыдущего (в начале юнита) и шаг-задание,
+ * следующий за другим шагом-заданием, остаются как есть.
+ * Возвращает новый контент и число прикреплённых шагов.
+ */
+export function mergeTaskStepsIntoTheories(content: UnitContent): { content: UnitContent; merged: number } {
+  const out: ContentStep[] = []
+  let merged = 0
+  for (const step of content.steps) {
+    const isTaskOnly = step.blocks.length > 0 && step.blocks.every(isTaskLessonBlock)
+    const host = out[out.length - 1]
+    const hostIsTaskOnly = host ? host.blocks.length > 0 && host.blocks.every(isTaskLessonBlock) : false
+    if (!isTaskOnly || !host || hostIsTaskOnly) {
+      out.push({ ...step, blocks: [...step.blocks] })
+      continue
+    }
+    // Название шага-задания → имя первой под-темы («т1 / Сборка слов» → «Сборка слов»)
+    const name = step.title.trim() || step.label.trim()
+    const named = name && !DEFAULT_STEP_LABEL_RE_MERGE.test(name) ? name.slice(0, 120) : ''
+    let first = true
+    for (const raw of step.blocks) {
+      const block: LessonBlock = { ...raw, ...(first && named && isTaskLessonBlock(raw) ? { taskTitle: named } : {}) }
+      if (isPenaltyLessonBlock(block)) {
+        host.blocks.push(block) // штрафные — в конец секции штрафных хоста
+      } else {
+        // обычное задание — после последнего обычного блока (перед штрафными)
+        let insertAt = host.blocks.length
+        while (insertAt > 0 && isPenaltyLessonBlock(host.blocks[insertAt - 1])) insertAt -= 1
+        host.blocks.splice(insertAt, 0, block)
+      }
+      first = false
+    }
+    merged += 1
+  }
+  return { content: { steps: out }, merged }
 }
 
 /** Задание можно решать: учитель заполнил эталон и (хотя бы один) принятый вариант */
@@ -427,6 +495,7 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         type: 'quiz',
         questions: [newInlineQuizQuestion('multiple_choice')],
         penaltyQuestions: [],
+        taskTitle: '',
       }
     }
     case 'table':
@@ -444,9 +513,9 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
     case 'media':
       return { id: newId('blk'), type: 'media', imageUrl: '', storagePath: '', caption: '', audioText: '', audioUrl: '' }
     case 'word_assembly':
-      return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '' }
+      return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
     case 'typing':
-      return { id: newId('blk'), type: 'typing', word: '', variants: [], hint: '', imageUrl: '', audioUrl: '' }
+      return { id: newId('blk'), type: 'typing', word: '', variants: [], hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
     case 'infinite_drill':
       return {
         id: newId('blk'),
@@ -585,6 +654,8 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         // Штрафной блок уровня шага (за ошибку в обычном задании) — у старых
         // юнитов поля нет, поэтому undefined → false
         penalty: b.penalty === true,
+        // Имя под-темы задания (пусто — в навигации показывается метка типа)
+        taskTitle: str(b.taskTitle, 120),
       }
     }
     case 'table': {
@@ -620,6 +691,7 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         imageUrl: str(b.imageUrl, 2000),
         audioUrl: str(b.audioUrl, 2000),
         penalty: b.penalty === true,
+        taskTitle: str(b.taskTitle, 120),
       }
     case 'typing': {
       // Варианты — массив строк; на всякий случай принимаем и строку через «|»
@@ -638,6 +710,7 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         imageUrl: str(b.imageUrl, 2000),
         audioUrl: str(b.audioUrl, 2000),
         penalty: b.penalty === true,
+        taskTitle: str(b.taskTitle, 120),
       }
     }
     case 'infinite_drill': {
@@ -915,7 +988,10 @@ export function stepsToContent(unit: UnitDetail): UnitContent {
  * каждый шаг становится BLOCKS-шагом с body { blocks, format: 'gemini' }.
  * Рендер — LessonContentView (blocks-view.tsx), блокировка «Дальше» — по тест-блокам. */
 export function contentToStepItems(content: UnitContent): import('./types').LessonStepItem[] {
-  return content.steps.map((step, i) => ({
+  // Задания-шаги прикрепляются к предыдущей теории и в уроке ученика: страницы
+  // «теория → задания» собираются в один шаг даже ДО сохранения из редактора
+  const merged = mergeTaskStepsIntoTheories(content).content
+  return merged.steps.map((step, i) => ({
     id: step.id,
     order: i,
     kind: 'BLOCKS' as const,

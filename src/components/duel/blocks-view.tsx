@@ -19,6 +19,7 @@ import {
   inlineQuestionAnswerable,
   interactiveBlockTasks,
   isPenaltyLessonBlock,
+  isTaskLessonBlock,
   quizAcceptedAnswers,
   quizInputIsCorrect,
   typingAcceptedAnswers,
@@ -441,6 +442,7 @@ import {
   normalizeLessonBlock,
   type BadgeRuleBlock,
   type LessonBlock,
+  type LessonBlockType,
   type MediaLessonBlock,
   type QuizLessonBlock,
   type TableLessonBlock,
@@ -1792,6 +1794,12 @@ export interface StepProgressBinding {
   persist: (data: StoredStepProgress) => void
 }
 
+/** Эмодзи-иконка типа задания (под-тема на странице ученика) */
+function TaskTypeIcon({ type }: { type: LessonBlockType }) {
+  const glyph = type === 'quiz' ? '🎯' : type === 'word_assembly' ? '🧩' : '⌨️'
+  return <span aria-hidden>{glyph}</span>
+}
+
 /** Плашка «штрафной страницы»: почему ученик видит это задание прямо сейчас */
 function PenaltyPageBanner({ variant = 'penalty' }: { variant?: 'penalty' | 'retry' | 'revisit' }) {
   const text =
@@ -2029,6 +2037,26 @@ export function LessonContentView({
   }, [taskDone, penaltyDoneSet, activeQueue, safePage, stepDone, progressRef])
 
   const renderBlock = (block: LessonBlock) => {
+    const view = renderBlockInner(block)
+    // Под-тема задания: имя, заданное учителем в редакторе («Тест на сбор буквами»),
+    // показывается ученику заголовком над заданием — топик шага + под-темы
+    if (isTaskLessonBlock(block) && !isPenaltyLessonBlock(block) && (block as { taskTitle?: string }).taskTitle?.trim()) {
+      return (
+        <div key={block.id} className="space-y-2.5">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-xs font-black text-teal-700">
+              <TaskTypeIcon type={block.type} />
+              {(block as { taskTitle?: string }).taskTitle?.trim()}
+            </span>
+          </div>
+          {view}
+        </div>
+      )
+    }
+    return view
+  }
+
+  function renderBlockInner(block: LessonBlock) {
     switch (block.type) {
       case 'quiz':
         return (

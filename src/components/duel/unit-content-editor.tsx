@@ -54,11 +54,14 @@ import {
   drillTopics,
   inlineQuestionAnswerable,
   isPenaltyLessonBlock,
+  isTaskLessonBlock,
   lessonBlocksSummary,
+  mergeTaskStepsIntoTheories,
   newInlineQuizQuestion,
   normalizeUnitContent,
   quizAcceptedAnswers,
   stepsToContent,
+  taskBlockTitle,
   type ContentStep,
   type DrillItem,
   type InlineQuizQuestion,
@@ -664,6 +667,68 @@ function TaskPickerMenu({ penalty, onSelect, onClose }: { penalty: boolean; onSe
   )
 }
 
+// ── Чип имени под-темы задания (в шапке карточки теста/сборки/ввода) ──────────
+// Задания — под-темы шага-теории: имя видно в навигации слева и на странице
+// ученика. Кликом по чипу (или карандашу) открывается инлайн-поле прямо в шапке;
+// Enter/blur — сохранить, Esc — отменить.
+function TaskTitleChip({ title, onRename }: { title: string; onRename: (t: string) => void }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(title)
+  const inputRef = useRef<HTMLInputElement>(null)
+
+  const startEdit = () => {
+    setDraft(title)
+    setEditing(true)
+    requestAnimationFrame(() => inputRef.current?.select())
+  }
+
+  const commitEdit = () => {
+    setEditing(false)
+    const v = draft.trim().slice(0, 120)
+    if (v !== title.trim()) onRename(v)
+  }
+
+  if (editing) {
+    return (
+      <input
+        ref={inputRef}
+        value={draft}
+        autoFocus
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commitEdit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            commitEdit()
+          }
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            setDraft(title)
+            setEditing(false)
+          }
+        }}
+        maxLength={120}
+        aria-label="Название под-темы задания"
+        title="Название под-темы: видно в навигации слева и ученику над заданием (Enter — сохранить, Esc — отменить)"
+        placeholder="Название под-темы…"
+        className="w-40 rounded-full border border-[#00B49D]/60 bg-white px-2.5 py-1 text-[11px] font-bold text-gray-800 outline-none sm:w-52"
+      />
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={startEdit}
+      title="Переименовать под-тему задания (видно в навигации слева и ученику)"
+      className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-[#00B49D]/35 bg-[#E6F7F4]/80 px-2.5 py-0.5 text-[11px] font-bold text-[#00775F] transition hover:border-[#00B49D] hover:bg-[#E6F7F4] sm:max-w-[280px]"
+    >
+      <span className="truncate">{title.trim() || 'Под-тема: без названия'}</span>
+      <Pencil className="h-2.5 w-2.5 shrink-0 opacity-60" aria-hidden />
+    </button>
+  )
+}
+
 // ── Перетаскиваемая карточка блока (dnd-kit) ───────────────────────────────────
 
 interface BlockCardProps {
@@ -687,7 +752,7 @@ interface BlockCardProps {
   showToast: (msg: string) => void
 }
 
-function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
+function SortableBlockCard(props: BlockCardProps & { children: ReactNode; focused?: boolean; onRenameTask?: (title: string) => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: props.block.id })
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -697,14 +762,16 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
   }
   // Штрафное задание — розовая рамка и плашка в шапке, чтобы учитель сразу видел
   const isPenalty = isPenaltyLessonBlock(props.block)
+  const isTask = isTaskLessonBlock(props.block)
   const theme = BLOCK_THEME[props.block.type]
   return (
     <div
+      id={`block-card-${props.block.id}`}
       ref={setNodeRef}
       style={style}
       className={`group relative rounded-[20px] border bg-white shadow-[0_2px_12px_rgba(0,0,0,0.03)] transition-all duration-200 ${
         isPenalty ? 'border-rose-200 hover:border-rose-400' : `${theme.border} ${theme.borderHover}`
-      }`}
+      } ${props.focused ? 'ring-2 ring-[#00B49D] ring-offset-2 ring-offset-[#FAF6EC]' : ''} scroll-mt-28`}
     >
       {/* Шапка блока: цвет = ТИП блока (тест — фиолетовый, словарь — небесный,
           сборка — оранжевый…), штрафные — красные. Иконка + подпись типа */}
@@ -724,6 +791,8 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
             {blockIcon(props.block.type)}
           </span>
           <span className={`text-xs font-bold uppercase tracking-wider ${isPenalty ? 'text-rose-600' : theme.label}`}>{BLOCK_TYPE_LABEL[props.block.type]}</span>
+          {/* Под-тема задания: имя видно в навигации слева и на странице ученика */}
+          {isTask && props.onRenameTask && <TaskTitleChip title={taskBlockTitle(props.block)} onRename={props.onRenameTask} />}
           {isPenalty && (
             <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-600">штрафное</span>
           )}
@@ -2731,51 +2800,110 @@ function SortableStepPill({
 // наверх. Рендерится в липкой панели слева (десктоп lg+) и в выезжающем списке
 // по плавающей кнопке (мобильные) — раньше при прокрутке плашки шагов уезжали
 // наверх и переключаться было неудобно.
+//
+// ПОД-ТЕМЫ: задания шага (тест / сборка слова / ввод слова) выводятся ВОЛОЖЕННО
+// под своим шагом — теория = топик, задания = под-топики. Клик по под-теме
+// открывает шаг и подсвечивает карточку задания (режим редактора).
 function StepNavList({
   steps,
   activeIndex,
+  activeBlockId,
   onSelect,
+  onSelectTask,
+  onAddTask,
   onAddStep,
 }: {
   steps: ContentStep[]
   activeIndex: number
+  /** id активной под-темы (подсвеченного задания) — кликнули из списка */
+  activeBlockId?: string | null
   onSelect: (idx: number) => void
+  /** Клик по под-теме-заданию: открыть шаг и подсветить карточку задания */
+  onSelectTask?: (idx: number, blockId: string) => void
+  /** Плюсик под заданиями активного шага: открыть меню типов заданий (тест · сборка · ввод) */
+  onAddTask?: (idx: number) => void
   /** Создать шаг прямо из панели: плюсик внизу списка (раньше — только в верхней панели) */
   onAddStep?: () => void
 }) {
+  // Иконка под-темы по типу задания (цвет наследуется от активности)
+  const taskIcon = (type: LessonBlockType) =>
+    type === 'quiz' ? <ListChecks className="h-3 w-3" /> : type === 'word_assembly' ? <Puzzle className="h-3 w-3" /> : <Keyboard className="h-3 w-3" />
+
   return (
     <>
       <div className="px-2 pb-1.5 pt-1.5 text-[11px] font-black uppercase tracking-wider text-gray-400">Шаги юнита</div>
       {steps.map((step, idx) => {
         const active = idx === activeIndex
+        // Под-темы шага: обычные (не штрафные) задания — тест / сборка / ввод
+        const tasks = step.blocks.filter((b) => isTaskLessonBlock(b) && !isPenaltyLessonBlock(b))
         return (
-          <button
-            key={step.id}
-            type="button"
-            onClick={() => onSelect(idx)}
-            aria-current={active ? 'step' : undefined}
-            className={`flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
-              active ? 'bg-[#00B49D] shadow-sm' : 'hover:bg-[#FAF6EC]'
-            }`}
-          >
-            <span
-              className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[10px] font-black ${
-                active ? 'bg-white/25 text-white' : step.completed ? 'bg-[#E6F7F4] text-[#009682]' : 'bg-gray-100 text-gray-500'
+          <div key={step.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(idx)}
+              aria-current={active ? 'step' : undefined}
+              className={`flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
+                active ? 'bg-[#00B49D] shadow-sm' : 'hover:bg-[#FAF6EC]'
               }`}
-              aria-hidden
             >
-              {step.completed && !active ? '✓' : idx + 1}
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
-              <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>{step.title}</span>
-              <span className={`block text-[10px] font-bold ${active ? 'text-white/70' : 'text-gray-300'}`}>
-                {step.blocks.length > 0
-                  ? `${step.blocks.length} ${pluralRu(step.blocks.length, ['блок', 'блока', 'блоков'])}`
-                  : 'нет блоков'}
+              <span
+                className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[10px] font-black ${
+                  active ? 'bg-white/25 text-white' : step.completed ? 'bg-[#E6F7F4] text-[#009682]' : 'bg-gray-100 text-gray-500'
+                }`}
+                aria-hidden
+              >
+                {step.completed && !active ? '✓' : idx + 1}
               </span>
-            </span>
-          </button>
+              <span className="min-w-0 flex-1">
+                <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
+                <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>{step.title}</span>
+                <span className={`block text-[10px] font-bold ${active ? 'text-white/70' : 'text-gray-300'}`}>
+                  {step.blocks.length > 0
+                    ? `${step.blocks.length} ${pluralRu(step.blocks.length, ['блок', 'блока', 'блоков'])}`
+                    : 'нет блоков'}
+                </span>
+              </span>
+            </button>
+
+            {/* Под-темы (задания) шага: вложенный список под топиком */}
+            {tasks.length > 0 && (
+              <div className={`ml-[18px] space-y-0.5 border-l-2 pl-2.5 ${active ? 'border-[#00B49D]/60' : 'border-[#EFECE6]'}`}>
+                {tasks.map((b) => {
+                  const taskActive = active && activeBlockId === b.id
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx))}
+                      title={`Под-тема шага «${step.label}»: ${taskBlockTitle(b)}`}
+                      className={`flex w-full cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition ${
+                        taskActive ? 'bg-[#E6F7F4] text-[#00775F] shadow-[inset_2px_0_0_#00B49D]' : active ? 'text-white/85 hover:bg-white/10' : 'text-gray-500 hover:bg-[#FAF6EC] hover:text-gray-700'
+                      }`}
+                    >
+                      <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-md ${taskActive ? 'bg-[#00B49D] text-white' : active ? 'bg-white/20' : 'bg-gray-100'}`} aria-hidden>
+                        {taskIcon(b.type)}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[11px] font-bold">{taskBlockTitle(b)}</span>
+                    </button>
+                  )
+                })}
+
+                {/* Плюсик ПОД заданиями активного шага: ещё одно задание в этот топик */}
+                {active && onAddTask && (
+                  <button
+                    type="button"
+                    onClick={() => onAddTask(idx)}
+                    title="Добавить ещё одно задание в этот шаг (тест · сборка · ввод)"
+                    aria-label={`Добавить задание в шаг ${step.label}`}
+                    className="flex w-full cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-[#00B49D]/40 px-2 py-1.5 text-[11px] font-bold text-[#009682] transition hover:border-[#00B49D] hover:bg-[#E6F7F4]/60"
+                  >
+                    <Plus className="h-3 w-3 shrink-0" aria-hidden />
+                    задание
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )
       })}
 
@@ -2809,6 +2937,13 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const [openPickerAt, setOpenPickerAt] = useState<number | null>(null)
   // Открытое меню добавления ЗАДАНИЙ: 'task' — обычное, 'penalty' — штрафное
   const [openTaskPicker, setOpenTaskPicker] = useState<'task' | 'penalty' | null>(null)
+  // Меню «+ Задание» ПОД конкретным заданием (под-темой): индекс блока, после
+  // которого вставить новое задание — «теория + 2 задания» набирается на одной
+  // странице без лишних шагов
+  const [openTaskPickerAt, setOpenTaskPickerAt] = useState<number | null>(null)
+  // Подсвеченная под-тема (карточка задания): клик по под-теме в навигации слева
+  // скроллит к карточке и мигает рамкой; через пару секунд подсветка гаснет
+  const [focusBlockId, setFocusBlockId] = useState<string | null>(null)
   const [showJson, setShowJson] = useState(false)
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -2840,15 +2975,23 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
         // Если Unit.content уже сохранён — берём его; иначе конвертируем
         // legacy-шаги/грамматику/слова в блочный вид (первое открытие).
         const existing = normalizeUnitContent(u.content)
-        if (existing.steps.length > 0) {
-          setContent(existing)
+        const base = existing.steps.length > 0 ? existing : stepsToContent(u)
+        // ЗАДАНИЯ-ШАГИ ПРИКРЕПЛЯЕМ К ПРЕДЫДУЩЕЙ ТЕОРИИ (топику): шаг из одних
+        // тестов/сборок/вводов больше не отдельная страница — его блоки становятся
+        // под-темами шага-теории. Правка сразу помечается несохранённой (учитель
+        // жмёт «Сохранить»), а Ctrl+Z возвращает прежнюю структуру.
+        const { content: mergedContent, merged: mergedSteps } = mergeTaskStepsIntoTheories(base)
+        setContent(mergedContent)
+        if (mergedSteps > 0) {
+          pastRef.current = [{ snapshot: base, at: 0 }]
+          futureRef.current = []
+          setDirty(true)
+          showToast(`Задания-шаги прикреплены к теориям: ${mergedSteps}. Проверьте и сохраните`)
         } else {
-          setContent(stepsToContent(u))
+          setDirty(false)
+          pastRef.current = []
+          futureRef.current = []
         }
-        setDirty(false)
-        // Новый документ: накопленная история undo/redo к нему не относится
-        pastRef.current = []
-        futureRef.current = []
         setHistVersion((v) => v + 1)
       })
       .catch(() => showToast('Не удалось загрузить юнит'))
@@ -2976,7 +3119,45 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const jumpToStep = (idx: number) => {
     setActiveStepIndex(idx)
     setOpenPickerAt(null)
+    setFocusBlockId(null)
     setMobileNavOpen(false)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  // Клик по ПОД-ТЕМЕ (заданию) в навигации слева: открыть шаг, подсветить
+  // карточку задания и проскроллить к ней
+  const jumpToTask = (idx: number, blockId: string) => {
+    setActiveStepIndex(idx)
+    setOpenPickerAt(null)
+    setOpenTaskPickerAt(null)
+    setOpenTaskPicker(null)
+    setMobileNavOpen(false)
+    setFocusBlockId(blockId)
+  }
+
+  // Подсветка под-темы: скролл к карточке задания + рамка на пару секунд
+  useEffect(() => {
+    if (!focusBlockId) return
+    const scrollTimer = window.setTimeout(() => {
+      document.getElementById(`block-card-${focusBlockId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+    const clearTimer = window.setTimeout(() => setFocusBlockId(null), 2600)
+    return () => {
+      window.clearTimeout(scrollTimer)
+      window.clearTimeout(clearTimer)
+    }
+  }, [focusBlockId])
+
+  // Плюсик «+ задание» ПОД заданиями активного шага в навигации слева: открываем
+  // меню типов заданий внизу страницы шага (тест · сборка · ввод) — новое задание
+  // встаёт под-темой в конец цепочки обычных заданий
+  const handleNavAddTask = (idx: number) => {
+    setActiveStepIndex(idx)
+    setOpenPickerAt(null)
+    setOpenTaskPickerAt(null)
+    setFocusBlockId(null)
+    setMobileNavOpen(false)
+    setOpenTaskPicker('task')
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -3047,6 +3228,30 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     updateStep(activeStepIndex, { blocks: nextBlocks })
     setOpenTaskPicker(null)
     showToast(penalty ? 'Штрафное задание добавлено' : 'Задание добавлено')
+  }
+
+  // «+ Задание» ПОД заданием-подтемой: новое задание сразу за ним (теория +
+  // цепочка заданий на одной странице). Штрафные ниже не трогаются — вставка
+  // перед секцией штрафных.
+  const handleInsertTaskAfter = (afterIdx: number, type: 'quiz' | 'word_assembly' | 'typing') => {
+    if (!currentStep) return
+    const newBlock = createLessonBlock(type) as LessonBlock
+    const nextBlocks = [...currentStep.blocks]
+    nextBlocks.splice(afterIdx + 1, 0, newBlock)
+    updateStep(activeStepIndex, { blocks: nextBlocks })
+    setOpenTaskPickerAt(null)
+    setFocusBlockId(newBlock.id)
+    showToast('Задание добавлено — заполните под-тему')
+  }
+
+  // Переименование под-темы задания (чип в шапке карточки): имя видно в навигации
+  // слева и на странице ученика
+  const handleRenameTask = (blockIdx: number, title: string) => {
+    if (!currentStep) return
+    const target = currentStep.blocks[blockIdx]
+    if (!target || !isTaskLessonBlock(target)) return
+    const nextBlocks = currentStep.blocks.map((b, i) => (i === blockIdx ? ({ ...b, taskTitle: title.slice(0, 120) } as LessonBlock) : b))
+    updateStep(activeStepIndex, { blocks: nextBlocks })
   }
 
   const handleUpdateBlock = (blockIdx: number, updated: LessonBlock) => {
@@ -3330,7 +3535,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             aria-label="Навигация по шагам юнита"
             className="max-h-[calc(100vh-96px)] overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} activeBlockId={focusBlockId} onSelect={jumpToStep} onSelectTask={mode === 'editor' ? jumpToTask : undefined} onAddTask={mode === 'editor' ? handleNavAddTask : undefined} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
           </nav>
         </aside>
 
@@ -3464,10 +3669,13 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
 
                 {activeStep.blocks.filter((b) => !isPenaltyLessonBlock(b)).map((block) => {
                   const bIdx = activeStep.blocks.findIndex((b) => b.id === block.id)
+                  const isTaskBlock = isTaskLessonBlock(block)
                   return (
                   <div key={block.id}>
                     <SortableBlockCard
                       block={block}
+                      focused={focusBlockId === block.id}
+                      onRenameTask={isTaskBlock ? (title) => handleRenameTask(bIdx, title) : undefined}
                       onUpdate={(updated) => handleUpdateBlock(bIdx, updated)}
                       onDelete={() => handleDeleteBlock(bIdx)}
                       onDuplicate={() => handleDuplicateBlock(bIdx)}
@@ -3484,18 +3692,40 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       {block.type === 'infinite_drill' && <InfiniteDrillBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                     </SortableBlockCard>
 
-                    <div className="flex justify-center py-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setOpenPickerAt(openPickerAt === bIdx ? null : bIdx)}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4]/80 px-3.5 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
-                      >
-                        <Plus className="h-3.5 w-3.5" /> Добавить блок
-                      </button>
-                    </div>
-
-                    {openPickerAt === bIdx && (
-                      <BlockPickerMenu onSelect={(t, v) => handleInsertBlock(bIdx + 1, t, v)} onClose={() => setOpenPickerAt(null)} />
+                    {/* Под заданием-подтемой — плюсик «Задание»: ещё одно задание
+                        сразу за ним (топик + цепочка под-тем на одной странице);
+                        под контентными блоками — прежнее меню «Добавить блок» */}
+                    {isTaskBlock ? (
+                      <>
+                        <div className="flex justify-center py-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpenTaskPickerAt(openTaskPickerAt === bIdx ? null : bIdx)}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#00B49D] px-3.5 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#009682]"
+                            title="Добавить ещё одно задание (тест · сборка · ввод) сразу после этого — под-темой шага"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Задание
+                          </button>
+                        </div>
+                        {openTaskPickerAt === bIdx && (
+                          <TaskPickerMenu penalty={false} onSelect={(t) => handleInsertTaskAfter(bIdx, t)} onClose={() => setOpenTaskPickerAt(null)} />
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex justify-center py-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setOpenPickerAt(openPickerAt === bIdx ? null : bIdx)}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4]/80 px-3.5 py-1.5 text-xs font-bold text-[#009682] transition hover:bg-[#00B49D] hover:text-white"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Добавить блок
+                          </button>
+                        </div>
+                        {openPickerAt === bIdx && (
+                          <BlockPickerMenu onSelect={(t, v) => handleInsertBlock(bIdx + 1, t, v)} onClose={() => setOpenPickerAt(null)} />
+                        )}
+                      </>
                     )}
                   </div>
                   )
@@ -3624,7 +3854,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
             onClick={(e) => e.stopPropagation()}
             className="absolute bottom-[88px] right-4 max-h-[55vh] w-72 overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-2xl"
           >
-            <StepNavList steps={content.steps} activeIndex={activeStepIndex} onSelect={jumpToStep} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
+            <StepNavList steps={content.steps} activeIndex={activeStepIndex} activeBlockId={focusBlockId} onSelect={jumpToStep} onSelectTask={mode === 'editor' ? jumpToTask : undefined} onAddTask={mode === 'editor' ? handleNavAddTask : undefined} onAddStep={mode === 'editor' ? handleAddStep : undefined} />
           </div>
         </div>
       )}
