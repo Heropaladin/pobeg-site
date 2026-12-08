@@ -387,6 +387,64 @@ export function extractDictWord(q: InlineQuizQuestion): string {
   return ''
 }
 
+// ── Автозаполнение вопроса «Выбор варианта»: 4 варианта из слов юнита ──────────
+// Правильный вариант — перевод слова из Глобального словаря; три неверных —
+// переводы ДРУГИХ слов этого юнита. В юните слов мало/нет — берём слова соседних
+// юнитов курса, затем Глобальный словарь языка курса. Дубликаты исключены:
+// варианты сравниваются без учёта регистра, совпадающие не попадают в список.
+
+function shuffleArr<T>(arr: T[]): T[] {
+  const out = [...arr]
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[out[i], out[j]] = [out[j], out[i]]
+  }
+  return out
+}
+
+/** Собрать пул дистракторов: слова юнита → других юнитов курса → Глобальный словарь.
+ *  field — что берём у слова: 'translation' (вопрос про термин) или 'word'
+ *  (вопрос про перевод — тогда варианты на изучаемом языке). */
+async function collectQuizDistractors(opts: {
+  courseId: string
+  unitId: string
+  courseLang: string
+  correct: string
+  field: 'translation' | 'word'
+}): Promise<string[]> {
+  const norm = (s: string) => s.trim().toLowerCase()
+  const correctKey = norm(opts.correct)
+  const pool: string[] = []
+  const pushPool = (values: string[]) => {
+    for (const raw of values) {
+      const v = raw.trim()
+      if (!v || norm(v) === correctKey) continue
+      if (pool.some((p) => norm(p) === norm(v))) continue
+      pool.push(v)
+    }
+  }
+  // 1. Слова курса, сгруппированные по юнитам: СНАЧАЛА слова этого юнита
+  try {
+    const cw = await api.getCourseWords(opts.courseId)
+    const mine = cw.units.find((u) => u.id === opts.unitId)
+    const others = cw.units.filter((u) => u.id !== opts.unitId)
+    pushPool((mine?.words ?? []).map((w) => (opts.field === 'word' ? w.term : w.translation)))
+    pushPool(others.flatMap((u) => u.words).map((w) => (opts.field === 'word' ? w.term : w.translation)))
+  } catch {
+    // Слова курса недоступны — ниже попробуем Глобальный словарь
+  }
+  // 2. Глобальный словарь языка курса (если юнит ещё пуст или слов не хватило)
+  if (pool.length < 3) {
+    try {
+      const dict = await api.getVocabulary('', opts.courseLang)
+      pushPool(dict.words.map((w) => (opts.field === 'word' ? w.word : w.translation)))
+    } catch {
+      // Словарь недоступен — вернём что набрали
+    }
+  }
+  return shuffleArr(pool)
+}
+
 // ── Нумерация плашек шагов ───────────────────────────────────────────────────
 
 // Дефолтное имя шага («Шаг 1», «Шаг 2», …) — его можно свободно перенумеровывать.
@@ -603,6 +661,8 @@ interface BlockCardProps {
   onDuplicate: () => void
   speechLang: string
   courseName: string
+  /** id курса: автозаполнение вопросов берёт слова-дистракторы из юнитов курса */
+  courseId: string
   /** id юнита в базе: «Из словаря» привязывает автосозданные слова к топику этого юнита */
   unitId: string
   /** Термины слов юнита (нижний регистр) — чтобы не дублировать слово в юните */
@@ -685,7 +745,7 @@ function SortableBlockCard(props: BlockCardProps & { children: ReactNode }) {
 // ── Тела блоков по типам ───────────────────────────────────────────────────────
 
 // Общие пропсы тел блоков (без обёртки-карточки: onUpdate + утилиты загрузки)
-type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'unitId' | 'unitTerms' | 'uploadFile' | 'isUploading' | 'onAudioError' | 'showToast'>
+type BlockBodyProps = Pick<BlockCardProps, 'onUpdate' | 'speechLang' | 'courseName' | 'courseId' | 'unitId' | 'unitTerms' | 'uploadFile' | 'isUploading' | 'onAudioError' | 'showToast'>
 
 function TextBlockBody({ block, onUpdate, uploadFile, isUploading, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'text' }> }) {
   const uploading = isUploading(`${block.id}:audio`)
@@ -1284,6 +1344,8 @@ interface QuestionEditorCardProps {
   uploadFile: BlockCardProps['uploadFile']
   isUploading: BlockCardProps['isUploading']
   speechLang: string
+  /** Автозаполнение «Выбор варианта»: дистракторы берутся из слов юнитов курса */
+  courseId: string
   /** «Из словаря»: автосозданные слова привязываются к топику этого юнита */
   unitId: string
   unitTerms: string[]
@@ -1292,7 +1354,7 @@ interface QuestionEditorCardProps {
   penalty?: boolean
 }
 
-function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRemove, uploadFile, isUploading, speechLang, unitId, unitTerms, onAudioError, showToast, penalty }: QuestionEditorCardProps) {
+function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRemove, uploadFile, isUploading, speechLang, courseId, unitId, unitTerms, onAudioError, showToast, penalty }: QuestionEditorCardProps) {
   const imgUp = isUploading(`${q.id}:img`)
   const audUp = isUploading(`${q.id}:aud`)
   const courseLang = langFromSpeechLang(speechLang)
@@ -1335,6 +1397,86 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
       showToast(e instanceof Error ? e.message : 'Не удалось подтянуть слово из словаря')
     } finally {
       setDictSyncing(false)
+    }
+  }
+
+  // ── Автозаполнение «Выбор варианта»: поля вопроса + 4 варианта ответа ─────────
+  // Слово берётся из «кавычек» вопроса (или правильного ответа), перевод — из
+  // Глобального словаря (слова нет — карточка соберётся сама и встанет в топик
+  // юнита). ПРАВИЛЬНЫЙ вариант = перевод слова, три НЕВЕРНЫХ — переводы других
+  // слов этого юнита (в юните слов нет — соседних юнитов курса, и только потом
+  // Глобального словаря). Дубликаты исключены (сравнение без учёта регистра).
+  // Заполненные учителем поля (свой ответ, текст, подсказка, картинка, MP3)
+  // не перетираются.
+  const [autoFilling, setAutoFilling] = useState(false)
+
+  const autoFillQuestion = async () => {
+    if (autoFilling) return
+    const word = dictWord
+    if (!word) {
+      showToast('Автозаполнению нужно слово: возьмите его в тексте вопроса в кавычки-ёлочки «…» или впишите правильный ответ')
+      return
+    }
+    setAutoFilling(true)
+    try {
+      const outcome = await ensureDictionaryWord(word, courseLang, unitId, unitTerms)
+      const entry = outcome.entry
+      // Направление вопроса: слово в «кавычках» на изучаемом языке → правильный
+      // ответ и варианты — переводы; кириллица → правильный ответ — термин
+      // изучаемого языка, варианты — другие термины.
+      const cyr = /[а-яё]/i.test(word)
+      const field: 'translation' | 'word' = cyr ? 'word' : 'translation'
+      const teacherAnswer = q.correctAnswer.trim()
+      const answerFromDict = cyr ? entry.word : entry.translation.trim() || entry.word
+      // Свой ответ учителя ценнее: оставляем, если он уже заполнен и не равен
+      // самому слову вопроса (иначе это слово просто скопировали в ответ)
+      const keepTeacher = Boolean(
+        teacherAnswer && (cyr ? !/[а-яё]/i.test(teacherAnswer) : teacherAnswer.toLowerCase() !== word.toLowerCase()),
+      )
+      const correct = keepTeacher ? teacherAnswer : answerFromDict
+      const patch: Partial<InlineQuizQuestion> = {}
+      const filled: string[] = []
+      if (!q.text.trim()) {
+        patch.text = `Выберите перевод слова «${cyr ? word : entry.word || word}»`
+        filled.push('текст вопроса')
+      }
+      if (!q.hint.trim() && entry.translation.trim()) {
+        patch.hint = entry.translation
+        filled.push('подсказка')
+      }
+      if (!q.imageUrl.trim() && entry.imageUrl.trim()) {
+        patch.imageUrl = entry.imageUrl
+        filled.push('картинка')
+      }
+      if (!q.audioUrl.trim() && entry.audioUrl.trim()) {
+        patch.audioUrl = entry.audioUrl
+        if (!q.audioText.trim()) patch.audioText = entry.word
+        filled.push('MP3')
+      }
+      let noDistractors = false
+      if (correct) {
+        patch.correctAnswer = correct
+        const distractors = await collectQuizDistractors({ courseId, unitId, courseLang, correct, field })
+        if (distractors.length > 0) {
+          patch.options = shuffleArr([correct, ...distractors.slice(0, 3)])
+          filled.push(`варианты ответа (${patch.options.length} шт)`)
+        } else {
+          noDistractors = true
+        }
+      }
+      if (Object.keys(patch).length) onPatch(patch)
+      const warn = outcome.warnings.length ? ` Предупреждение: ${outcome.warnings[0]}` : ''
+      const noDist = noDistractors ? ' Неверные варианты собрать не удалось — в юните и словаре не нашлось других слов.' : ''
+      const what = filled.length ? `Заполнено: ${filled.join(', ')}` : 'Поля уже заполнены — ничего не перетирали'
+      showToast(
+        outcome.created
+          ? `Слова «${outcome.entry.word}» не было в словаре — карточка собрана и сохранена${outcome.linkedToUnit ? ', добавлена в топик юнита' : ''}. ${what}.${noDist}${warn}`
+          : `Слово «${outcome.entry.word}» найдено в словаре. ${what}.${noDist}${warn}`,
+      )
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Не удалось автозаполнить вопрос')
+    } finally {
+      setAutoFilling(false)
     }
   }
 
@@ -1429,6 +1571,21 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
               картинку и MP3; слова нет в словаре — карточка соберётся автоматически
               и добавится в топик юнита (как «Выбрать из словаря» у сборки слова) */}
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-violet-200/70 bg-violet-50/60 px-3 py-2">
+            {/* Автозаполнение «Выбор варианта» — ПЕРВАЯ кнопка в ряду: перевод из
+                словаря + 4 варианта (1 верный, 3 неверных из слов юнита) */}
+            {q.type === 'multiple_choice' && (
+              <button
+                type="button"
+                onClick={() => void autoFillQuestion()}
+                disabled={autoFilling}
+                title="Автозаполнить: перевод из словаря (в ответ и подсказку), картинка, MP3 и 4 варианта ответа — 1 верный и 3 неверных из слов юнита"
+                aria-label="Автозаполнить вопрос с вариантами"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-violet-500 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-violet-600 disabled:cursor-wait disabled:opacity-60"
+              >
+                {autoFilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Sparkles className="h-3.5 w-3.5" aria-hidden />}
+                Автозаполнить
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void syncQuestionFromDict()}
@@ -1607,7 +1764,7 @@ function QuestionEditorCard({ question: q, index, open, onToggle, onPatch, onRem
   )
 }
 
-function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
+function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseId, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: QuizLessonBlock }) {
   // Развёрнутые карточки вопросов: новые добавляются сразу развёрнутыми
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set(block.questions.map((q) => q.id)))
 
@@ -1664,6 +1821,7 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, u
           uploadFile={uploadFile}
           isUploading={isUploading}
           speechLang={speechLang}
+          courseId={courseId}
           unitId={unitId}
           unitTerms={unitTerms}
           onAudioError={onAudioError}
@@ -1728,6 +1886,7 @@ function QuizBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, u
               uploadFile={uploadFile}
               isUploading={isUploading}
               speechLang={speechLang}
+              courseId={courseId}
               unitId={unitId}
               unitTerms={unitTerms}
               onAudioError={onAudioError}
@@ -3041,6 +3200,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const blockCardProps = {
     speechLang,
     courseName: unit.course.name,
+    courseId: unit.course.id,
     unitId,
     unitTerms: unit.words.map((w) => w.term.trim().toLowerCase()),
     uploadFile,
