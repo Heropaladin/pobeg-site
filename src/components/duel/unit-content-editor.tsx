@@ -92,7 +92,10 @@ import {
   BookOpen,
   Bold,
   Check,
+  ChevronRight,
   ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
   FileCode2,
   GripVertical,
@@ -101,6 +104,7 @@ import {
   Image as ImageIcon,
   Italic,
   Keyboard,
+  Languages,
   Layers,
   List,
   ListChecks,
@@ -2858,30 +2862,25 @@ function SortableStepPill({
   )
 }
 
-// ── Боковое меню шагов (навигация по юниту в режиме редактирования) ────────────
-// Компактный список шагов: номер/галочка, плашка-подпись, название и число
-// блоков. Активный шаг подсвечен, клик переключает шаг и поднимает страницу
-// наверх. Рендерится в липкой панели слева (десктоп lg+) и в выезжающем списке
-// по плавающей кнопке (мобильные) — раньше при прокрутке плашки шагов уезжали
-// наверх и переключаться было неудобно.
-//
-// ПОД-ТЕМЫ: задания шага (тест / сборка слова / ввод слова) выводятся ВОЛОЖЕННО
-// под своим шагом — теория = топик, задания = под-топики. Клик по под-теме
-// открывает шаг и подсвечивает карточку задания (режим редактора).
-//
-// РЕДАКТИРОВАНИЕ ПРЯМО В ПАНЕЛИ (режим редактора): у шага и у каждой под-темы
-// есть кнопки ✏️ «редактировать» (переименовать инлайн) и 🗑 «удалить» —
-// не нужно сначала открывать шаг/карточку, чтобы поправить название или убрать
-// лишнее. Строки — div role="button": внутри лежат настоящие кнопки действий.
+// ── Боковое меню шагов: ПАПКИ с ветками заданий (навигация по юниту) ────────────
+// Как в словаре «топик → слова»: шаг-теория = ПАПКА (топик), задания шага
+// (тест / сборка / перевод) = СОДЕРЖИМОЕ ВЕТКИ. Ветки сворачиваются и
+// разворачиваются ПО ОТДЕЛЬНОСТИ кликом по топику, а кнопкой в шапке — все
+// сразу («Развернуть всё / Свернуть всё»). У папки и у каждого задания ветки —
+// ✏️ переименовать и ✕ удалить (папка удаляется целиком, с подтверждением;
+// отдельное задание — сразу, откат через Ctrl+Z). Внутри развёрнутой ветки —
+// «+ Добавить тест» с быстрыми чипами: Перевод · Сборка · Тест.
+// Рендерится в липкой панели слева (десктоп lg+) и в выезжающем списке по
+// плавающей кнопке (мобильные).
 function StepNavList({
   steps,
   activeIndex,
   activeBlockId,
   onSelect,
   onSelectTask,
-  onAddTask,
+  onAddTaskQuick,
   onAddStep,
-  onDeleteStep,
+  onRequestDeleteStep,
   onRenameStep,
   onDeleteTask,
   onRenameTask,
@@ -2893,22 +2892,60 @@ function StepNavList({
   onSelect: (idx: number) => void
   /** Клик по под-теме-заданию: открыть шаг и подсветить карточку задания */
   onSelectTask?: (idx: number, blockId: string) => void
-  /** Плюсик под заданиями активного шага: открыть меню типов заданий (тест · сборка · ввод) */
-  onAddTask?: (idx: number) => void
-  /** Создать шаг прямо из панели: плюсик внизу списка (раньше — только в верхней панели) */
+  /** Быстрый чип «Добавить тест»: перевод · сборка · тест — сразу в эту ветку */
+  onAddTaskQuick?: (stepIdx: number, kind: 'translate' | 'assembly' | 'test') => void
+  /** Создать шаг прямо из панели: плюсик внизу списка */
   onAddStep?: () => void
-  /** Удалить шаг прямо из панели (режим редактора) */
-  onDeleteStep?: (idx: number) => void
+  /** Крест у папки: удалить ВЕСЬ шаг-ветку (в родителе открывается подтверждение) */
+  onRequestDeleteStep?: (idx: number) => void
   /** Переименовать плашку шага инлайн (режим редактора) */
   onRenameStep?: (idx: number, label: string) => void
-  /** Удалить задание-подтему прямо из панели (режим редактора) */
+  /** Удалить задание-подтему крестом в ветке (режим редактора) */
   onDeleteTask?: (stepIdx: number, blockId: string) => void
   /** Переименовать под-тему инлайн (режим редактора) */
   onRenameTask?: (stepIdx: number, blockId: string, title: string) => void
 }) {
-  // Иконка под-темы по типу задания (цвет наследуется от активности)
-  const taskIcon = (type: LessonBlockType) =>
-    type === 'quiz' ? <ListChecks className="h-3 w-3" /> : type === 'word_assembly' ? <Puzzle className="h-3 w-3" /> : <Keyboard className="h-3 w-3" />
+  // Иконка под-темы по типу задания (цвет наследуется от активности):
+  // сборка — пазл, ввод слова — клавиатура, тест — чек-лист, перевод — языки
+  const taskIcon = (b: LessonBlock) => {
+    if (b.type === 'word_assembly') return <Puzzle className="h-3 w-3" />
+    if (b.type === 'typing') return <Keyboard className="h-3 w-3" />
+    if (b.type === 'quiz') {
+      const inputOnly = b.questions.length > 0 && b.questions.every((q) => q.type === 'input')
+      return inputOnly ? <Languages className="h-3 w-3" /> : <ListChecks className="h-3 w-3" />
+    }
+    return <ListChecks className="h-3 w-3" />
+  }
+
+  // ── Сворачивание/разворачивание веток (по id шага — переживает удаления) ──
+  // Папочная модель: БЕЗ переопределения ветка открыта только у активного шага,
+  // остальные свёрнуты. Клик по топику/шеврону записывает переопределение
+  // ('open'/'closed') — никакого эффекта для синхронизации не нужно
+  const [branchOverrides, setBranchOverrides] = useState<Record<string, 'open' | 'closed'>>({})
+  const activeId = steps[Math.min(activeIndex, steps.length - 1)]?.id
+  const branchIsOpen = (id: string) => (branchOverrides[id] ?? (id === activeId ? 'open' : 'closed')) === 'open'
+
+  const toggleBranch = (id: string) =>
+    setBranchOverrides((prev) => ({ ...prev, [id]: branchIsOpen(id) ? 'closed' : 'open' }))
+
+  // Кнопка в шапке: разворачивает/сворачивает ВСЕ ветки сразу
+  const allExpanded = steps.length > 0 && steps.every((s) => branchIsOpen(s.id))
+  const toggleAll = () =>
+    setBranchOverrides((prev) => {
+      const next = { ...prev }
+      const target = allExpanded ? 'closed' : 'open'
+      for (const s of steps) next[s.id] = target
+      return next
+    })
+
+  // Клик по топику: свёрнутая ветка — раскрывается (+ переход к шагу);
+  // развёрнутая активная — сворачивается; развёрнутая чужая — просто переход
+  const onFolderClick = (idx: number) => {
+    const step = steps[idx]
+    if (!step) return
+    if (!branchIsOpen(step.id) || idx === activeIndex) toggleBranch(step.id)
+    onSelect(idx)
+  }
 
   // Инлайн-переименование: шаг (по индексу) или под-тема (по id блока)
   const [editingStep, setEditingStep] = useState<number | null>(null)
@@ -2938,13 +2975,47 @@ function StepNavList({
     }
   }
 
+  // Быстрые чипы «Добавить тест»: три главных вида заданий урока
+  const QUICK_TASKS: { kind: 'translate' | 'assembly' | 'test'; label: string; title: string }[] = [
+    { kind: 'translate', label: 'Перевод', title: 'Ввод перевода — ученик печатает перевод' },
+    { kind: 'assembly', label: 'Сборка', title: 'Сборка слова из перемешанных букв' },
+    { kind: 'test', label: 'Тест', title: 'Тест с выбором варианта' },
+  ]
+
+  // Дерево-коннектор ветки: у каждого узла «уголок» от вертикальной линии в строку
+  const branchElbow = (active: boolean) => (
+    <span
+      aria-hidden
+      className={`absolute -left-2.5 top-0 h-1/2 w-2.5 rounded-bl-lg border-b-2 border-l-2 ${active ? 'border-[#00B49D]/50' : 'border-[#EFECE6]'}`}
+    />
+  )
+
   return (
     <>
-      <div className="px-2 pb-1.5 pt-1.5 text-[11px] font-black uppercase tracking-wider text-gray-400">Шаги юнита</div>
+      <div className="flex items-center justify-between gap-1 px-2 pb-1.5 pt-1.5">
+        <div className="text-[11px] font-black uppercase tracking-wider text-gray-400">Шаги юнита</div>
+        <button
+          type="button"
+          onClick={toggleAll}
+          title={allExpanded ? 'Свернуть все ветки' : 'Развернуть все ветки'}
+          aria-label={allExpanded ? 'Свернуть все ветки' : 'Развернуть все ветки'}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-[#EFECE6] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-500 transition hover:border-[#00B49D]/40 hover:bg-[#E6F7F4]/60 hover:text-[#009682]"
+        >
+          {allExpanded ? <ChevronsDownUp className="h-3 w-3" aria-hidden /> : <ChevronsUpDown className="h-3 w-3" aria-hidden />}
+          {allExpanded ? 'Свернуть всё' : 'Развернуть всё'}
+        </button>
+      </div>
+
       {steps.map((step, idx) => {
         const active = idx === activeIndex
+        const expanded = branchIsOpen(step.id)
         // Под-темы шага: обычные (не штрафные) задания — тест / сборка / ввод
         const tasks = step.blocks.filter((b) => isTaskLessonBlock(b) && !isPenaltyLessonBlock(b))
+        const hasTheory = step.blocks.some((b) => !isTaskLessonBlock(b))
+        const blocksText =
+          step.blocks.length > 0 ? `${step.blocks.length} ${pluralRu(step.blocks.length, ['блок', 'блока', 'блоков'])}` : 'нет блоков'
+        // Мета-строка папки: свёрнута — число блоков; развёрнута — «теория»
+        const meta = expanded ? (hasTheory ? 'теория' : tasks.length > 0 ? `${tasks.length} ${pluralRu(tasks.length, ['задание', 'задания', 'заданий'])}` : blocksText) : blocksText
         const editingThisStep = editingStep === idx
         return (
           <div key={step.id}>
@@ -2952,8 +3023,9 @@ function StepNavList({
               role="button"
               tabIndex={editingThisStep ? -1 : 0}
               aria-current={active ? 'step' : undefined}
-              onClick={() => !editingThisStep && onSelect(idx)}
-              onKeyDown={(e) => rowKeyDown(e, () => onSelect(idx))}
+              aria-expanded={expanded}
+              onClick={() => !editingThisStep && onFolderClick(idx)}
+              onKeyDown={(e) => rowKeyDown(e, () => onFolderClick(idx))}
               className={`group/step flex w-full cursor-pointer items-start gap-2 rounded-2xl px-2.5 py-2 text-left transition ${
                 active ? 'bg-[#00B49D] shadow-sm' : 'hover:bg-[#FAF6EC]'
               }`}
@@ -2993,16 +3065,14 @@ function StepNavList({
                 ) : (
                   <span className={`block truncate text-xs font-black ${active ? 'text-white' : 'text-gray-800'}`}>{step.label}</span>
                 )}
-                <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>{step.title}</span>
-                <span className={`block text-[10px] font-bold ${active ? 'text-white/70' : 'text-gray-300'}`}>
-                  {step.blocks.length > 0
-                    ? `${step.blocks.length} ${pluralRu(step.blocks.length, ['блок', 'блока', 'блоков'])}`
-                    : 'нет блоков'}
+                <span className={`block truncate text-[11px] leading-tight ${active ? 'text-white/85' : 'text-gray-400'}`}>
+                  {step.title ? `${step.title} · ` : ''}
+                  {meta}
                 </span>
               </span>
-              {/* Редактирование прямо в панели: ✏️ переименовать · 🗑 удалить шаг.
+              {/* Редактирование прямо в панели: ✏️ переименовать · ✕ удалить папку.
                   Кнопки ВСЕГДА на виду (не только на hover — иначе учитель их не находит) */}
-              {!editingThisStep && (onRenameStep || onDeleteStep) && (
+              {!editingThisStep && (onRenameStep || onRequestDeleteStep) && (
                 <span className="flex shrink-0 items-center gap-0.5">
                   {onRenameStep && (
                     <button
@@ -3019,27 +3089,50 @@ function StepNavList({
                       <Pencil className="h-3 w-3" />
                     </button>
                   )}
-                  {onDeleteStep && steps.length > 1 && (
+                  {onRequestDeleteStep && steps.length > 1 && (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation()
-                        onDeleteStep(idx)
+                        onRequestDeleteStep(idx)
                       }}
-                      title={`Удалить шаг «${step.label}» вместе с содержимым`}
+                      title={`Удалить папку «${step.label}» целиком (теорию и все тесты ветки)`}
                       aria-label={`Удалить шаг ${step.label}`}
                       className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-400 hover:bg-rose-50 hover:text-rose-500'}`}
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <X className="h-3 w-3" />
                     </button>
                   )}
                 </span>
               )}
+              {/* Шеврон папки: клик ТОЛЬКО сворачивает/разворачивает ветку (без перехода).
+                  Свёрнутая ветка с заданиями показывает их количество бирюзовой плашкой */}
+              <span className="flex shrink-0 items-center gap-0.5">
+                {!expanded && tasks.length > 0 && (
+                  <span
+                    title={`${tasks.length} ${pluralRu(tasks.length, ['тест', 'теста', 'тестов'])} в ветке`}
+                    className="rounded-full bg-[#E6F7F4] px-1.5 py-px text-[9px] font-black text-[#009682]"
+                  >
+                    {tasks.length}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    toggleBranch(step.id)
+                  }}
+                  aria-label={expanded ? `Свернуть ветку «${step.label}»` : `Развернуть ветку «${step.label}»`}
+                  className={`rounded-lg p-1 transition ${active ? 'text-white/85 hover:bg-white/20 hover:text-white' : 'text-gray-400 hover:bg-white hover:text-gray-600'}`}
+                >
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform ${expanded ? 'rotate-90' : ''}`} aria-hidden />
+                </button>
+              </span>
             </div>
 
-            {/* Под-темы (задания) шага: вложенный список под топиком */}
-            {tasks.length > 0 && (
-              <div className={`ml-[18px] space-y-0.5 border-l-2 pl-2.5 ${active ? 'border-[#00B49D]/60' : 'border-[#EFECE6]'}`}>
+            {/* ВЕТКА папки: задания с деревом-коннекторами + «Добавить тест» */}
+            {expanded && (
+              <div className={`ml-[18px] space-y-0.5 border-l-2 pb-1 pl-2.5 pt-0.5 ${active ? 'border-[#00B49D]/50' : 'border-[#EFECE6]'}`}>
                 {tasks.map((b) => {
                   const taskActive = active && activeBlockId === b.id
                   const editingThisTask = editingTaskId === b.id
@@ -3051,12 +3144,16 @@ function StepNavList({
                       onClick={() => !editingThisTask && (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx))}
                       onKeyDown={(e) => rowKeyDown(e, () => (onSelectTask ? onSelectTask(idx, b.id) : onSelect(idx)))}
                       title={`Под-тема шага «${step.label}»: ${taskBlockTitle(b)}`}
-                      className={`group/task flex w-full cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 text-left transition ${
-                        taskActive ? 'bg-[#E6F7F4] text-[#00775F] shadow-[inset_2px_0_0_#00B49D]' : active ? 'text-white/85 hover:bg-white/10' : 'text-gray-500 hover:bg-[#FAF6EC] hover:text-gray-700'
+                      className={`relative flex w-full cursor-pointer items-center gap-1.5 rounded-xl py-1.5 pl-1 pr-0.5 text-left transition ${
+                        taskActive ? 'bg-[#E6F7F4] text-[#00775F] shadow-[inset_2px_0_0_#00B49D]' : 'text-gray-600 hover:bg-[#FAF6EC] hover:text-gray-800'
                       }`}
                     >
-                      <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-md ${taskActive ? 'bg-[#00B49D] text-white' : active ? 'bg-white/20' : 'bg-gray-100'}`} aria-hidden>
-                        {taskIcon(b.type)}
+                      {branchElbow(active)}
+                      <span
+                        className={`relative grid h-4 w-4 shrink-0 place-items-center rounded-md ${taskActive ? 'bg-[#00B49D] text-white' : 'bg-gray-100 text-gray-500'}`}
+                        aria-hidden
+                      >
+                        {taskIcon(b)}
                       </span>
                       {editingThisTask ? (
                         <input
@@ -3084,7 +3181,7 @@ function StepNavList({
                       ) : (
                         <span className="min-w-0 flex-1 truncate text-[11px] font-bold">{taskBlockTitle(b)}</span>
                       )}
-                      {/* ✏️ переименовать · 🗑 удалить под-тему — ВСЕГДА на виду (не только на hover) */}
+                      {/* ✏️ переименовать · ✕ удалить под-тему — ВСЕГДА на виду */}
                       {!editingThisTask && (onRenameTask || onDeleteTask) && (
                         <span className="flex shrink-0 items-center gap-0.5">
                           {onRenameTask && (
@@ -3097,7 +3194,7 @@ function StepNavList({
                               }}
                               title={`Переименовать под-тему «${taskBlockTitle(b)}»`}
                               aria-label={`Переименовать под-тему ${taskBlockTitle(b)}`}
-                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-400 hover:bg-white hover:text-[#009682]'}`}
+                              className={`rounded-md p-0.5 transition ${taskActive ? 'text-[#00775F]/70 hover:bg-white hover:text-[#009682]' : 'text-gray-400 hover:bg-white hover:text-[#009682]'}`}
                             >
                               <Pencil className="h-2.5 w-2.5" />
                             </button>
@@ -3109,11 +3206,11 @@ function StepNavList({
                                 e.stopPropagation()
                                 onDeleteTask(idx, b.id)
                               }}
-                              title={`Удалить задание «${taskBlockTitle(b)}»`}
+                              title={`Удалить задание «${taskBlockTitle(b)}» из ветки`}
                               aria-label={`Удалить под-тему ${taskBlockTitle(b)}`}
-                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-400 hover:bg-rose-50 hover:text-rose-500'}`}
+                              className={`rounded-md p-0.5 transition ${taskActive ? 'text-[#00775F]/70 hover:bg-white hover:text-rose-500' : 'text-gray-400 hover:bg-rose-50 hover:text-rose-500'}`}
                             >
-                              <Trash2 className="h-2.5 w-2.5" />
+                              <X className="h-2.5 w-2.5" />
                             </button>
                           )}
                         </span>
@@ -3122,18 +3219,31 @@ function StepNavList({
                   )
                 })}
 
-                {/* Плюсик ПОД заданиями активного шага: ещё одно задание в этот топик */}
-                {active && onAddTask && (
-                  <button
-                    type="button"
-                    onClick={() => onAddTask(idx)}
-                    title="Добавить ещё одно задание в этот шаг (тест · сборка · ввод)"
-                    aria-label={`Добавить задание в шаг ${step.label}`}
-                    className="flex w-full cursor-pointer items-center gap-1.5 rounded-xl border border-dashed border-[#00B49D]/40 px-2 py-1.5 text-[11px] font-bold text-[#009682] transition hover:border-[#00B49D] hover:bg-[#E6F7F4]/60"
-                  >
-                    <Plus className="h-3 w-3 shrink-0" aria-hidden />
-                    задание
-                  </button>
+                {/* «+ Добавить тест»: быстрые чипы Перевод · Сборка · Тест —
+                    задание сразу попадает в конец ветки и подсвечивается на странице */}
+                {onAddTaskQuick && (
+                  <div className="relative">
+                    {branchElbow(active)}
+                    <div className="rounded-xl border border-dashed border-[#00B49D]/40 bg-[#E6F7F4]/30 px-2 py-1.5">
+                      <div className="flex items-center gap-1 pb-1 text-[11px] font-bold text-[#009682]">
+                        <Plus className="h-3 w-3 shrink-0" aria-hidden />
+                        Добавить тест
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {QUICK_TASKS.map((t) => (
+                          <button
+                            key={t.kind}
+                            type="button"
+                            onClick={() => onAddTaskQuick(idx, t.kind)}
+                            title={t.title}
+                            className="cursor-pointer rounded-full border border-[#00B49D]/30 bg-white px-2 py-0.5 text-[10px] font-bold text-[#00775F] transition hover:border-[#00B49D] hover:bg-[#E6F7F4]"
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -3145,10 +3255,10 @@ function StepNavList({
         <button
           type="button"
           onClick={onAddStep}
-          title="Создать новый шаг в конце юнита"
-          className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[#00B49D]/40 bg-[#E6F7F4]/30 px-2.5 py-2 text-xs font-bold text-[#009682] transition hover:border-[#00B49D] hover:bg-[#E6F7F4] hover:text-[#00775F]"
+          title="Создать новый шаг (папку) в конце юнита"
+          className="mt-1 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[#00B49D]/40 bg-[#E6F7F4]/30 px-2.5 py-2 text-xs font-bold text-[#009682] transition hover:border-[#00B49D] hover:bg-[#E6F7F4] hover:text-[#00775F]"
         >
-          <Plus className="h-3.5 w-3.5" /> Новый шаг
+          <Plus className="h-3.5 w-3.5" /> Создать новый шаг
         </button>
       )}
     </>
@@ -3187,6 +3297,8 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   const [toast, setToast] = useState<string | null>(null)
   // Боковое меню шагов на мобильных: плавающая кнопка открывает выезжающий список
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  // Подтверждение удаления ветки (шага) крестом в панели навигации: индекс шага
+  const [confirmDeleteStepIdx, setConfirmDeleteStepIdx] = useState<number | null>(null)
 
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showToast = useCallback((msg: string) => {
@@ -3382,18 +3494,45 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     }
   }, [focusBlockId])
 
-  // Плюсик «+ задание» ПОД заданиями активного шага в навигации слева: открываем
-  // меню типов заданий внизу страницы шага (тест · сборка · ввод) — новое задание
-  // встаёт под-темой в конец цепочки обычных заданий
-  const handleNavAddTask = (idx: number) => {
+  // Быстрый чип «Добавить тест» в ВЕТКЕ активного шага (панель слева): перевод ·
+  // сборка · тест. Задание сразу встаёт в конец ветки (перед штрафными), шаг
+  // открывается, карточка подсвечивается — заполнить можно не отходя от панели
+  const handleNavAddTaskQuick = (idx: number, kind: 'translate' | 'assembly' | 'test') => {
+    const step = content?.steps[idx]
+    if (!step) return
+    let block: LessonBlock
+    if (kind === 'assembly') {
+      block = createLessonBlock('word_assembly')
+    } else {
+      const quiz = createLessonBlock('quiz') as QuizLessonBlock
+      // «Перевод» — тест с вводом ответа (input-вопрос); «Тест» — выбор варианта
+      if (kind === 'translate') quiz.questions = [newInlineQuizQuestion('input')]
+      block = quiz
+    }
+    mutate((c) => ({
+      ...c,
+      steps: c.steps.map((s, i) => {
+        if (i !== idx) return s
+        // Обычное задание — в конец цепочки обычных (перед секцией штрафных)
+        const blocks = [...s.blocks]
+        let at = blocks.length
+        while (at > 0 && isPenaltyLessonBlock(blocks[at - 1])) at -= 1
+        blocks.splice(at, 0, block)
+        return { ...s, blocks }
+      }),
+    }))
     setActiveStepIndex(idx)
     setOpenPickerAt(null)
+    setOpenTaskPicker(null)
     setOpenTaskPickerAt(null)
-    setFocusBlockId(null)
     setMobileNavOpen(false)
-    setOpenTaskPicker('task')
-    window.scrollTo({ top: 0, behavior: 'smooth' })
+    setFocusBlockId(block.id)
+    showToast('Задание добавлено — заполните его')
   }
+
+  // Крест у папки в панели: НЕ удаляем сразу — сначала подтверждение
+  // (удаляется вся ветка: теория + все задания)
+  const handleRequestDeleteStep = (idx: number) => setConfirmDeleteStepIdx(idx)
 
   // ── Редактирование прямо в панели навигации (режим редактора) ──
   // Удалить задание-подтему из ЛЮБОГО шага (не только активного)
@@ -3812,7 +3951,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           вниз пропадали — переключаться между шагами было неудобно */}
       <main className="mx-auto flex max-w-6xl items-start gap-5 px-4 pt-5">
         {/* ── Боковое меню шагов: всегда на виду при прокрутке (lg+) ── */}
-        <aside className="sticky top-[74px] hidden w-56 shrink-0 self-start lg:block">
+        <aside className="sticky top-[74px] hidden w-64 shrink-0 self-start lg:block">
           <nav
             aria-label="Навигация по шагам юнита"
             className="max-h-[calc(100vh-96px)] overflow-y-auto rounded-[20px] border border-[#EFECE6] bg-white p-2 shadow-[0_2px_12px_rgba(0,0,0,0.03)]"
@@ -3823,9 +3962,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
               activeBlockId={focusBlockId}
               onSelect={jumpToStep}
               onSelectTask={mode === 'editor' ? jumpToTask : undefined}
-              onAddTask={mode === 'editor' ? handleNavAddTask : undefined}
+              onAddTaskQuick={mode === 'editor' ? handleNavAddTaskQuick : undefined}
               onAddStep={mode === 'editor' ? handleAddStep : undefined}
-              onDeleteStep={mode === 'editor' ? handleDeleteStep : undefined}
+              onRequestDeleteStep={mode === 'editor' ? handleRequestDeleteStep : undefined}
               onRenameStep={mode === 'editor' ? handleNavRenameStep : undefined}
               onDeleteTask={mode === 'editor' ? handleNavDeleteTask : undefined}
               onRenameTask={mode === 'editor' ? handleNavRenameTask : undefined}
@@ -4154,9 +4293,9 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
               activeBlockId={focusBlockId}
               onSelect={jumpToStep}
               onSelectTask={mode === 'editor' ? jumpToTask : undefined}
-              onAddTask={mode === 'editor' ? handleNavAddTask : undefined}
+              onAddTaskQuick={mode === 'editor' ? handleNavAddTaskQuick : undefined}
               onAddStep={mode === 'editor' ? handleAddStep : undefined}
-              onDeleteStep={mode === 'editor' ? handleDeleteStep : undefined}
+              onRequestDeleteStep={mode === 'editor' ? handleRequestDeleteStep : undefined}
               onRenameStep={mode === 'editor' ? handleNavRenameStep : undefined}
               onDeleteTask={mode === 'editor' ? handleNavDeleteTask : undefined}
               onRenameTask={mode === 'editor' ? handleNavRenameTask : undefined}
@@ -4208,6 +4347,39 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
               }}
             >
               Выйти без сохранения
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* ── Подтверждение удаления ветки (крест у папки в панели) ── */}
+      <AlertDialog
+        open={confirmDeleteStepIdx !== null}
+        onOpenChange={(v) => {
+          if (!v) setConfirmDeleteStepIdx(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Удалить ветку «{confirmDeleteStepIdx !== null ? (content?.steps[confirmDeleteStepIdx]?.label ?? '') : ''}»?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Будет удалена папка целиком: теория и все задания ветки ({confirmDeleteStepIdx !== null ? (content?.steps[confirmDeleteStepIdx]?.blocks.length ?? 0) : 0}{' '}
+              {confirmDeleteStepIdx !== null ? pluralRu(content?.steps[confirmDeleteStepIdx]?.blocks.length ?? 0, ['блока', 'блока', 'блоков']) : ''}).
+              До сохранения юнита правку можно отменить через Ctrl+Z.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-rose-500 text-white hover:bg-rose-600"
+              onClick={() => {
+                if (confirmDeleteStepIdx !== null) handleDeleteStep(confirmDeleteStepIdx)
+                setConfirmDeleteStepIdx(null)
+              }}
+            >
+              Удалить ветку
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

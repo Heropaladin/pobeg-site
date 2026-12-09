@@ -390,7 +390,11 @@ export function isTaskLessonBlock(b: LessonBlock): boolean {
 export function taskBlockTitle(b: LessonBlock): string {
   if (!isTaskLessonBlock(b)) return ''
   const t = (b as { taskTitle?: string }).taskTitle?.trim() ?? ''
-  return t || LESSON_BLOCK_LABEL[b.type]
+  if (t) return t
+  // Тест, где все вопросы — ввод перевода: в навигации честнее «Перевод»,
+  // чем «Тест» (учитель создаёт такие кнопкой «Перевод» в панели юнита)
+  if (b.type === 'quiz' && b.questions.length > 0 && b.questions.every((q) => q.type === 'input')) return 'Перевод'
+  return LESSON_BLOCK_LABEL[b.type]
 }
 
 const DEFAULT_STEP_LABEL_RE_MERGE = /^Шаг\s*\d+$/i
