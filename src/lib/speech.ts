@@ -29,9 +29,18 @@ const SPEAK_DELAY_MS = 90
 
 function pickVoice(lang: string): SpeechSynthesisVoice | null {
   try {
-    const prefix = lang.slice(0, 2).toLowerCase()
+    const target = lang.toLowerCase().replace('_', '-')
+    const prefix = target.slice(0, 2)
+    const voices = window.speechSynthesis.getVoices()
+    // Порядок предпочтения: 1) точная локаль («es-ES» — Castilian произношение);
+    // 2) любая другая локаль того же языка («es-MX», «es-419»); 3) null —
+    // utter.lang подскажет движку язык. ВАЖНО: голос ДОЛЖЕН быть голосом
+    // изучаемого языка — русский/английский голос прочитает испанское «vino»
+    // как [вино], хотя в испанском это [бино] (звука [в] там нет).
     return (
-      window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(prefix)) ?? null
+      voices.find((v) => v.lang.toLowerCase().replace('_', '-') === target) ??
+      voices.find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(prefix)) ??
+      null
     )
   } catch {
     return null

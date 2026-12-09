@@ -5,10 +5,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { authenticate, startFreshProfile } from '@/lib/account'
+import { authenticate, getStoredAuth, startFreshProfile } from '@/lib/account'
 import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2, LogIn, RotateCcw, ShieldCheck, UserPlus } from 'lucide-react'
+import { Loader2, LogIn, MonitorUp, RotateCcw, ShieldCheck, UserPlus } from 'lucide-react'
 import { GameLogo } from './game-logo'
 
 type AuthMode = 'create' | 'login'
@@ -38,6 +38,18 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
   // старый аккаунт остаётся на сервере, и можно завести новый).
   const [boundBlocked, setBoundBlocked] = useState(false)
   const [cleanBusy, setCleanBusy] = useState(false)
+  // Приложение открыто ВНУТРИ встроенного окна предпросмотра (iframe)? У такого
+  // окна СВОЁ отдельное хранилище браузера: вход в отдельной вкладке сюда не
+  // переносится, и наоборот. Без подсказки игрок думает, что «пароль не
+  // подходит», хотя на самом деле это два разных хранилища у одного сайта.
+  const [inPreviewFrame, setInPreviewFrame] = useState(false)
+  useEffect(() => {
+    try {
+      setInPreviewFrame(window.self !== window.top)
+    } catch {
+      setInPreviewFrame(true) // доступ к window.top запрещён — значит точно фрейм
+    }
+  }, [])
 
   // При каждом открытии диалога подставляем желаемый режим (Регистрация / Войти)
   useEffect(() => {
@@ -74,11 +86,17 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
     try {
       const res = await authenticate({ username, password, mode: mode === 'create' ? 'link' : 'login' })
       const switched = res.playerId !== beforeId
+      // Хранилище недоступно (окно предпросмотра блокирует его)? Вход работает,
+      // но пара имя+пароль не сохранена на диск: честно предупреждаем,
+      // что после перезагрузки окна придётся войти ещё раз.
+      const persisted = Boolean(getStoredAuth())
       toast({
         title: res.created ? 'Аккаунт создан!' : 'Вы вошли в аккаунт',
-        description: switched
-          ? `Профиль «${res.username}» загружен: XP, бипки, булочки и ранг снова с вами.`
-          : `Профиль «${res.username}» закреплён за устройством — прогресс хранится на сервере и доступен с любого устройства.`,
+        description: persisted
+          ? switched
+            ? `Профиль «${res.username}» загружен: XP, бипки, булочки и ранг снова с вами.`
+            : `Профиль «${res.username}» закреплён за устройством — прогресс хранится на сервере и доступен с любого устройства.`
+          : `Вы вошли как «${res.username}», но это окно блокирует сохранение входа — после перезагрузки войдите заново (данные профиля на сервере не пострадают).`,
       })
       setUsername('')
       setPassword('')
@@ -177,6 +195,15 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
         />
       </div>
       {error && <div className="text-xs font-bold text-red-500">{error}</div>}
+      {inPreviewFrame && (
+        <div className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-700">
+          <MonitorUp className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>
+            Это окно предпросмотра: у него своё отдельное хранилище, вход из отдельной вкладки сюда не переносится.
+            Введите имя и пароль прямо здесь — или откройте приложение в новой вкладке (кнопка над окном предпросмотра).
+          </span>
+        </div>
+      )}
       {boundBlocked && (
         <Button
           variant="outline"

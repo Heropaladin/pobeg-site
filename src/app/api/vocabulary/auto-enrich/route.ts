@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { saveVocabularyMedia } from '@/lib/server/storage'
 import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
-import { ipaToRuPractical, normalizeRuStress, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
+import { fixSpanishRuTranscription, ipaToRuPractical, normalizeRuStress, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
 
 export const runtime = 'nodejs'
 
@@ -214,6 +214,13 @@ async function llmTranslate(
       transcriptionLang === 'en'
         ? '- transcription: международная фонетическая транскрипция IPA (например [ˈo.la]), как в словарях; ударение — ˈ перед слогом;'
         : '- transcription: упрощённая практическая транскрипция русскими буквами, как в учебниках (например «о́-ла» для испанского hola), ударение отмечай акутом. Пустая строка, если слово читается как пишется;'
+    // ЖЁСТКОЕ ПРАВИЛО испанской фонетики: B и V звучат одинаково как [б].
+    // Звука [в] в испанском нет, и LLM-модели регулярно пишут «ла вака» для
+    // «la vaca» — грубая ошибка, ломающая произношение учеников.
+    const spanishBvRule =
+      lang === 'es' && transcriptionLang === 'ru'
+        ? '\n- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать букву «в» в транскрипции для передачи испанских букв B и V. Всегда используй букву «б»: la vaca → «ла бака», el vino → «эль бино», beber → «бебер», valer → «балер». Звук [в] в испанском языке отсутствует: в начале слова B/V — твёрдое [б], между гласными — ослабленное [б];'
+        : ''
     const completion = await zai.chat.completions.create({
       messages: [
         {
@@ -229,7 +236,8 @@ async function llmTranslate(
             '{"found": boolean, "translation": "строка", "transcription": "строка"}\n' +
             '- found: true, только если это реально существующее слово языка ' + langName + ';\n' +
             translationRule + '\n' +
-            transcriptionRule,
+            transcriptionRule +
+            spanishBvRule,
         },
       ],
       thinking: { type: 'disabled' },
@@ -758,6 +766,12 @@ export async function POST(req: NextRequest) {
         }
       }
       transcription = normalizeTranscription(transcription)
+      // ИСПАНСКИЙ (русская транскрипция): страховка поверх LLM и конвертера —
+      // буквы B/V всегда «б», русской «в» в транскрипции быть не должно
+      // («ла вака» → «ла бака»). Перевод не трогаем: «vino» = «вино» — законно.
+      if (lang === 'es' && transcriptionLang === 'ru') {
+        transcription = fixSpanishRuTranscription(transcription)
+      }
       // LLM иногда игнорирует «русскими буквами» и возвращает IPA («wʊd» вместо
       // «вуд») — конвертируем на месте, если в ответе нет кириллицы; заодно
       // приводим ударение к акуту («библиоте'ка» → «библиоте́ка»)

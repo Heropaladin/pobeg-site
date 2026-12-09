@@ -186,14 +186,26 @@ export async function authenticate(params: {
   mode: 'login' | 'link'
 }): Promise<AuthResult> {
   const profile = usePlayer.getState().profile
-  const res = await api.authAccount({
-    username: params.username,
-    password: params.password,
-    mode: params.mode,
-    playerId: profile.id,
-    name: profile.name,
-    avatar: profile.avatar,
-  })
+  let res: AuthResult
+  try {
+    res = await api.authAccount({
+      username: params.username,
+      password: params.password,
+      mode: params.mode,
+      playerId: profile.id,
+      name: profile.name,
+      avatar: profile.avatar,
+    })
+  } catch (e) {
+    // Сетевые сбои превращаются в «Неверный пароль»? Нет — честно называем
+    // причину: браузер отдаёт «Failed to fetch» / «Load failed» / таймаут,
+    // и игрок должен понять, что проблема в связи, а не в пароле.
+    const msg = e instanceof Error ? e.message : String(e)
+    if (/failed to fetch|networkerror|load failed|terminated|aborted|долго не отвечает/i.test(msg)) {
+      throw new Error('Нет связи с сервером — проверьте интернет и попробуйте ещё раз (пароль здесь ни при чём)')
+    }
+    throw e
+  }
   saveAuth({ username: res.username, password: params.password })
   useAuthState.getState().setAuth({ username: res.username, password: params.password })
   await adoptIdentity(res)
