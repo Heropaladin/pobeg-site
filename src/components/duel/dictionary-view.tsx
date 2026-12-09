@@ -38,6 +38,7 @@ import {
   Folder,
   Image as ImageIcon,
   ImageDown,
+  Layers,
   Loader2,
   Pencil,
   Plus,
@@ -171,12 +172,11 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
 
   // ── «Дозаполнить» слово словаря одним кликом ──────────────────────────
   // Сервер собирает ТОЛЬКО пустые поля (MP3, картинка, перевод, транскрипция),
-  // заполненное не трогает; результат сразу сохраняется в словарь (доп. инфа
+  // заполненное не трогает; результат сразу сохраняется в словарь (доп. информация
   // обновляется) и список перечитывается. Кнопки работают параллельно.
-  const autoFillWord = async (entry: VocabularyEntryDto) => {
-    if (enrichingIds.has(entry.id)) return
-    setEnrichingIds((prev) => new Set(prev).add(entry.id))
-    try {
+  // Общая сборка ОДНОГО слова: её используют и кнопка строки, и «Дозаполнить все»
+  const enrichOne = useCallback(
+    async (entry: VocabularyEntryDto): Promise<{ filled: string[]; warnings: string[] }> => {
       const res = await api.autoEnrichWord(entry.word, entry.language || 'es', 'ru', entry.id)
       const merged = res.word
       await api.updateVocabularyWord(entry.id, {
@@ -193,9 +193,19 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
       if (!entry.imageUrl?.trim() && merged.imageUrl?.trim()) filled.push('картинка')
       if (!entry.transcription?.trim() && merged.transcription?.trim()) filled.push('транскрипция')
       if (!entry.translation?.trim() && merged.translation?.trim()) filled.push('перевод')
+      return { filled, warnings: res.warnings ?? [] }
+    },
+    [],
+  )
+
+  const autoFillWord = async (entry: VocabularyEntryDto) => {
+    if (enrichingIds.has(entry.id)) return
+    setEnrichingIds((prev) => new Set(prev).add(entry.id))
+    try {
+      const { filled, warnings } = await enrichOne(entry)
       toast({
         title: filled.length ? `«${entry.word}»: заполнено — ${filled.join(', ')}` : `«${entry.word}» — всё уже на месте`,
-        description: res.warnings.length ? res.warnings.join(' ') : 'Словарь обновлён.',
+        description: warnings.length ? warnings.join(' ') : 'Словарь обновлён.',
       })
       load()
     } catch (e) {
@@ -206,6 +216,78 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
         next.delete(entry.id)
         return next
       })
+    }
+  }
+
+  // ── «Дозаполнить ВСЕ недостающие» (картинки + MP3) одним кликом ───────
+  // Берём слова ТЕКУЩЕГО фильтра без картинки или MP3 и идём ОЧЕРЕДЬЮ по 3
+  // слова параллельно: у каждой строки свой спиннер, отдельные кнопки строк
+  // продолжают работать, интерфейс не блокируется. Кнопка «Стоп» прекращает
+  // набор (уже летящие запросы дочитываются), итог — тостом.
+  const [bulkRunning, setBulkRunning] = useState(false)
+  const [bulkProgress, setBulkProgress] = useState({ done: 0, total: 0 })
+  const bulkCancelRef = useRef(false)
+  const bulkRunningRef = useRef(false)
+
+  const stopBulkEnrich = () => {
+    bulkCancelRef.current = true
+  }
+
+  const enrichAllMissing = async () => {
+    if (bulkRunningRef.current) return
+    const list = filtered.filter((w) => !w.audioUrl?.trim() || !w.imageUrl?.trim())
+    if (!list.length) {
+      toast({ title: 'Недостающих нет — у всех слов фильтра есть картинка и MP3' })
+      return
+    }
+    bulkCancelRef.current = false
+    bulkRunningRef.current = true
+    setBulkRunning(true)
+    setBulkProgress({ done: 0, total: list.length })
+    let done = 0
+    let filledMp3 = 0
+    let filledImages = 0
+    let failed = 0
+    const CHUNK = 3
+    try {
+      for (let i = 0; i < list.length; i += CHUNK) {
+        if (bulkCancelRef.current) break
+        const chunk = list.slice(i, i + CHUNK)
+        await Promise.all(
+          chunk.map(async (entry) => {
+            setEnrichingIds((prev) => new Set(prev).add(entry.id))
+            try {
+              const { filled } = await enrichOne(entry)
+              if (filled.includes('MP3')) filledMp3 += 1
+              if (filled.includes('картинка')) filledImages += 1
+            } catch {
+              failed += 1
+            } finally {
+              done += 1
+              setBulkProgress({ done, total: list.length })
+              setEnrichingIds((prev) => {
+                const next = new Set(prev)
+                next.delete(entry.id)
+                return next
+              })
+            }
+          }),
+        )
+      }
+      load()
+      const cancelled = bulkCancelRef.current
+      const parts = [`MP3: ${filledMp3}`, `картинок: ${filledImages}`]
+      if (failed) parts.push(`ошибок: ${failed}`)
+      toast({
+        title: cancelled
+          ? `Остановлено на ${done} из ${list.length}`
+          : `Дозаполнено слов: ${done} из ${list.length}`,
+        description: parts.join(', '),
+      })
+    } finally {
+      bulkRunningRef.current = false
+      setBulkRunning(false)
+      setBulkProgress({ done: 0, total: 0 })
     }
   }
 
@@ -337,6 +419,30 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
               {compressing ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageDown className="h-4 w-4" />}
               <span className="hidden sm:inline">Сжать фото</span>
             </Button>
+            {/* Дозаполнить ВСЕ слова без картинки/MP3: очередь по 3 параллельно,
+                интерфейс живёт — у строк свои спиннеры, список можно листать */}
+            {bulkRunning ? (
+              <Button
+                type="button"
+                onClick={stopBulkEnrich}
+                title="Остановить дозаполнение (уже летящие запросы завершатся)"
+                className="rounded-full border border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+              >
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {bulkProgress.done}/{bulkProgress.total}
+                <span className="hidden sm:inline">Стоп</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                onClick={() => void enrichAllMissing()}
+                title="Дозаполнить ВСЕ слова без картинки или MP3: сервер соберёт недостающее параллельно, по 3 слова одновременно"
+                className="rounded-full border border-[#A7E8DC] bg-white text-[#009682] hover:bg-[#E6F7F4]"
+              >
+                <Layers className="h-4 w-4" />
+                <span className="hidden sm:inline">Дозаполнить всё</span>
+              </Button>
+            )}
             <Button
               type="button"
               onClick={openSmartAdd}

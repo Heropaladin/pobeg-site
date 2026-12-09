@@ -362,7 +362,10 @@ async function linkWordToUnitIfNeeded(entry: VocabularyEntryDto, unitId: string,
 }
 
 /** Найти слово в Глобальном словаре; нет — собрать и сохранить; в обоих случаях
- *  слово оказывается привязано к топику юнита. Бросает Error с русским текстом. */
+ *  слово оказывается привязано к топику юнита. Если слово уже лежит в словаре,
+ *  но у него пусты картинка/MP3/перевод/транскрипция — недостающее ДОЗАПОЛНЯЕТСЯ
+ *  (автосборка с existingId трогает только пустые поля, ручное не затирает),
+ *  и словарная запись обновляется. Бросает Error с русским текстом. */
 async function ensureDictionaryWord(word: string, courseLang: string, unitId: string, unitTerms: string[]): Promise<DictSyncOutcome> {
   const key = word.trim().replace(/\s+/g, ' ').toLowerCase()
   if (!key) throw new Error('Введите слово — кнопке нечего искать в словаре')
@@ -371,6 +374,33 @@ async function ensureDictionaryWord(word: string, courseLang: string, unitId: st
   const res = await api.getVocabulary(word)
   const found = res.words.find((e) => e.word.trim().toLowerCase() === key)
   if (found) {
+    // Слово уже в словаре. Пустые картинка/MP3/перевод/транскрипция? — дозаполняем:
+    // автосборка с existingId собирает ТОЛЬКО пустые поля (заполненные не трогает)
+    const missingAudio = !found.audioUrl.trim()
+    const missingImage = !found.imageUrl.trim()
+    const missingTranslation = !found.translation.trim()
+    const missingTranscription = !found.transcription.trim()
+    if (missingAudio || missingImage || missingTranslation || missingTranscription) {
+      try {
+        const enriched = await api.autoEnrichWord(found.word, found.language || courseLang, 'ru', found.id)
+        const merged = enriched.word
+        const patch = {
+          word: merged.word || found.word,
+          translation: merged.translation || found.translation,
+          transcription: merged.transcription || found.transcription,
+          audioUrl: merged.audioUrl || found.audioUrl,
+          imageUrl: merged.imageUrl || found.imageUrl,
+          imageThumbUrl: merged.imageThumbUrl || found.imageThumbUrl || '',
+          language: merged.language || found.language,
+        }
+        await api.updateVocabularyWord(found.id, patch)
+        const entry: VocabularyEntryDto = { ...found, ...patch }
+        const linked = await linkWordToUnitIfNeeded(entry, unitId, unitTerms)
+        return { entry, created: false, linkedToUnit: linked, warnings: enriched.warnings ?? [] }
+      } catch {
+        // Дозаполнение не удалось — работаем с тем, что уже есть в словаре
+      }
+    }
     const linked = await linkWordToUnitIfNeeded(found, unitId, unitTerms)
     return { entry: found, created: false, linkedToUnit: linked, warnings: [] }
   }
@@ -2970,9 +3000,10 @@ function StepNavList({
                     : 'нет блоков'}
                 </span>
               </span>
-              {/* Редактирование прямо в панели: ✏️ переименовать · 🗑 удалить шаг */}
+              {/* Редактирование прямо в панели: ✏️ переименовать · 🗑 удалить шаг.
+                  Кнопки ВСЕГДА на виду (не только на hover — иначе учитель их не находит) */}
               {!editingThisStep && (onRenameStep || onDeleteStep) && (
-                <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover/step:opacity-100 focus-within:opacity-100">
+                <span className="flex shrink-0 items-center gap-0.5">
                   {onRenameStep && (
                     <button
                       type="button"
@@ -2983,7 +3014,7 @@ function StepNavList({
                       }}
                       title={`Переименовать «${step.label}»`}
                       aria-label={`Переименовать шаг ${step.label}`}
-                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-300 hover:bg-white hover:text-[#009682]'}`}
+                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-400 hover:bg-white hover:text-[#009682]'}`}
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
@@ -2997,7 +3028,7 @@ function StepNavList({
                       }}
                       title={`Удалить шаг «${step.label}» вместе с содержимым`}
                       aria-label={`Удалить шаг ${step.label}`}
-                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-300 hover:bg-rose-50 hover:text-rose-500'}`}
+                      className={`rounded-lg p-1 transition ${active ? 'text-white/80 hover:bg-white/20 hover:text-white' : 'text-gray-400 hover:bg-rose-50 hover:text-rose-500'}`}
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -3053,9 +3084,9 @@ function StepNavList({
                       ) : (
                         <span className="min-w-0 flex-1 truncate text-[11px] font-bold">{taskBlockTitle(b)}</span>
                       )}
-                      {/* ✏️ переименовать · 🗑 удалить под-тему — прямо в панели */}
+                      {/* ✏️ переименовать · 🗑 удалить под-тему — ВСЕГДА на виду (не только на hover) */}
                       {!editingThisTask && (onRenameTask || onDeleteTask) && (
-                        <span className={`flex shrink-0 items-center gap-0.5 transition group-hover/task:opacity-100 focus-within:opacity-100 ${taskActive ? 'opacity-100' : 'opacity-0'}`}>
+                        <span className="flex shrink-0 items-center gap-0.5">
                           {onRenameTask && (
                             <button
                               type="button"
@@ -3066,7 +3097,7 @@ function StepNavList({
                               }}
                               title={`Переименовать под-тему «${taskBlockTitle(b)}»`}
                               aria-label={`Переименовать под-тему ${taskBlockTitle(b)}`}
-                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-300 hover:bg-white hover:text-[#009682]'}`}
+                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-400 hover:bg-white hover:text-[#009682]'}`}
                             >
                               <Pencil className="h-2.5 w-2.5" />
                             </button>
@@ -3080,7 +3111,7 @@ function StepNavList({
                               }}
                               title={`Удалить задание «${taskBlockTitle(b)}»`}
                               aria-label={`Удалить под-тему ${taskBlockTitle(b)}`}
-                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-300 hover:bg-rose-50 hover:text-rose-500'}`}
+                              className={`rounded-md p-0.5 transition ${taskActive || active ? 'text-white/85 hover:bg-white/25 hover:text-white' : 'text-gray-400 hover:bg-rose-50 hover:text-rose-500'}`}
                             >
                               <Trash2 className="h-2.5 w-2.5" />
                             </button>
@@ -4027,7 +4058,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                           <span aria-hidden>⚠️</span> Штрафные задания ({activeStep.blocks.filter((b) => isPenaltyLessonBlock(b)).length})
                         </div>
                         <p className="mt-0.5 text-xs leading-snug text-gray-500">
-                          Ошибка в обычном задании → штрафная страница сразу на экран, затем перепроход ошибочного. Если ошибок не было — штрафные показываются после всех обычных. Все их нужно пройти, прежде чем шаг завершится.
+                          Ошибка в обычном задании → штрафная страница сразу на экран, затем возврат к ошибочному заданию. Если ошибок не было — штрафные НЕ показываются (шаг завершается после обычных заданий, невостребованные штрафные ждут следующей ошибки).
                         </p>
                       </div>
                       <button

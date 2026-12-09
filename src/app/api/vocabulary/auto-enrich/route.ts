@@ -774,15 +774,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // ── Шаги 3 и 4 — ПАРАЛЛЕЛЬНО (аудио и картинка независимы): суммарное
+    // время сборки падает с «аудио + картинка» до max(аудио, картинка).
     // ── Шаг 3: озвучка — словарь → Edge TTS (2 попытки) → Google TTS → z-ai ──
     // У существующего слова с MP3 синтез не запускаем: сохранённая озвучка
     // (в т.ч. загруженная вручную) ценнее автосинтеза
-    let audioBuffer: { buffer: Buffer; contentType: string } | null = null
-    let audioSource = ''
-    let audioUrl = ''
-    if (existing && hasAudio) {
-      audioUrl = existing.audioUrl
-    } else {
+    const audioJob = (async (): Promise<{ audioUrl: string; audioSource: string }> => {
+      if (existing && hasAudio) return { audioUrl: existing.audioUrl, audioSource: '' }
+      let audioBuffer: { buffer: Buffer; contentType: string } | null = null
+      let audioSource = ''
       if (dict.audioUrl) audioBuffer = await downloadBinary(dict.audioUrl, MIN_AUDIO_BYTES)
       audioSource = audioBuffer ? 'dictionary' : ''
       if (!audioBuffer) {
@@ -814,62 +814,64 @@ export async function POST(req: NextRequest) {
           ext: '.mp3',
           contentType: audioBuffer.contentType || 'audio/mpeg',
         })
-        audioUrl = saved.url
-      } else {
-        warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
+        return { audioUrl: saved.url, audioSource }
       }
-    }
+      warnings.push('Озвучка не удалась — MP3 можно загрузить вручную; в уроке сработает синтез речи')
+      return { audioUrl: '', audioSource: '' }
+    })()
 
     // ── Шаг 4: картинка из Pixabay → сжатие в display (≤15 КБ) + thumb (≤6 КБ) ──
-    // У существующего слова с картинкой Pixabay не трогаем — как и озвучку
-    let imageUrl = ''
-    let imageThumbUrl = ''
-    if (existing && hasImage) {
-      imageUrl = existing.imageUrl
-      imageThumbUrl = existing.imageThumbUrl
-    } else if (!process.env.PIXABAY_API_KEY) {
-      warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
-    } else {
+    // У существующего слова с картинкой Pixabay не трогаем — как и озвучку.
+    // Запускается ПАРАЛЛЕЛЬНО с озвучкой (см. Promise.all ниже)
+    const imageJob = (async (): Promise<{ imageUrl: string; imageThumbUrl: string }> => {
+      if (existing && hasImage) return { imageUrl: existing.imageUrl, imageThumbUrl: existing.imageThumbUrl }
+      if (!process.env.PIXABAY_API_KEY) {
+        warnings.push('Картинка пропущена: не задан PIXABAY_API_KEY — добавьте ключ в Environment (Render) или .env')
+        return { imageUrl: '', imageThumbUrl: '' }
+      }
       const photo = await pixabayPhoto(bare, lang)
-      if (photo) {
-        // Скачанное фото (1280px, 100–300 КБ) сжимаем: крупный показ в тренажёре
-        // должен грузиться мгновенно, миниатюры списков — тем более
-        const compressed = await compressVocabularyImage(photo.buffer)
-        if (compressed.display.length > 0) {
-          const savedDisplay = await saveVocabularyMedia({
-            buffer: compressed.display,
+      if (!photo) {
+        warnings.push('Картинка не найдена — поле оставлено пустым')
+        return { imageUrl: '', imageThumbUrl: '' }
+      }
+      // Скачанное фото (1280px, 100–300 КБ) сжимаем: крупный показ в тренажёре
+      // должен грузиться мгновенно, миниатюры списков — тем более
+      const compressed = await compressVocabularyImage(photo.buffer)
+      if (compressed.display.length > 0) {
+        const savedDisplay = await saveVocabularyMedia({
+          buffer: compressed.display,
+          word,
+          kind: 'image',
+          ext: '.webp',
+          contentType: 'image/webp',
+        })
+        let thumbUrl = ''
+        if (compressed.thumb.length > 0) {
+          const savedThumb = await saveVocabularyMedia({
+            buffer: compressed.thumb,
             word,
             kind: 'image',
-            ext: '.webp',
+            ext: '.thumb.webp',
             contentType: 'image/webp',
           })
-          imageUrl = savedDisplay.url
-          if (compressed.thumb.length > 0) {
-            const savedThumb = await saveVocabularyMedia({
-              buffer: compressed.thumb,
-              word,
-              kind: 'image',
-              ext: '.thumb.webp',
-              contentType: 'image/webp',
-            })
-            imageThumbUrl = savedThumb.url
-          }
-        } else {
-          // sharp не справился с кадром — сохраняем как есть, чтобы картинка всё же была
-          const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
-          const saved = await saveVocabularyMedia({
-            buffer: photo.buffer,
-            word,
-            kind: 'image',
-            ext,
-            contentType: photo.contentType || 'image/jpeg',
-          })
-          imageUrl = saved.url
+          thumbUrl = savedThumb.url
         }
-      } else {
-        warnings.push('Картинка не найдена — поле оставлено пустым')
+        return { imageUrl: savedDisplay.url, imageThumbUrl: thumbUrl }
       }
-    }
+      // sharp не справился с кадром — сохраняем как есть, чтобы картинка всё же была
+      const ext = IMAGE_EXT[photo.contentType] ?? '.jpg'
+      const saved = await saveVocabularyMedia({
+        buffer: photo.buffer,
+        word,
+        kind: 'image',
+        ext,
+        contentType: photo.contentType || 'image/jpeg',
+      })
+      return { imageUrl: saved.url, imageThumbUrl: '' }
+    })()
+
+    // Обе ветки летят одновременно: ждем обе, собираем результат
+    const [{ audioUrl, audioSource }, { imageUrl, imageThumbUrl }] = await Promise.all([audioJob, imageJob])
 
     // Ответ — уже СЛИТЫЕ поля: существующие значения сохранены, новые добавлены
     return NextResponse.json({
