@@ -20,6 +20,8 @@ export type LessonBlockType =
   | 'word_assembly'
   | 'typing'
   | 'infinite_drill'
+  | 'galinki'
+  | 'assignment'
 
 // Пример-фраза внутри плашки badge_rule: англ + транскрипция + рус + своя озвучка (mp3).
 // Поля можно заполнить вручную или кнопкой «Выбрать из словаря» — тогда приезжают
@@ -299,6 +301,41 @@ export interface DrillItem {
   topic: string
 }
 
+// Слово тренажёра «ГалИНКИ» внутри юнита: снимок слова юнита на момент вставки
+// блока (или после «Собрать слова юнита заново»)
+export interface GalinkiWord {
+  id: string
+  term: string
+  translation: string
+  transcription: string
+  imageUrl: string
+  audioUrl: string
+}
+
+// Тренажёр «ГалИНКИ» как блок юнита: при добавлении учителем в юнит блок
+// НАПОЛНЯЕТСЯ всеми словами ЭТОГО юнита (kind=WORD). В уроке — полноценный
+// SRS-тренажёр с таймером (прогресс хранится локально по id блока), ошибённые
+// слова уходят в «Работу над ошибками»
+export interface GalinkiBlock extends BlockBase {
+  type: 'galinki'
+  title: string
+  words: GalinkiWord[]
+}
+
+// Домашнее задание (форма-заготовка): сочинение или перевод текста. Учитель
+// пишет название и условия; ученик выполняет и жмёт «Отправить на проверку» —
+// работа уходит в папку «Домашка» преподавателя (аккаунт Li), тот вносит правки
+// в редакторе, оставляет комментарий и оценку и отсылает работу обратно.
+// Все работы хранятся в HomeworkSubmission (история в одной записи: текст
+// ученика + ревью преподавателя на одной странице).
+export interface AssignmentBlock extends BlockBase {
+  type: 'assignment'
+  /** 'essay' — сочинение, 'translation' — перевод текста (влияет только на подпись) */
+  kind: 'essay' | 'translation'
+  title: string
+  instructions: string
+}
+
 // Бесконечный тренажёр: экран выбора тем → бесконечный цикл вопросов
 // (авто-переход через 0.6–1 с, без кнопок «Проверить»/«Далее»),
 // фиксированная панель статистики внизу и «Завершить тренировку».
@@ -339,6 +376,8 @@ export type LessonBlock =
   | WordAssemblyBlock
   | TypingBlock
   | InfiniteDrillBlock
+  | GalinkiBlock
+  | AssignmentBlock
 
 // ── Задания шага (гейты «Дальше», очередь штрафных, серверная валидация) ──────
 
@@ -558,6 +597,12 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
         title: '',
         items: [{ id: newId('d'), sentence: '', correct: '', options: ['', '', ''], topic: '' }],
       }
+    case 'galinki':
+      // Слова заполняются редактором сразу при вставке (снимок слов юнита):
+      // фабрика не знает юнит — возвращает пустой список, наполнение в редакторе
+      return { id: newId('blk'), type: 'galinki', title: '', words: [] }
+    case 'assignment':
+      return { id: newId('blk'), type: 'assignment', kind: 'translation', title: '', instructions: '' }
   }
 }
 
@@ -769,6 +814,32 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
       })
       return { id, type: 'infinite_drill', title: str(b.title, 300), items }
     }
+    case 'galinki':
+      return {
+        id,
+        type: 'galinki',
+        title: str(b.title, 300),
+        words: arr(b.words, (w) => {
+          const word = obj(w)
+          if (!word) return null
+          return {
+            id: str(word.id, 60) || newId('g'),
+            term: str(word.term, 300),
+            translation: str(word.translation, 500),
+            transcription: str(word.transcription, 200),
+            imageUrl: str(word.imageUrl, 2000),
+            audioUrl: str(word.audioUrl, 2000),
+          }
+        }),
+      }
+    case 'assignment':
+      return {
+        id,
+        type: 'assignment',
+        kind: b.kind === 'essay' ? 'essay' : 'translation',
+        title: str(b.title, 300),
+        instructions: str(b.instructions, 4000),
+      }
     default:
       return null
   }
@@ -1209,6 +1280,8 @@ export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
   word_assembly: 'Сборка слова',
   typing: 'Ввод слова',
   infinite_drill: 'Тренажер',
+  galinki: 'ГалИНКИ',
+  assignment: 'Задание',
 }
 
 /** Короткая сводка состава шага для структуры: «Текст · Тест ×2» */

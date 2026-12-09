@@ -440,6 +440,41 @@ model FriendMessage {
   @@index([createdAt])
 }
 
+// Домашние задания: работа ученика из блока «Задание» юнита + ревью преподавателя.
+// История в ОДНОЙ записи: текст ученика и правки/комментарий/оценка учителя
+// показываются на одной странице («Домашка»). Связи с PlayerStats намеренно нет
+// (строки studentId/studentName): работы переживают удаление аккаунта — архив.
+// Одна запись на пару (блок задания, ученик): повторная сдача обновляет её же.
+// status: 'submitted' — ждёт проверки (бейдж у учителя); 'returned' — проверена,
+// отослана ученику (бейдж у ученика, пока он не откроет работу: studentReadAt).
+model HomeworkSubmission {
+  id               String    @id @default(cuid())
+  blockId          String // id блока assignment в Unit.content
+  unitId           String // юнит, из которого задание
+  unitTitle        String    @default("") // название юнита на момент сдачи
+  taskTitle        String    @default("") // название задания (снимок на момент сдачи)
+  taskInstructions String    @default("") // условия задания (снимок на момент сдачи)
+  kind             String    @default("translation") // 'essay' | 'translation'
+  studentId        String // playerId ученика
+  studentName      String    @default("")
+  studentAvatar    String    @default("")
+  studentText      String    @default("") // текст работы ученика
+  reviewHtml       String    @default("") // правки преподавателя (rich HTML с цветами/подчёркиваниями)
+  reviewComment    String    @default("") // комментарий преподавателя
+  grade            String    @default("") // оценка («5», «5+», «зачёт»…)
+  status           String    @default("submitted") // submitted | returned
+  submittedAt      DateTime  @default(now())
+  reviewedAt       DateTime?
+  studentReadAt    DateTime? // ученик открыл возвращённую работу — бейдж гаснет
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([blockId, studentId])
+  @@index([status])
+  @@index([studentId])
+  @@index([unitId])
+}
+
 // Надгробие удалённого контента (юнит/курс). god-редактор удаляет юниты НАМЕРЕННО,
 // но клиентские бэкапы контента (localStorage) и слияние копий БД не знают об этом
 // и при смене «эпохи» восстанавливали удалённое по старым id. Сверка с этой таблицей

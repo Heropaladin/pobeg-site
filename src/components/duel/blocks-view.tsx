@@ -28,12 +28,15 @@ import {
   typingAcceptedAnswers,
   typingAnswerable,
   typingIsCorrect,
+  type AssignmentBlock,
   type DrillItem,
+  type GalinkiBlock,
   type InfiniteDrillBlock,
   type InlineQuizQuestion,
   type TypingBlock,
   type WordAssemblyBlock,
 } from '@/lib/lesson-content'
+import { AssignmentBlockView, GalinkiBlockView } from './lesson-extra-blocks'
 import type { LessonProgressStore, PenaltyQueueItem, StoredStepProgress } from '@/lib/lesson-progress'
 import {
   blockBgClass,
@@ -619,7 +622,8 @@ function ContentQuizQuestionCard({
   /** Штрафной вопрос — показан после ошибки в обычном (иная плашка в шапке) */
   isPenalty: boolean
   onSolved: () => void
-  onWrong: () => void
+  /** Неверный ответ ученика — уходит в «Работу над ошибками» */
+  onWrong: (your: string) => void
 }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
@@ -639,7 +643,7 @@ function ContentQuizQuestionCard({
     if (quizOptionIsCorrect(question, opt)) onSolved()
     else {
       setWrongFlash(true)
-      onWrong()
+      onWrong(opt)
     }
   }
 
@@ -675,7 +679,7 @@ function ContentQuizQuestionCard({
       onSolved()
     } else {
       setWrongFlash(true)
-      onWrong()
+      onWrong(typed)
     }
   }
 
@@ -885,8 +889,9 @@ function ContentQuizView({
   rate: number
   solvedIds: Set<string>
   onQuestionSolved: (qId: string) => void
-  /** id ошибочного вопроса — шаг знает, какой штрафной/повтор запустить */
-  onWrong: (qId?: string) => void
+  /** Ошибочный вопрос + ответ ученика — шаг знает, какой штрафной/повтор запустить,
+   *  а «Работа над ошибками» получает запись об ошибке */
+  onWrong: (info?: { qId?: string; your?: string }) => void
 }) {
   // Незаполненные вопросы (учитель ещё не готовил) ученику не показываем
   const normal = useMemo(() => block.questions.filter(inlineQuestionAnswerable), [block.questions])
@@ -951,8 +956,8 @@ function ContentQuizView({
 
   // Ошибка в обычном вопросе → вставляем ещё не показанные штрафные сразу после него.
   // Ошибка в самом штрафном новых штрафных не порождает.
-  const handleWrong = (qId: string) => {
-    onWrong(qId)
+  const handleWrong = (qId: string, your: string) => {
+    onWrong({ qId, your })
     if (penalties.length === 0 || penaltyIdSet.has(qId)) return
     const fresh = penalties.map((p) => p.id).filter((id) => !insertedRef.current.has(id))
     if (!fresh.length) return
@@ -1778,7 +1783,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
 // решёнными считаются только ПОЛНОСТЬЮ завершённые задания, и после
 // перезагрузки страницы ученик продолжает ровно с того же места.
 
-const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'infinite_drill'])
+const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'infinite_drill', 'galinki', 'assignment'])
 
 function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
   const interactiveCount = blocks.filter((b) => INTERACTIVE_PAGE_TYPES.has(b.type)).length
@@ -1837,6 +1842,7 @@ export function LessonContentView({
   onComplete,
   onWrong,
   progress,
+  unitMeta,
 }: {
   blocks: LessonBlock[]
   speechLang: string
@@ -1845,7 +1851,13 @@ export function LessonContentView({
   onWrong?: () => void
   /** Персистентный прогресс шага (в превью редактора не передаётся) */
   progress?: StepProgressBinding
+  /** Юнит-владелец шага: ошибки заданий уходят в «Работу над ошибками» с его id */
+  unitMeta?: { id: string; title: string }
 }) {
+  const addWordMistake = usePlayer((s) => s.addWordMistake)
+  const markWordCorrect = usePlayer((s) => s.markWordCorrect)
+  const addQuizMistake = usePlayer((s) => s.addQuizMistake)
+  const markQuizCorrect = usePlayer((s) => s.markQuizCorrect)
   // ── Задания шага: обычные (базовый минимум) и штрафные (пул) ──
   const allTaskRefs = useMemo(() => interactiveBlockTasks(blocks), [blocks])
   const regularRefs = useMemo(() => allTaskRefs.filter((t) => !t.penalty), [allTaskRefs])
@@ -1975,8 +1987,36 @@ export function LessonContentView({
   // исправляет ответ в самой карточке (никаких повторов пройденного и отсчётов).
   // Ошибка в самом штрафном — та же схема.
   const handleWrong = useCallback(
-    (block: LessonBlock, failedQuestionId?: string) => {
+    (block: LessonBlock, failedQuestionId?: string, yourAnswer?: string) => {
       onWrong?.()
+      // ── «Работа над ошибками»: ошибка задания юнита попадает в список сразу.
+      // Дедуп на стороне store: 10 одинаковых ошибок — одна запись со счётчиком.
+      // Запись висит, пока ученик не ответит верно 3 раза подряд — тогда она
+      // уходит и из списка, и со счётчика ошибок юнита.
+      if (block.type === 'quiz') {
+        const pool = [...block.questions, ...block.penaltyQuestions]
+        const q = failedQuestionId ? pool.find((x) => x.id === failedQuestionId) : undefined
+        if (q && q.text.trim()) {
+          addQuizMistake({
+            prompt: q.text,
+            correct: q.correctAnswer,
+            your: yourAnswer,
+            topic: q.type === 'input' ? 'Перевод' : 'Выбор варианта',
+            unitId: unitMeta?.id,
+            unitTitle: unitMeta?.title,
+          })
+        }
+      } else if (block.type === 'word_assembly' || block.type === 'typing') {
+        // Сборка/ввод слова — это ошибка СЛОВА: та же запись, что и в тесте слов
+        if (block.word.trim()) {
+          addWordMistake({
+            term: block.word,
+            translation: block.hint,
+            unitId: unitMeta?.id,
+            unitTitle: unitMeta?.title,
+          })
+        }
+      }
       const ref = allTaskRefs.find((t) => t.blockId === block.id)
       if (!ref) return // задание удалено учителем — реагировать не на что
       // Инлайн-штрафные вопросы блока (block.penaltyQuestions) разбирает сам блок:
@@ -1998,7 +2038,7 @@ export function LessonContentView({
         ...q,
       ])
     },
-    [allTaskRefs, penaltyRefs, penaltyDoneSet, activeQueue, taskDone, onWrong],
+    [allTaskRefs, penaltyRefs, penaltyDoneSet, activeQueue, taskDone, onWrong, addQuizMistake, addWordMistake, markQuizCorrect, markWordCorrect, unitMeta],
   )
 
   // ── Персистентность: после каждого события шаг уезжает на сервер ──
@@ -2051,8 +2091,13 @@ export function LessonContentView({
                 .filter((q) => taskDone[q.id])
                 .map((q) => q.id),
             )}
-            onQuestionSolved={(qId) => setTaskDone((prev) => ({ ...prev, [qId]: true }))}
-            onWrong={(qId) => handleWrong(block, qId)}
+            onQuestionSolved={(qId) => {
+              setTaskDone((prev) => ({ ...prev, [qId]: true }))
+              // Верный ответ — стрик «работы над ошибками» +1 (3 подряд → вопрос исправлен)
+              const q = [...(block as QuizLessonBlock).questions, ...(block as QuizLessonBlock).penaltyQuestions].find((x) => x.id === qId)
+              if (q?.text.trim()) markQuizCorrect(q.text)
+            }}
+            onWrong={({ qId, your }) => handleWrong(block, qId, your)}
           />
         )
       case 'text':
@@ -2073,9 +2118,11 @@ export function LessonContentView({
             lang={speechLang}
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
-            onSolvedChange={(value) =>
+            onSolvedChange={(value) => {
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
-            }
+              // Слово собрано верно — стрик «работы над ошибками» +1
+              if (value && (block as WordAssemblyBlock).word.trim()) markWordCorrect((block as WordAssemblyBlock).word)
+            }}
             onWrong={() => handleWrong(block)}
           />
         )
@@ -2087,14 +2134,20 @@ export function LessonContentView({
             lang={speechLang}
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
-            onSolvedChange={(value) =>
+            onSolvedChange={(value) => {
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
-            }
+              // Слово введено верно — стрик «работы над ошибками» +1
+              if (value && (block as TypingBlock).word.trim()) markWordCorrect((block as TypingBlock).word)
+            }}
             onWrong={() => handleWrong(block)}
           />
         )
       case 'infinite_drill':
         return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
+      case 'galinki':
+        return <GalinkiBlockView key={block.id} block={block as GalinkiBlock} lang={speechLang} unitMeta={unitMeta} />
+      case 'assignment':
+        return <AssignmentBlockView key={block.id} block={block as AssignmentBlock} unitMeta={unitMeta} />
       default:
         return null
     }
@@ -2236,6 +2289,8 @@ export function StepBlocksView(props: {
   onWrong?: () => void
   /** Персистентный прогресс шага (только для формата «эталона Gemini») */
   progress?: StepProgressBinding
+  /** Юнит-владелец шага: ошибки заданий уходят в «Работу над ошибками» */
+  unitMeta?: { id: string; title: string }
 }) {
   const isGemini =
     Boolean(props.body) &&
@@ -2252,6 +2307,7 @@ export function StepBlocksView(props: {
         onComplete={props.onComplete}
         onWrong={props.onWrong}
         progress={props.progress}
+        unitMeta={props.unitMeta}
       />
     )
   }

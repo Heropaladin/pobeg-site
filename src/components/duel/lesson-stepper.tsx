@@ -572,6 +572,7 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
         transcription: q.transcription,
         example: q.example,
         unitId: unit.id,
+        unitTitle: unit.title,
       })
       applyPenalty(q)
     }
@@ -840,12 +841,18 @@ interface LessonQuizProps {
   // Пул похожих вопросов юнита (для пенальти за ошибку)
   similarPool?: QuizQuestion[]
   onFinish: (correct: number, total: number, wrong: number) => void
+  /** Юнит-владелец: ошибки уходят в «Работу над ошибками» с его id */
+  unitMeta?: { id: string; title: string }
 }
 
-function LessonQuiz({ questions, intro, similarPool, onFinish }: LessonQuizProps) {
+function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: LessonQuizProps) {
   const settings = usePlayer((s) => s.settings)
   const addMistakes = usePlayer((s) => s.addMistakes)
   const clearMistake = usePlayer((s) => s.clearMistake)
+  // «Работа над ошибками»: ошибка вопроса юнита — запись с дедупом (одинаковый
+  // вопрос 10 раз = одна запись со счётчиком), 3 верных подряд — исправлен
+  const addQuizMistake = usePlayer((s) => s.addQuizMistake)
+  const markQuizCorrect = usePlayer((s) => s.markQuizCorrect)
   // Очередь — state: за ошибку в неё дописываются похожие вопросы
   const [queue, setQueue] = useState<QuizQuestion[]>(questions)
   const [index, setIndex] = useState(0)
@@ -892,9 +899,18 @@ function LessonQuiz({ questions, intro, similarPool, onFinish }: LessonQuizProps
     if (isCorrect) {
       setCorrectCount((c) => c + 1)
       clearMistake(q.id)
+      markQuizCorrect(q.prompt)
     } else {
       setWrongCount((w) => w + 1)
       addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+      addQuizMistake({
+        prompt: q.prompt,
+        correct: q.correctAnswer ?? '',
+        your: answer,
+        topic: q.topic,
+        unitId: unitMeta?.id,
+        unitTitle: unitMeta?.title,
+      })
       // Пенальти: в конец очереди добавляются похожие вопросы
       appendSimilar(q)
     }
@@ -1126,12 +1142,17 @@ interface AdaptiveQuizProps {
   speechLang: string
   speechRate: number
   onFinish: (correct: number, total: number, wrong: number) => void
+  /** Юнит-владелец: ошибки уходят в «Работу над ошибками» с его id */
+  unitMeta?: { id: string; title: string }
 }
 
-function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish }: AdaptiveQuizProps) {
+function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish, unitMeta }: AdaptiveQuizProps) {
   const settings = usePlayer((s) => s.settings)
   const addMistakes = usePlayer((s) => s.addMistakes)
   const clearMistake = usePlayer((s) => s.clearMistake)
+  // «Работа над ошибками»: дедуп по вопросу, 3 верных подряд — исправлен
+  const addQuizMistake = usePlayer((s) => s.addQuizMistake)
+  const markQuizCorrect = usePlayer((s) => s.markQuizCorrect)
   const [roundNumber, setRoundNumber] = useState(1)
   const [queue, setQueue] = useState<QuizQuestion[]>(() => buildRound(questions, [], new Set(), new Set(), batchSize))
   const [index, setIndex] = useState(0)
@@ -1170,9 +1191,18 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
       setRoundCorrect((n) => n + 1)
       correctEver.current.add(q.id)
       clearMistake(q.id)
+      markQuizCorrect(q.prompt)
     } else {
       setRoundWrong((n) => n + 1)
       addMistakes([{ qid: q.id, prompt: q.prompt, correct: q.correctAnswer ?? '', your: answer, topic: q.topic, at: Date.now() }])
+      addQuizMistake({
+        prompt: q.prompt,
+        correct: q.correctAnswer ?? '',
+        your: answer,
+        topic: q.topic,
+        unitId: unitMeta?.id,
+        unitTitle: unitMeta?.title,
+      })
       if (q.ruleTag) setWrongTags((tags) => (tags.includes(q.ruleTag!) ? tags : [...tags, q.ruleTag!]))
     }
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
@@ -2980,6 +3010,8 @@ export function LessonStepper({
                   body={step.body}
                   speechLang={speechLang}
                   speechRate={speechRate}
+                  // Юнит-владелец: ошибки заданий уходят в «Работу над ошибками» с его id
+                  unitMeta={{ id: unit.id, title: unit.title }}
                   // Персистентный прогресс шага: решённые задания и очередь
                   // штрафных живут на сервере — перезагрузка не сбрасывает
                   progress={{
@@ -3020,6 +3052,7 @@ export function LessonStepper({
                     intro={quizBody.intro}
                     speechLang={speechLang}
                     speechRate={speechRate}
+                    unitMeta={{ id: unit.id, title: unit.title }}
                     onFinish={(correct, total, wrong) => {
                       setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                       markCompleted(current)
@@ -3031,6 +3064,7 @@ export function LessonStepper({
                     key={step.id}
                     questions={quizQuestions}
                     intro={quizBody?.intro}
+                    unitMeta={{ id: unit.id, title: unit.title }}
                     // Пул похожих вопросов юнита — для пенальти «+5 похожих» за ошибку
                     similarPool={unit.questions.map(toQuizQuestion)}
                     onFinish={(correct, total, wrong) => {

@@ -92,8 +92,37 @@ export interface DeckTrainItemDto {
   imageUrl: string
 }
 
-// URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков)
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import)/
+// ─── Домашние задания: работа ученика + ревью преподавателя ──────────────────────
+// История в ОДНОЙ записи: текст ученика (studentText) + правки/комментарий/
+// оценка учителя (reviewHtml/reviewComment/grade) показываются на одной странице.
+// status: 'submitted' — ждёт проверки; 'returned' — проверена и отослана ученику.
+export interface HomeworkSubmissionDto {
+  id: string
+  blockId: string
+  unitId: string
+  unitTitle: string
+  taskTitle: string
+  taskInstructions: string
+  kind: 'essay' | 'translation'
+  studentId: string
+  studentName: string
+  studentAvatar: string
+  studentText: string
+  reviewHtml: string
+  reviewComment: string
+  grade: string
+  status: 'submitted' | 'returned'
+  submittedAt: string
+  reviewedAt: string | null
+  studentReadAt: string | null
+  updatedAt: string
+}
+
+// URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков).
+// homework — здесь потому, что ОТПРАВКА РЕВЬЮ (/api/homework/review) закрыта
+// god-режимом: учётные данные Li прикладываются автоматически, сервер сверяет
+// пароль. Сабмит ученика заголовки не проверяет — лишние заголовки безвредны.
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import|homework)/
 
 // ─── Пуш аватара только при изменении ────────────────────────────────────────
 // Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
@@ -318,6 +347,52 @@ export const api = {
     json<{ deck: { id: string; name: string; language: string }; items: DeckTrainItemDto[]; pool: { id: string; translation: string }[] }>(
       `/api/decks/${encodeURIComponent(deckId)}/train?playerId=${encodeURIComponent(playerId)}`,
     ),
+
+  // ─── Домашние задания (Homework) ─────────────────────────────────────────────
+
+  // Сдача работы из блока «Задание» в уроке: текст ученика уезжает в папку
+  // «Домашка» преподавателя (аккаунт Li). Одна запись на пару (блок, ученик) —
+  // повторная сдача обновляет ту же запись (история в одном месте).
+  submitHomework: (data: {
+    playerId: string
+    studentName?: string
+    studentAvatar?: string
+    blockId: string
+    unitId: string
+    unitTitle?: string
+    taskTitle: string
+    taskInstructions?: string
+    kind?: string
+    text: string
+  }) => json<{ submission: HomeworkSubmissionDto }>('/api/homework', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Список работ: ученику — свои; учителю (аккаунт Li) — все присланные.
+  // counts — счётчики для бейджа значка «Домашка».
+  getHomework: (playerId: string) =>
+    json<{ mode: 'teacher' | 'student'; submissions: HomeworkSubmissionDto[]; counts: { pendingTeacher: number; newStudent: number } }>(
+      `/api/homework?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  // Лёгкий бейдж для поллинга значка (раз в ~15с, вместе с друзьями)
+  getHomeworkBadge: (playerId: string) =>
+    json<{ pendingTeacher: number; newStudent: number; isTeacher: boolean }>(
+      `/api/homework/badge?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  // Работа конкретного ученика по блоку задания (для формы в уроке)
+  getHomeworkByBlock: (blockId: string, playerId: string) =>
+    json<{ submission: HomeworkSubmissionDto | null }>(
+      `/api/homework/by-block?blockId=${encodeURIComponent(blockId)}&playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  // Ревью преподавателя: правки в тексте (rich HTML), комментарий, оценка.
+  // Сервер требует god-права (заголовки прикладываются сами) — ревьюит только Li.
+  reviewHomework: (data: { submissionId: string; reviewHtml: string; reviewComment?: string; grade?: string }) =>
+    json<{ submission: HomeworkSubmissionDto }>('/api/homework/review', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Ученик открыл возвращённую работу — бейдж гаснет
+  markHomeworkRead: (submissionId: string, playerId: string) =>
+    json<{ ok: boolean }>('/api/homework/read', { method: 'POST', body: JSON.stringify({ submissionId, playerId }) }),
 
   updateVocabularyWord: (
     id: string,

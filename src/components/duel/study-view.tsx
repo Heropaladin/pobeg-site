@@ -107,6 +107,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   // ── Прогресс по юнитам (пройден / ошибки / слова 43/72) + работа над ошибками ──
   const playerId = usePlayer((s) => s.profile.id)
   const wordMistakesCount = usePlayer((s) => s.wordMistakes.length)
+  const quizMistakesCount = usePlayer((s) => s.quizMistakes.length)
+  // Живые ошибки юнитов: списки «работы над ошибками» сами знают юнит каждой
+  // записи — исправил (3 верных подряд) → запись ушла и счётчик юнита уменьшился
+  const wordMistakes = usePlayer((s) => s.wordMistakes)
+  const quizMistakes = usePlayer((s) => s.quizMistakes)
   const [unitProgress, setUnitProgress] = useState<Record<string, UnitProgressInfo>>({})
   const [mistakesOpen, setMistakesOpen] = useState(false)
 
@@ -443,20 +448,20 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         language={langFromSpeechLang(course.speechLang)}
       />
 
-      {/* Работа над ошибками: слова, в которых были ошибки в тестах слов.
-          Можно потренировать или скачать колодой для Anki (запрос игрока). */}
+      {/* Работа над ошибками: слова И задания юнитов, в которых были ошибки.
+          Записи висят, пока не исправлены (3 верных подряд); дедуп по ошибке. */}
       <button
         onClick={() => setMistakesOpen(true)}
         className={`mb-4 flex w-full items-center gap-3 rounded-3xl border p-4 text-left shadow-sm transition ${
-          wordMistakesCount > 0
+          wordMistakesCount + quizMistakesCount > 0
             ? 'border-orange-200 bg-orange-50/60 hover:border-orange-300 hover:bg-orange-50'
             : 'border-gray-100 bg-gray-50/60 opacity-80'
         }`}
-        aria-label="Открыть работу над ошибками по словам"
+        aria-label="Открыть работу над ошибками"
       >
         <span
           className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white ${
-            wordMistakesCount > 0 ? 'bg-orange-500' : 'bg-gray-300'
+            wordMistakesCount + quizMistakesCount > 0 ? 'bg-orange-500' : 'bg-gray-300'
           }`}
           aria-hidden
         >
@@ -464,12 +469,14 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         </span>
         <span className="min-w-0 flex-1">
           <span className="block font-black text-gray-900">
-            {wordMistakesCount > 0 ? `Работа над ошибками — ${wordMistakesCount} ${pluralRu(wordMistakesCount, ['слово', 'слова', 'слов'])}` : 'Работа над ошибками — пока пусто'}
+            {wordMistakesCount + quizMistakesCount > 0
+              ? `Работа над ошибками — ${wordMistakesCount + quizMistakesCount} ${pluralRu(wordMistakesCount + quizMistakesCount, ['ошибка', 'ошибки', 'ошибок'])}`
+              : 'Работа над ошибками — пока пусто'}
           </span>
           <span className="block text-xs font-semibold text-gray-500">
-            {wordMistakesCount > 0
-              ? 'Потренируй слова, в которых ошибся, или скачай колоду для Anki'
-              : 'Ошибёшься в тесте слов — слово появится здесь, пока не ответишь верно 3 раза подряд'}
+            {wordMistakesCount + quizMistakesCount > 0
+              ? `Слова: ${wordMistakesCount} · Задания: ${quizMistakesCount} · потренируй или скачай колоду для Anki`
+              : 'Ошибёшься в юните — ошибка появится здесь и будет висеть, пока не ответишь верно 3 раза подряд'}
           </span>
         </span>
       </button>
@@ -481,6 +488,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           // в маленькой строке статистики: ошибки красным, слова — зелёные/жёлтые/серые
           const prog = unitProgress[u.id]
           const completed = prog?.completed ?? false
+          // Живые ошибки юнита: записи «работы над ошибками» этого юнита (слова +
+          // задания). Исправил ошибку (3 верных подряд) — она ушла из списка и
+          // счётчик уменьшился; дубли одной ошибки — одна запись со счётчиком
+          const unitActiveErrors =
+            wordMistakes.filter((m) => m.unitId === u.id).length + quizMistakes.filter((m) => m.unitId === u.id).length
           return (
             <div
               key={u.id}
@@ -507,9 +519,9 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                       ошибки — красным, слова X/Y — зелёные (все) / жёлтые (частично) / серые (ноль) */}
                   {prog && (
                     <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-bold">
-                      {prog.totalErrors > 0 && (
-                        <span className="text-red-500" title="Суммарные ошибки за все прохождения урока">
-                          ошибки: {prog.totalErrors}
+                      {unitActiveErrors > 0 && (
+                        <span className="text-red-500" title="Нерешённые ошибки юнита: висят в «Работе над ошибками», пока не ответишь верно 3 раза подряд">
+                          ошибки: {unitActiveErrors}
                         </span>
                       )}
                       {u.wordsCount > 0 && (

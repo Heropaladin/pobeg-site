@@ -13,6 +13,7 @@ import { ProfileView } from './profile-view'
 import { LeaderboardView } from './leaderboard-view'
 import { SettingsView } from './settings-view'
 import { FriendsPanel, useFriendsBadge } from './friends-panel'
+import { HomeworkView } from './homework-view'
 import { GameLogo } from './game-logo'
 import { DictionaryView } from './dictionary-view'
 import { warmUpVoices } from '@/lib/speech'
@@ -21,6 +22,7 @@ import { usePlayer, applyServerStats } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { initXpSync } from '@/lib/xp-sync'
+import { useHomeworkBadge } from '@/lib/homework-badge'
 import { XpSyncBanner } from './xp-sync-banner'
 import { api } from '@/lib/api'
 import { syncGodAutoEnable } from '@/lib/god-mode'
@@ -76,6 +78,10 @@ export default function App() {
   // Глобальный полл (15с): лампочка онлайна друзей, входящие заявки (тост + бейдж),
   // непрочитанные чаты — всё в одном ответе /api/player/friends
   const friendsBadge = useFriendsBadge(profileId)
+  // Бейдж «Домашки» (15с): учитель — работы, ждущие проверки; ученик — новые
+  // ревью. Звук уведомления — при заходе, если работы ждут, и при новых в онлайне
+  const homeworkBadge = useHomeworkBadge(profileId)
+  const homeworkBadgeCount = homeworkBadge.isTeacher ? homeworkBadge.pendingTeacher : homeworkBadge.newStudent
 
   // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
   useFrogStatusPoll()
@@ -302,6 +308,7 @@ export default function App() {
               />
             )}
             {tab === 'galinki' && <DecksView />}
+            {tab === 'homework' && <HomeworkView />}
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
             {tab === 'broccoli' && <BroccoliView onBusyChange={onBroccoliBusyChange} />}
@@ -325,6 +332,7 @@ export default function App() {
           friendsOnline={friendsBadge.online}
           friendRequests={friendsBadge.requests}
           jopaOnline={friendsBadge.jopaOnline}
+          homeworkBadge={homeworkBadgeCount}
         />
       )}
       {/* Панель «знакомы?» — плавающая над панелью задач (кроме режима игры во весь экран) */}

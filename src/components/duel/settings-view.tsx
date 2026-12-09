@@ -48,7 +48,7 @@ export interface SettingsViewProps {
 }
 
 // Порядок строк в карточке «Панель задач» (как на самой панели)
-const NAV_ROW_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'top', 'profile', 'friends']
+const NAV_ROW_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'homework', 'top', 'profile', 'friends']
 
 // Быстрые значки для кнопок панели (можно вписать и любой свой эмодзи)
 const NAV_EMOJI_CHOICES = ['⚔️', '🥕', '🐇', '⚡', '🎓', '🏆', '👤', '🐸', '🥦', '🎮', '📖', '✨', '🔥', '🧠', '🌍', '⚙️']
@@ -578,6 +578,15 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
             <div className="text-xs text-gray-400">Мягкий «динь-дон» о новом сообщении или заявке в друзья</div>
           </div>
           <Switch checked={settings.msgSound} onCheckedChange={(v) => updateSettings({ msgSound: v })} />
+        </div>
+
+        {/* Уведомления о домашних заданиях — отдельная мелодия, не путается с сообщениями */}
+        <div className="flex items-center justify-between rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+          <div>
+            <div className="font-black text-gray-900">📒 Звук домашних заданий</div>
+            <div className="text-xs text-gray-400">Бодрый «пим-пим-пииим»: работа пришла на проверку / вернулась с ревью (при входе и в онлайне)</div>
+          </div>
+          <Switch checked={settings.homeworkSound} onCheckedChange={(v) => updateSettings({ homeworkSound: v })} />
         </div>
 
         {/* Озвучка */}

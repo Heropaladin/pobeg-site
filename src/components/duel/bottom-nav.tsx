@@ -5,12 +5,14 @@ import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
 import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
 import { Settings } from 'lucide-react'
 
-export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings'
+export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings' | 'homework'
 
 // Порядок обычных кнопок на панели задач. «Настройки» всегда в конце (скрывать
 // нельзя — иначе в настройки не попасть), а пилюля «знакомы?» стоит СПРАВА ОТ
 // Настроек, как просил игрок, и открывает панель друзей.
-const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'top', 'profile']
+// «Домашка» — папка домашних заданий: у учеников свои работы и ревью, у учителя
+// (Li) — присланные на проверку. Значок есть у ВСЕХ пользователей.
+const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'homework', 'top', 'profile']
 
 // ─── Живой значок «Побега» на панели задач ────────────────────────────────────
 // Не кормил(а) — таймер до прихода Оли; покормил(а) — сытая жаба; съели — надгробие.
@@ -56,13 +58,14 @@ interface BottomNavProps {
   friendsOnline: number // сколько друзей онлайн — лампочка на пилюле «знакомы?»
   friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
   jopaOnline: number // сколько из списка «Жопа» онлайн — значок пилюли становится ЖОПА-бейджем
+  homeworkBadge: number // работы: ждут проверки у учителя / новые ревью у ученика — красный бейдж на «Домашке»
 }
 
 // ─── Нижняя навигация ─────────────────────────────────────────────────────────
 // Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
 // а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
 // вне зоны скролла — видна всегда, как просил игрок.
-export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline }: BottomNavProps) {
+export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline, homeworkBadge }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
   const items = NAV_ORDER.filter((id) => navButtons[id]?.visible !== false).map((id) => ({
@@ -83,6 +86,9 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
           {items.map(({ id, label, icon }) => {
             const isActive = active === id
             const isFrog = id === 'frog'
+            // «Домашка»: красный бейдж с числом работ (учитель — ждут проверки,
+            // ученик — новые ревью). Значок есть у всех, бейдж только когда есть что смотреть
+            const badgeCount = id === 'homework' ? homeworkBadge : 0
             return (
               <button
                 key={id}
@@ -97,6 +103,11 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
                   {isFrog ? <FrogNavIcon /> : icon}
                 </span>
                 <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">{label}</span>
+                {badgeCount > 0 && (
+                  <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
+                    {badgeCount > 99 ? '99+' : badgeCount}
+                  </span>
+                )}
               </button>
             )
           })}

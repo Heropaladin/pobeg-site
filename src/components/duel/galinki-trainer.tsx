@@ -148,7 +148,36 @@ interface FlashState {
   timedOut: boolean
 }
 
-export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; playerId: string; onExit: () => void }) {
+export interface GalinkiInlineSource {
+  name: string
+  language: string
+  items: DeckTrainItemDto[]
+  /** Пул дистракторов (пусто — соберём из переводов items) */
+  pool?: { id: string; translation: string }[]
+}
+
+export function GalinkiTrainer({
+  deckId,
+  playerId,
+  onExit,
+  inline,
+  onWrongWord,
+  onCorrectWord,
+}: {
+  deckId: string
+  playerId: string
+  onExit?: () => void
+  /**
+   * Встроенный режим (блок юнита): слова заданы списком, серверных колод нет.
+   * SRS-прогресс хранится локально (IndexedDB по deckId) — слова тренажёра
+   * помнят свои уровни между запусками урока.
+   */
+  inline?: GalinkiInlineSource
+  /** Ошибённое слово (SRS «again») — в блоке юнита уходит в «Работу над ошибками» */
+  onWrongWord?: (word: string, translation: string) => void
+  /** Верно отвеченное слово — стрик «работы над ошибками» +1 */
+  onCorrectWord?: (word: string) => void
+}) {
   const [phase, setPhase] = useState<'loading' | 'playing' | 'error'>('loading')
   const [error, setError] = useState('')
   const [deckName, setDeckName] = useState('')
@@ -171,7 +200,34 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
   const audioCurrentRef = useRef<HTMLAudioElement | null>(null)
 
   // ── Загрузка колоды: сервер → IndexedDB; без сети играем из кэша ──
+  // Встроенный режим (inline): слова приходят списком от блока юнита, сервер не
+  // вызывается вовсе; SRS-поля дополняются из локального снапшота ( IndexedDB),
+  // чтобы прогресс слов переживал перезагрузки урока.
+  const inlineKey = inline ? inline.items.map((i) => i.id).join(',') : ''
   useEffect(() => {
+    if (inline) {
+      let alive = true
+      void (async () => {
+        const snap = await loadDeckSnapshot(deckId)
+        const byId = new Map((snap?.items ?? []).map((i) => [i.id, i]))
+        const now = Date.now()
+        // Слова блока + сохранённые SRS-поля; слова, выпавшие из блока, дропаем
+        const merged: TrainItem[] = inline.items.map((i) => {
+          const old = byId.get(i.id)
+          return old ? { ...i, masteryLevel: old.masteryLevel || 1, levelProgress: old.levelProgress || 0, srsInterval: old.srsInterval || 0, srsDue: old.srsDue || now } : i
+        })
+        if (!alive) return
+        setDeckName(inline.name)
+        setLanguage(inline.language)
+        setItems(merged)
+        setPool(inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })))
+        await saveDeckSnapshot({ deckId, name: inline.name, language: inline.language, fetchedAt: Date.now(), items: merged, pool: inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })) })
+        setPhase('playing')
+      })()
+      return () => {
+        alive = false
+      }
+    }
     let alive = true
     void (async () => {
       try {
@@ -211,7 +267,9 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
     return () => {
       alive = false
     }
-  }, [deckId, playerId])
+    // inlineKey вместо объекта inline: пересоздание списка слов на каждом рендере
+    // не перезапускает загрузку (перегенерация snapshot'а блока — не повод)
+  }, [deckId, playerId, inlineKey])
 
   // ── Тик 0.5 сек: слова с подошедшим сроком возвращаются в очередь ──
   useEffect(() => {
@@ -272,14 +330,19 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
         Date.now(),
         lapseDrop,
       )
-      // Оптимистичное обновление локального состояния + кэш + сервер в фоне
+      // Оптимистичное обновление локального состояния + кэш; сервер в фоне —
+      // только в обычном режиме колод (встроенный тренажёр юнита живёт локально)
       setItems((prev) => prev.map((i) => (i.id === current.id ? { ...i, ...updated } : i)))
       void patchDeckSnapshotItem(deckId, current.id, updated)
-      api
-        .answerDeckItem(deckId, playerId, current.id, rating, lapseDrop)
-        .catch(() => {
-          /* фон: сеть моргнула — серверная правда подтянется при следующем запуске */
-        })
+      if (rating === 'again') onWrongWord?.(current.word, current.translation)
+      else onCorrectWord?.(current.word)
+      if (!inline) {
+        api
+          .answerDeckItem(deckId, playerId, current.id, rating, lapseDrop)
+          .catch(() => {
+            /* фон: сеть моргнула — серверная правда подтянется при следующем запуске */
+          })
+      }
       setAnswered((a) => a + 1)
       if (rating === 'again') setAgainCount((c) => c + 1)
 
@@ -422,9 +485,11 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
     return (
       <div className="mx-auto w-full max-w-md px-4 py-16 text-center">
         <p className="rounded-2xl bg-rose-50 p-4 text-sm font-bold text-rose-500">{error}</p>
-        <Button onClick={onExit} variant="outline" className="mt-4 rounded-full">
-          <ArrowLeft className="h-4 w-4" /> К колоде
-        </Button>
+        {onExit && (
+          <Button onClick={onExit} variant="outline" className="mt-4 rounded-full">
+            <ArrowLeft className="h-4 w-4" /> К колоде
+          </Button>
+        )}
       </div>
     )
   }
@@ -448,11 +513,13 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
 
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-8">
-      {/* Шапка: выход, название, осталось */}
+      {/* Шапка: выход, название, осталось (встроенный режим — без кнопки выхода) */}
       <header className="mb-3 flex items-center gap-3">
-        <Button size="icon" variant="outline" onClick={onExit} aria-label="Выйти из тренировки" className="h-10 w-10 shrink-0 rounded-full">
-          <ArrowLeft className="h-4 w-4" />
-        </Button>
+        {onExit && (
+          <Button size="icon" variant="outline" onClick={onExit} aria-label="Выйти из тренировки" className="h-10 w-10 shrink-0 rounded-full">
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+        )}
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-base font-black text-gray-900">{deckName || 'ГалИНКИ'}</h1>
           <p className="truncate text-[11px] font-semibold text-gray-400">
@@ -492,9 +559,11 @@ export function GalinkiTrainer({ deckId, playerId, onExit }: { deckId: string; p
               Следующее слово {dueLabel(nextDueMs, now)}
             </p>
           )}
-          <Button onClick={onExit} className="mt-6 h-12 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]">
-            Вернуться к колоде
-          </Button>
+          {onExit && (
+            <Button onClick={onExit} className="mt-6 h-12 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]">
+              Вернуться к колоде
+            </Button>
+          )}
         </div>
       ) : (
         <>

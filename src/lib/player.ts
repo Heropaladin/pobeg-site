@@ -45,6 +45,7 @@ export interface Profile {
 export interface Settings {
   sound: boolean
   msgSound: boolean // звонкое уведомление о новых сообщениях/заявках (отдельно от игровых звуков)
+  homeworkSound: boolean // отдельный звук «домашних заданий» (отличается от сообщения)
   speechRate: number
   soloTimer: number // 0 — без таймера
   duelQuestions: number
@@ -58,7 +59,7 @@ export interface Settings {
 // «показывать», клик по строке — сразу открывает раздел, а через «Редактировать»
 // можно переименовать кнопку и поставить свой значок (эмодзи). «Настройки» всегда
 // на месте — иначе в панель больше не попасть.
-export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'friends'
+export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'friends' | 'homework'
 
 export interface NavButtonSetting {
   visible: boolean
@@ -78,6 +79,9 @@ export const DEFAULT_NAV_BUTTONS: Record<NavButtonId, NavButtonSetting> = {
   profile: { visible: true, label: 'Профиль', icon: '👤' },
   // «знакомы?» — кнопка панели друзей (лягушка из концепт-арта), стоит справа от Настроек
   friends: { visible: true, label: 'знакомы?', icon: '🐸' },
+  // «Домашка» — папка домашних заданий: ученики видят свои работы и ревью
+  // преподавателя, учитель (Li) — присланные на проверку работы
+  homework: { visible: true, label: 'Домашка', icon: '📒' },
 }
 
 // Сохранённые настройки создания дуэли (курс, юниты, кол-во вопросов, время, раскладка, ставка)
@@ -100,6 +104,38 @@ export interface MistakeEntry {
   at: number
 }
 
+// Ошибённый ВОПРОС юнита (тест/перевод в заданиях): попадает в «Работу над
+// ошибками» сразу при ошибке. Дедуп по тексту вопроса: 10 одинаковых ошибок —
+// одна запись со счётчиком. Уходит после 3 верных ответов подряд (в уроке или
+// в тренировке «работы над ошибками») — тогда исчезает и из юнита.
+export interface QuizMistakeEntry {
+  key: string // нормализованный текст вопроса — уникальный ключ записи
+  prompt: string // текст вопроса
+  correct: string // правильный ответ (варианты через «|»)
+  your: string // последний неверный ответ ученика
+  topic: string
+  unitId?: string
+  unitTitle?: string
+  wrongCount: number // сколько раз ошиблись (всего)
+  streak: number // верных ответов подряд; 3 → вопрос покидает список
+  updatedAt: number
+}
+
+// Сколько верных ответов подряд нужно, чтобы ошибённый ВОПРОС покинул список
+export const QUIZ_MISTAKE_CLEAR_STREAK = 3
+
+// Нормализованный ключ ошибки вопроса: регистр/пунктуация/пробелы не важны —
+// правки формулировки учителем не плодят дубли, а «вопрос 1, ошибённый 10 раз» —
+// это ОДНА запись
+export function quizMistakeKey(prompt: string): string {
+  return prompt
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?…]+$/, '')
+}
+
 // Ошибённое СЛОВО из теста слов (Анки-механика): попадает в «Работу над ошибками»
 // сразу при ошибке и независимо от того, верно ли отвечен повтор. Слово уходит
 // из списка, когда игрок отвечает на него верно 3 раза подряд (в любом тесте).
@@ -111,6 +147,7 @@ export interface WordMistakeEntry {
   wrongCount: number // сколько раз ошиблись (всего)
   streak: number // верных ответов подряд; 3 → слово покидает список
   unitId?: string
+  unitTitle?: string
   updatedAt: number
 }
 
@@ -208,6 +245,7 @@ interface PlayerState {
   history: MatchHistoryEntry[]
   mistakes: MistakeEntry[]
   wordMistakes: WordMistakeEntry[]
+  quizMistakes: QuizMistakeEntry[]
   updateProfile: (patch: Partial<Profile>) => void
   updateSettings: (patch: Partial<Settings>) => void
   resetProfileFresh: () => void
@@ -217,9 +255,13 @@ interface PlayerState {
   resetProgress: () => void
   addHistory: (entry: MatchHistoryEntry) => void
   addMistakes: (entries: MistakeEntry[]) => void
-  addWordMistake: (entry: { term: string; translation: string; transcription?: string; example?: string; unitId?: string }) => void
+  addWordMistake: (entry: { term: string; translation: string; transcription?: string; example?: string; unitId?: string; unitTitle?: string }) => void
   markWordCorrect: (term: string) => void
   removeWordMistake: (term: string) => void
+  // Ошибённый ВОПРОС юнита: дедуп по тексту, 3 верных подряд — вопрос уходит
+  addQuizMistake: (entry: { prompt: string; correct: string; your?: string; topic?: string; unitId?: string; unitTitle?: string }) => void
+  markQuizCorrect: (prompt: string) => void
+  removeQuizMistake: (key: string) => void
   clearMistake: (qid: string) => void
   clearHistory: () => void
 }
@@ -266,6 +308,7 @@ const DEFAULT_PROFILE: Profile = {
 const DEFAULT_SETTINGS: Settings = {
   sound: true,
   msgSound: true,
+  homeworkSound: true,
   speechRate: 0.85,
   soloTimer: 25,
   duelQuestions: 20,
@@ -284,6 +327,7 @@ export const usePlayer = create<PlayerState>()(
       history: [],
       mistakes: [],
       wordMistakes: [],
+      quizMistakes: [],
       updateProfile: (patch) => set((s) => ({ profile: { ...s.profile, ...patch } })),
       updateSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
       addXp: (n) => set((s) => ({ profile: { ...s.profile, xp: Math.max(0, s.profile.xp + n), totalXp: Math.max(0, s.profile.totalXp + n) } })),
@@ -326,6 +370,7 @@ export const usePlayer = create<PlayerState>()(
           history: [],
           mistakes: [],
           wordMistakes: [],
+          quizMistakes: [],
           settings: s.settings,
         })),
       addHistory: (entry) =>
@@ -338,6 +383,61 @@ export const usePlayer = create<PlayerState>()(
           return { mistakes: list }
         }),
       clearMistake: (qid) => set((s) => ({ mistakes: s.mistakes.filter((m) => m.qid !== qid) })),
+      // Ошибённый ВОПРОС юнита: одна запись на уникальный вопрос (дедуп по тексту),
+      // счётчик ошибок растёт, стрик верных сбрасывается
+      addQuizMistake: (entry) =>
+        set((s) => {
+          const key = quizMistakeKey(entry.prompt)
+          if (!key) return s
+          const list = [...s.quizMistakes]
+          const idx = list.findIndex((m) => m.key === key)
+          if (idx >= 0) {
+            const old = list[idx]!
+            list[idx] = {
+              ...old,
+              wrongCount: old.wrongCount + 1,
+              streak: 0,
+              correct: entry.correct || old.correct,
+              your: entry.your ?? old.your,
+              unitId: entry.unitId ?? old.unitId,
+              unitTitle: entry.unitTitle ?? old.unitTitle,
+              updatedAt: Date.now(),
+            }
+          } else {
+            list.push({
+              key,
+              prompt: entry.prompt.trim(),
+              correct: entry.correct,
+              your: entry.your ?? '',
+              topic: entry.topic ?? '',
+              unitId: entry.unitId,
+              unitTitle: entry.unitTitle,
+              wrongCount: 1,
+              streak: 0,
+              updatedAt: Date.now(),
+            })
+          }
+          list.sort((a, b) => b.updatedAt - a.updatedAt)
+          return { quizMistakes: list.slice(0, 300) }
+        }),
+      // Верный ответ на вопрос: стрик +1; 3 подряд — вопрос уходит из списка
+      markQuizCorrect: (prompt) =>
+        set((s) => {
+          const key = quizMistakeKey(prompt)
+          const idx = s.quizMistakes.findIndex((m) => m.key === key)
+          if (idx < 0) return s
+          const old = s.quizMistakes[idx]!
+          const streak = old.streak + 1
+          if (streak >= QUIZ_MISTAKE_CLEAR_STREAK) {
+            return { quizMistakes: s.quizMistakes.filter((_, i) => i !== idx) }
+          }
+          const list = [...s.quizMistakes]
+          list[idx] = { ...old, streak, updatedAt: Date.now() }
+          return { quizMistakes: list }
+        }),
+      // Ручное удаление вопроса из «работы над ошибками»
+      removeQuizMistake: (key) =>
+        set((s) => ({ quizMistakes: s.quizMistakes.filter((m) => m.key !== key) })),
       // Слово ошибено: создаём/освежаем запись «работы над ошибками» (стрик сбрасывается)
       addWordMistake: (entry) =>
         set((s) => {
@@ -355,6 +455,7 @@ export const usePlayer = create<PlayerState>()(
               transcription: entry.transcription ?? old.transcription,
               example: entry.example ?? old.example,
               unitId: entry.unitId ?? old.unitId,
+              unitTitle: entry.unitTitle ?? old.unitTitle,
               updatedAt: Date.now(),
             }
           } else {
@@ -366,6 +467,7 @@ export const usePlayer = create<PlayerState>()(
               wrongCount: 1,
               streak: 0,
               unitId: entry.unitId,
+              unitTitle: entry.unitTitle,
               updatedAt: Date.now(),
             })
           }
@@ -419,6 +521,7 @@ export const usePlayer = create<PlayerState>()(
         merged.history = p?.history ?? []
         merged.mistakes = p?.mistakes ?? []
         merged.wordMistakes = p?.wordMistakes ?? []
+        merged.quizMistakes = p?.quizMistakes ?? []
         return merged
       },
     },

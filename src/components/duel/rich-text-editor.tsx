@@ -105,12 +105,19 @@ export function RichTextEditor({ value, onChange, placeholder, minHeight = 180 }
   const lastEmittedRef = useRef(value)
   const [states, setStates] = useState({ bold: false, italic: false, underline: false, strike: false, ul: false, ol: false })
 
-  // Внешняя синхронизация (переключение шага, правка с сервера)
+  // Внешняя синхронизация (переключение шага, правка с сервера, ПРЕДЗАПОЛНЕНИЕ
+  // при монтировании — ревью домашки открывается с текстом ученика). Свой emit
+  // не перезаписываем: value === lastEmittedRef и DOM не пустой — иначе сбросили
+  // бы курсор во время набора.
   useEffect(() => {
     const el = areaRef.current
     if (!el) return
-    if (value === lastEmittedRef.current) return
-    if (el.innerHTML !== value) el.innerHTML = value
+    if (el.innerHTML === value) {
+      lastEmittedRef.current = value
+      return
+    }
+    if (value === lastEmittedRef.current && el.innerHTML !== '') return
+    el.innerHTML = value
     lastEmittedRef.current = value
   }, [value])
 
