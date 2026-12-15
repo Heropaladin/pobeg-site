@@ -9,6 +9,10 @@
 //  - лишние слова-«маячки» времени не считаются ошибкой, если костяк предложения
 //    верный: «я сейчас работаю» можно перевести и как i'm working, и как
 //    i'm working now — русское «сейчас» провоцирует лишнее now, и это не ошибка
+//  - синонимы-двойники равнозначны: someone = somebody, everyone = everybody,
+//    anyone = anybody, no one = nobody
+//  - невидимые символы (zero-width) и «омоглифы» (кириллические буквы, визуально
+//    неотличимые от латинских — «livеs» с кириллической «е») нормализуются
 // ВАЖНО: duel-сервис (mini-services/duel-service/answer-match.ts) и broccoli-сервис
 // (mini-services/broccoli-service/answer-match.ts) держат свои копии
 // этой логики — при изменении правил синхронизируйте все три файла.
@@ -18,6 +22,29 @@ const APOSTROPHES_RE = /[\u2018\u2019\u02BC\u00B4`\u2032]/g
 
 // Пунктуация, которая не влияет на верность ответа (кроме апострофа и переноса строки)
 const PUNCTUATION_RE = /[.,;:!?«»"()¡¿…—–-]/g
+
+// Невидимые символы (zero-width) — от копипаста и некоторых клавиатур
+const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\ufeff\u00ad]/g
+
+// Синонимы-двойники: у учителя в эталоне могло стоять любое из них — унифицируем
+// симметрично для ответа и эталона (nobody → «no one» — счёт токенов меняется
+// одинаково с обеих сторон, сравнение остаётся корректным)
+const SYNONYM_RE: [RegExp, string][] = [
+  [/\bsomebody\b/g, 'someone'],
+  [/\beverybody\b/g, 'everyone'],
+  [/\banybody\b/g, 'anyone'],
+  [/\bnobody\b/g, 'no one'],
+  [/\bnoone\b/g, 'no one'],
+]
+
+// Омоглиф-карта (кириллица → латиница) — резервная попытка сравнения
+const HOMOGLYPH_MAP: Record<string, string> = {
+  а: 'a', в: 'b', с: 'c', е: 'e', н: 'h', к: 'k', м: 'm', о: 'o', р: 'p', т: 't', х: 'x', у: 'y',
+}
+
+function homoglyphize(s: string): string {
+  return s.replace(/[авсенкмортху]/g, (ch) => HOMOGLYPH_MAP[ch] ?? ch)
+}
 
 // Краткие формы → полные. Порядок важен: сначала составные (won't), затем n't-семейство,
 // затем общие 'm/'re/'ve/'ll/'d/'s.
@@ -85,7 +112,7 @@ const FILLER_PATTERNS: string[] = [
 
 // Составляем регулярки один раз; \\s+ между словами — на случай лишних пробелов
 const FILLER_RE: RegExp[] = FILLER_PATTERNS.map(
-  (p) => new RegExp(`\\b${p.split(/\s+/).join('\\s+')}\\b`, 'g'),
+  (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.split(/\s+/).join('\\s+')}(?![\\p{L}\\p{N}])`, 'gu'),
 )
 
 // Убрать слова-маячки и схлопнуть пробелы
@@ -100,7 +127,9 @@ function stripFillerWords(s: string): string {
 // Переносы строк сохраняются, пробелы внутри строк схлопываются.
 function coreNormalize(value: string, expand: boolean): string {
   let s = String(value ?? '').toLowerCase()
+  s = s.replace(ZERO_WIDTH_RE, '')
   s = s.replace(/ё/g, 'е')
+  for (const [re, to] of SYNONYM_RE) s = s.replace(re, to)
   s = s.replace(APOSTROPHES_RE, "'")
   if (expand) {
     for (const [re, to] of EXPANSIONS) s = s.replace(re, to)
@@ -189,6 +218,12 @@ export function expandAnswerVariants(correctAnswer: string): AnswerVariant[] {
 
 // Проверка текстового ответа: typed — что ввёл игрок, correctAnswer — эталон (варианты через «|»)
 export function isTextAnswerCorrect(typed: string, correctAnswer: string): boolean {
+  if (isTextAnswerCorrectOnce(typed, correctAnswer)) return true
+  // Резервный проход через омоglyph-карту: «livеs» (кириллическая «е») = «lives»
+  return isTextAnswerCorrectOnce(homoglyphize(typed), homoglyphize(correctAnswer))
+}
+
+function isTextAnswerCorrectOnce(typed: string, correctAnswer: string): boolean {
   const typedExp = coreNormalize(typed, true)
   const typedStr = coreNormalize(typed, false)
   if (!typedExp) return false

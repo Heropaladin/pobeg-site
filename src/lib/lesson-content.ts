@@ -112,13 +112,24 @@ const HOMOGLYPH_TO_CYR: Record<string, string> = {
 }
 
 // Ответ ученика к нормализации: регистр/ё/пробелы/невидимые символы/конечная
-// пунктуация не важны; латинские двойники сводятся к кириллице
+// пунктуация не важны; латинские двойники сводятся к кириллице; синонимы-двойники
+// (somebody/someone…) унифицируются — у учителя в эталоне могло стоять любое из них
+const SYNONYM_TOKEN_RE: [RegExp, string][] = [
+  [/\bsomebody\b/g, 'someone'],
+  [/\beverybody\b/g, 'everyone'],
+  [/\banybody\b/g, 'anyone'],
+  [/\bnobody\b/g, 'no one'],
+  [/\bnoone\b/g, 'no one'],
+]
+
 function answerNorm(s: string): string {
-  return s
+  let out = s
     .replace(/[\u200b\u200c\u200d\ufeff]/g, '') // невидимые zero-width символы из копипаста
     .trim()
     .toLowerCase()
     .replaceAll('ё', 'е')
+  for (const [re, to] of SYNONYM_TOKEN_RE) out = out.replace(re, to)
+  return out
     .replace(/[abcehkmoptxy]/g, (ch) => HOMOGLYPH_TO_CYR[ch] ?? ch)
     .replace(/\s+/g, ' ')
     .replace(/[.!?…]+$/, '')

@@ -11,6 +11,15 @@
 //  - лишние слова-«маячки» времени не считаются ошибкой, если костяк предложения
 //    верный: «я сейчас работаю» можно перевести и как i'm working, и как
 //    i'm working now — русское «сейчас» провоцирует лишнее now, и это не ошибка
+//  - междометия/обращения в начале (look, listen, wow, смотри, слушай…) можно
+//    добавлять/опускать: «Look! Somebody is swimming» = «Somebody is swimming»
+//  - синонимы-двойники равнозначны: someone = somebody, everyone = everybody,
+//    anyone = anybody, no one = nobody — ученик не «угадывает», какое из двух
+//    верных слов записал учитель в эталон
+//  - невидимые символы (zero-width из копипаста) и «омоглифы» — русские буквы,
+//    визуально неотличимые от латинских (livеs с кириллической «е», набранное
+//    автозаменой/не той раскладкой) — нормализуются: внешне идентичный ответ
+//    больше не падает с «Правильный ответ: lives»
 //  - АРТИКЛИ (a / an / the) в начале изучения языка не проверяются: если костяк
 //    предложения (present continuous и остальные слова) верный, ответ засчитывается,
 //    а места расхождений с эталоном подсвечиваются (см. evaluateTextAnswer)
@@ -88,9 +97,11 @@ const FILLER_PATTERNS: string[] = [
   'теперь',
 ]
 
-// Составляем регулярки один раз; \\s+ между словами — на случай лишних пробелов
+// Составляем регулярки один раз; \s+ между словами — на случай лишних пробелов.
+// Границы слов НЕ \b (в JS он не работает с кириллицей), а lookaround:
+// слева — начало строки или не-буква, справа — конец или не-буква.
 const FILLER_RE: RegExp[] = FILLER_PATTERNS.map(
-  (p) => new RegExp(`\\b${p.split(/\s+/).join('\\s+')}\\b`, 'g'),
+  (p) => new RegExp(`(?<![\\p{L}\\p{N}])${p.split(/\s+/).join('\\s+')}(?![\\p{L}\\p{N}])`, 'gu'),
 )
 
 // Убрать слова-маячки и схлопнуть пробелы
@@ -104,12 +115,31 @@ function stripFillerWords(s: string): string {
 // подсвечиваем (см. evaluateTextAnswer), но ошибкой не считаем.
 const ARTICLE_WORDS = new Set(['a', 'an', 'the'])
 
+// Невидимые символы (zero-width) — от копипаста и некоторых клавиатур:
+// строка выглядит точь-в-точь как эталон, но посимвольно не равна
+const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\ufeff\u00ad]/g
+
+// Синонимы-двойники: одно и то же слово, у учителя в эталоне могло стоять любое из
+// них. Унифицируем к первому варианту (симметрично для ответа и эталона).
+// «nobody» → «no one» из двух слов: токен-счёт меняется ОДИНАКОВО с обеих сторон,
+// поэтому сравнение остаётся корректным.
+const SYNONYM_RE: [RegExp, string][] = [
+  [/\bsomebody\b/g, 'someone'],
+  [/\beverybody\b/g, 'everyone'],
+  [/\banybody\b/g, 'anyone'],
+  [/\bnobody\b/g, 'no one'],
+  // частая опечатка слитного «no one»
+  [/\bnoone\b/g, 'no one'],
+]
+
 // Нормализация одного прохода: expand=true раскрывает краткие формы (i'm → i am),
 // expand=false просто убирает апострофы (i'm → im) — для possessive-форм (Galina's).
 // Переносы строк сохраняются, пробелы внутри строк схлопываются.
 function coreNormalize(value: string, expand: boolean): string {
   let s = String(value ?? '').toLowerCase()
+  s = s.replace(ZERO_WIDTH_RE, '')
   s = s.replace(/ё/g, 'е')
+  for (const [re, to] of SYNONYM_RE) s = s.replace(re, to)
   s = s.replace(APOSTROPHES_RE, "'")
   if (expand) {
     for (const [re, to] of EXPANSIONS) s = s.replace(re, to)
@@ -134,6 +164,19 @@ function withoutLines(s: string): string {
 
 function tokensOf(s: string): string[] {
   return s.split(/\s+/).filter(Boolean)
+}
+
+// ─── Омоglyph-нормализация (резервная попытка сравнения) ─────────────────────
+// Автозамена/не та раскладка вставляют РУССКИЕ буквы, визуально неотличимые от
+// латинских: «livеs» с кириллической «е» выглядит как «lives», но строка другая.
+// Маппим кириллические двойники в латиницу и пробуем ещё раз — только как
+// FALLBACK (основной проход не трогаем, чтобы не ломать русские маячки-«сейчас»).
+const HOMOGLYPH_MAP: Record<string, string> = {
+  а: 'a', в: 'b', с: 'c', е: 'e', н: 'h', к: 'k', м: 'm', о: 'o', р: 'p', т: 't', х: 'x', у: 'y',
+}
+
+function homoglyphize(s: string): string {
+  return s.replace(/[авсенкмортху]/g, (ch) => HOMOGLYPH_MAP[ch] ?? ch)
 }
 
 function equalTokenLists(a: string[], b: string[]): boolean {
@@ -268,6 +311,15 @@ export interface AnswerEvaluation {
   softWordIndexes: number[]
 }
 
+// Междометия и обращения: не несут грамматики урока, их можно добавлять/опускать
+// («Look! Somebody is swimming» = «Somebody is swimming»). Сравнение симметричное.
+const INTERJECTION_WORDS = new Set([
+  // английские
+  'look', 'listen', 'wow', 'hey', 'oh', 'ooh', 'ah', 'aha', 'hmm', 'hmmm', 'uh', 'um',
+  // русские (на случай обратных переводов)
+  'смотри', 'посмотри', 'слушай', 'послушай', 'ой', 'ай', 'ах', 'ох', 'эх', 'ну',
+])
+
 const EMPTY_EVAL: AnswerEvaluation = {
   correct: false,
   strict: false,
@@ -302,6 +354,17 @@ function expandWordToTokens(word: string): string[] {
 }
 
 export function evaluateTextAnswer(typed: string, correctAnswer: string): AnswerEvaluation {
+  // Основной проход: эталон и ответ как есть (русские маячки/артикли работают)
+  const main = evaluateTextAnswerOnce(typed, correctAnswer)
+  if (main.correct) return main
+  // Резервный проход: обе строки через омоglyph-карту — кириллический «livеs»
+  // сравнивается с латинским «lives» и наоборот (учительская опечатка тоже ловится)
+  const alt = evaluateTextAnswerOnce(homoglyphize(typed), homoglyphize(correctAnswer))
+  if (alt.correct) return alt
+  return main
+}
+
+function evaluateTextAnswerOnce(typed: string, correctAnswer: string): AnswerEvaluation {
   const typedExp = coreNormalize(typed, true)
   const typedStr = coreNormalize(typed, false)
   if (!typedExp) return EMPTY_EVAL
@@ -354,14 +417,34 @@ export function evaluateTextAnswer(typed: string, correctAnswer: string): Answer
       const tFillerSet = new Set(tFillers)
       const aFillerSet = new Set(aFillers)
 
-      // Костяк: убираем маячки и артикли, сравниваем токены по порядку
-      const tCore = tokensOf(tFlex).filter((t) => !ARTICLE_WORDS.has(t))
-      const aCore = tokensOf(aFlex).filter((t) => !ARTICLE_WORDS.has(t))
+      // Междометия по сторонам: убираем из костяка симметрично, лишние у ученика —
+      // подсвечиваем как мягкие («Look! …» = «…»)
+      const tInters = tokensOf(tFlex).filter((t) => INTERJECTION_WORDS.has(t))
+      const aInters = tokensOf(aFlex).filter((t) => INTERJECTION_WORDS.has(t))
+      const tInterSet = new Set(tInters)
+      const aInterSet = new Set(aInters)
+
+      // Костяк: убираем маячки, артикли и междометия, сравниваем токены по порядку
+      const tCore = tokensOf(tFlex).filter((t) => !ARTICLE_WORDS.has(t) && !tInterSet.has(t))
+      const aCore = tokensOf(aFlex).filter((t) => !ARTICLE_WORDS.has(t) && !aInterSet.has(t))
       if (!equalTokenLists(tCore, aCore)) continue
 
       // Совпало по костяку — собираем расхождения
       const issues: AnswerIssue[] = []
       const softTokens = new Set<string>()
+
+      // Лишние междометия у ученика (в эталоне их нет)
+      for (const it of tInters) {
+        if (!aInterSet.has(it)) {
+          issues.push({
+            kind: 'filler',
+            typed: it,
+            canonical: '',
+            message: `«${it}» — междометие/обращение, его можно опустить. Засчитано.`,
+          })
+          softTokens.add(it)
+        }
+      }
 
       // Артикли в порядке появления: у ученика vs в эталоне
       const tArticles = tokensOf(tFlex).filter((t) => ARTICLE_WORDS.has(t))
@@ -475,19 +558,22 @@ export function evaluateTextAnswerWithRequirements(
   if (minWords === 0 && required.length === 0) return { ...ev, requirementsMet: true }
 
   // Требования проверяем по нормализованному ответу (краткие формы раскрыты:
-  // «i'm» → «i am», регистр/пунктуация сняты)
+  // «i'm» → «i am», регистр/пунктуация сняты; омоglyph-двойники тоже засчитываем)
   const tokens = tokensOf(normalizeAnswer(typed))
+  const tokensH = tokensOf(normalizeAnswer(homoglyphize(typed)))
+  const requiredPresent = (t: string): boolean => requiredWordsPresent(tokens, t) || requiredWordsPresent(tokensH, t)
+  const minWordsCount = Math.max(tokens.length, tokensH.length)
 
-  if (minWords > 0 && tokens.length < minWords) {
+  if (minWords > 0 && minWordsCount < minWords) {
     return {
       ...ev,
       correct: false,
       requirementsMet: false,
-      requirementHint: `В ответе должно быть минимум ${minWords} ${wordsPluralRu(minWords)} — сейчас ${tokens.length}`,
+      requirementHint: `В ответе должно быть минимум ${minWords} ${wordsPluralRu(minWords)} — сейчас ${minWordsCount}`,
     }
   }
 
-  const missing = required.filter((t) => !requiredWordsPresent(tokens, t))
+  const missing = required.filter((t) => !requiredPresent(t))
   if (required.length > 0 && missing.length === required.length) {
     // Ни одно из обязательных слов не найдено
     const list = missing.map((t) => `„${t}“`)

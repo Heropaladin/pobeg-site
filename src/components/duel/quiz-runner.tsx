@@ -79,9 +79,11 @@ function QuizStep({
 
   const answeredRef = useRef(false)
   const deadlineRef = useRef(Date.now() + timePerQuestion * 1000)
+  // Зеркало введённого текста для таймера (эффект не пересоздаётся на каждый символ)
+  const typedRef = useRef('')
 
   const settle = useCallback(
-    (isCorrect: boolean, answer: string, requirementHint?: string) => {
+    (isCorrect: boolean, answer: string, requirementHint?: string, timeNote?: string) => {
       if (answeredRef.current) return
       answeredRef.current = true
       const gained = isCorrect
@@ -93,8 +95,9 @@ function QuizStep({
       setReveal({
         correct: isCorrect,
         revealedAnswer: q.correctAnswer ?? '',
-        // Подсказка о требованиях (минимум слов / обязательные слова) — рядом с пояснением
-        explanation: [q.explanation ?? '', requirementHint].filter(Boolean).join(' '),
+        // Подсказка о требованиях (минимум слов / обязательные слова) и пометка
+        // «время вышло» (если ответ зафиксирован по истечении времени) — рядом с пояснением
+        explanation: [timeNote, q.explanation ?? '', requirementHint].filter(Boolean).join(' '),
         gained,
       })
       setPhase('revealed')
@@ -113,11 +116,20 @@ function QuizStep({
       setTimeLeftMs(Math.max(0, left))
       if (left <= 0) {
         clearInterval(int)
-        settle(false, '')
+        // Время вышло — но если ученик УСПЕЛ ВВЕСТИ ответ, проверяем его как обычный
+        // сабмит: верный текст больше не падает с «Правильный ответ: lives» при
+        // введённом «lives» (раньше истечение просто засчитывало провал вслепую).
+        const typedNow = typedRef.current
+        if (q.type === 'TEXT_INPUT' && typedNow.trim()) {
+          const ev = evaluateTextAnswerWithRequirements(typedNow, q.correctAnswer ?? '', textRequirementsOf(q))
+          settle(ev.correct, typedNow, ev.requirementHint, '⏰ Время вышло!')
+        } else {
+          settle(false, '', undefined, '⏰ Время вышло!')
+        }
       }
     }, 100)
     return () => clearInterval(int)
-  }, [timePerQuestion, settle])
+  }, [timePerQuestion, settle, q])
 
   // Озвучка аудирования
   useEffect(() => {
@@ -147,7 +159,10 @@ function QuizStep({
             // Регистр/пунктуация не важны: эталон мог храниться в другом регистре
             settle(normalizeAnswer(option) === normalizeAnswer(q.correctAnswer ?? ''), option)
           }}
-          onTypedChange={setTyped}
+          onTypedChange={(v) => {
+            typedRef.current = v
+            setTyped(v)
+          }}
           onSubmitTyped={() => {
             // Проверка с требованиями учителя (минимум слов / обязательные слова);
             // у вопросов без требований поведение прежнее
