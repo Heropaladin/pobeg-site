@@ -121,8 +121,10 @@ export interface HomeworkSubmissionDto {
 // URL-префиксы мутирующих контент-эндпоинтов (только для god-заголовков).
 // homework — здесь потому, что ОТПРАВКА РЕВЬЮ (/api/homework/review) закрыта
 // god-режимом: учётные данные Li прикладываются автоматически, сервер сверяет
-// пароль. Сабмит ученика заголовки не проверяет — лишние заголовки безвредны.
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import|homework)/
+// пароль. bugreport — ЧТЕНИЕ списка (/api/bugreport GET) закрыто god-режимом;
+// отправка репорта игроком заголовков не требует — лишние заголовки безвредны.
+// Сабмит ученика заголовки не проверяет — лишние заголовки безвредны.
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import|homework|bugreport)/
 
 // ─── Пуш аватара только при изменении ────────────────────────────────────────
 // Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
@@ -192,8 +194,11 @@ async function json<T>(url: string, init?: RequestInit, opts?: { timeoutMs?: num
   // ТОЛЬКО аккаунту владельца (Li): каждый мутирующий запрос несёт учётные
   // данные тихого входа (x-god-user/x-god-pass), сервер сверяет пароль.
   // Для всех остальных игроков правка честно отклоняется 403.
-  const isContentMutation = method !== 'GET' && (CONTENT_MUTATION_RE.test(url) || url.startsWith('/api/audio/upload'))
-  const godHeaders = isContentMutation ? api.godAuthHeaders() : {}
+  // god-эндпоинты: заголовки Li нужны и на GET (чтение списка баг-репортов —
+  // god-данные), и на мутации. Публичным эндпоинтам лишние заголовки безвредны.
+  const isGodEndpoint = CONTENT_MUTATION_RE.test(url) || url.startsWith('/api/audio/upload')
+  const isContentMutation = method !== 'GET' && isGodEndpoint
+  const godHeaders = isGodEndpoint ? api.godAuthHeaders() : {}
   // AbortController: по истечении таймаута рвём зависший запрос — вместо
   // бесконечного «грузит» игрок честно получает ошибку и может повторить.
   const controller = new AbortController()

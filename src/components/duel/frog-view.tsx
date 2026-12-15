@@ -522,7 +522,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const [repeatBusy, setRepeatBusy] = useState(false)
   const [repeatNote, setRepeatNote] = useState<{ tone: 'good' | 'warn' | 'info'; text: string } | null>(null)
   const repeatInputRef = useRef<HTMLInputElement | null>(null)
-  const repeatAskedRef = useRef('') // «уже просили слово для этой лгушки/дня» — защита от цикла
+  const repeatAskedRef = useRef('') // «уже просили слово для этой лягушки/дня» — защита от цикла
+  const repeatLastFedCountRef = useRef(-1) // размер списка при прошлом запросе слова (пополнение сбрасывает «уже спрашивали»)
   // Цели рациона в диалоге настройки (игрок сам вводит «10 повторных + 3 новых»)
   const [manageRepeatGoal, setManageRepeatGoal] = useState(10)
   const [manageNewWordsGoal, setManageNewWordsGoal] = useState(3)
@@ -1016,11 +1017,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
   // Слово предъявляется само: зашли в игру, сменился день или ответили — а
   // предъявленного слова нет (и повторять есть что) — просим у лягушки следующее.
-  // repeatAskedRef защищает от цикла: «EMPTY»-ответы не перезапрашиваем в тот же день.
+  // repeatAskedRef защищает от цикла: «EMPTY»-ответы не перезапрашиваем в тот же день,
+  // НО пополнение списка новыми словами сбрасывает защиту — повторять уже есть что.
   useEffect(() => {
     if (phase !== 'game' || !state?.exists || !state.alive) return
     if (state.rationDone || state.godUnlocked || state.repeatsDone) return
-    if ((state.fedWords?.length ?? 0) === 0) return
+    const fedCount = state.fedWords?.length ?? 0
+    if (fedCount === 0) return
+    if (repeatLastFedCountRef.current !== fedCount) {
+      repeatLastFedCountRef.current = fedCount
+      repeatAskedRef.current = ''
+    }
     if (state.repeatNow) {
       repeatAskedRef.current = ''
       return
