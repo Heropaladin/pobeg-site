@@ -19,6 +19,9 @@ export async function POST(req: NextRequest) {
       emoji: body.emoji !== undefined ? String(body.emoji) : undefined,
       color: body.color !== undefined ? String(body.color) : undefined,
       lang: body.lang !== undefined ? String(body.lang) : undefined,
+      // Цели рациона: игрок сам задаёт, сколько повторных и новых слов в день
+      repeatGoal: body.repeatGoal !== undefined ? Number(body.repeatGoal) : undefined,
+      newWordsGoal: body.newWordsGoal !== undefined ? Number(body.newWordsGoal) : undefined,
     })
     return NextResponse.json({ ok: true, frog })
   } catch (e) {

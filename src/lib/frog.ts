@@ -3,15 +3,30 @@
 // набрать сил и сбежать от Оли до её прихода. Приход Оли — локальная полночь
 // игрока: один таймер на весь день, на каждое слово таймера нет.
 
-// Норма слов 1-го дня забега (каждый следующий день +1 слово)
-export const FROG_DAILY_BASE = 10
+// ── Рацион дня (игрок настраивает сам, по умолчанию 10 повторных + 3 новых) ──
+// Повторы: лягушка предлагает слова ИЗ СПИСКА ИГРОКА (рандомно), игрок вводит
+// перевод; верный ответ — повтор засчитан, ошибка — слово не считается,
+// лягушка даёт ДРУГОЕ слово (ошибочное вернётся раньше — и на следующий день
+// в первую очередь). Новые: игрок сам вводит новые пары (как раньше).
+export const FROG_DEFAULT_REPEAT_GOAL = 10
+export const FROG_DEFAULT_NEW_WORDS_GOAL = 3
 
-// XP за одно скормленное слово
+// XP: за новое скормленное слово и за верный повтор (меньше — чтобы гринд
+// повторов одного слова не обогащал быстрее кормления)
 export const FROG_XP_PER_WORD = 2
+export const FROG_XP_PER_REPEAT = 1
 
-// Норма дня по номеру дня забега: день 1 → 10, день 2 → 11, день N → 9 + N
-export function frogNormForDay(dayNumber: number): number {
-  return FROG_DAILY_BASE + Math.max(1, Math.floor(dayNumber)) - 1
+// Норма дня по целям игрока: повторные + новые
+export function frogDailyNormOf(repeatGoal: number, newWordsGoal: number): number {
+  return Math.max(0, Math.floor(repeatGoal)) + Math.max(0, Math.floor(newWordsGoal))
+}
+
+// Интервал повторения (в днях) по длине серии верных ответов — система ГалИНКИ:
+// отвечаешь верно — слово показывают РЕЖЕ (1 → 2 → 4 → 8 → 16 дней), ошибаешься —
+// серия обнуляется и слово возвращается уже завтра.
+export function frogRepeatIntervalDays(streak: number): number {
+  const s = Math.max(0, Math.floor(streak))
+  return Math.min(16, Math.max(1, 2 ** (s - 1)))
 }
 
 // Брейкпоинты эволюции: суммарное количество съеденных слов за забег,
@@ -80,6 +95,22 @@ export interface FrogFedWord {
   ru: string
   en: string
   day: number // день забега, когда скормлено
+  // Статистика повторов (система ГалИНКИ, поля опциональные для старых записей):
+  // c — верных повторов; w — ошибок; streak — текущая серия верных;
+  // due — номер дня забега, с которого слово снова стоит показать.
+  c?: number
+  w?: number
+  streak?: number
+  due?: number
+}
+
+// Слово, предъявленное в ежедневном повторении (сервер → клиент)
+export type FrogRepeatDir = 'RU2EN' | 'EN2RU'
+
+export interface FrogRepeatWord {
+  ru: string
+  en: string // слово на изучаемом языке (см. FrogFedWord.en)
+  dir: FrogRepeatDir // RU2EN — показано русское, вводим перевод; EN2RU — наоборот
 }
 
 // ─── Обряд воскрешения: игрок вспоминает слова погибшего забега ──────────────
@@ -130,9 +161,14 @@ export interface FrogStateDto {
   color: string // кастом-цвет кружка иконки (hex или '')
   alive: boolean
   dayNumber: number
-  dailyNorm: number
-  fedToday: number
-  rationDone: boolean
+  dailyNorm: number // repeatGoal + newWordsGoal — для совместимости/отображения
+  repeatGoal: number // сколько верных повторов в день нужно (настройка игрока)
+  newWordsGoal: number // сколько новых слов в день (настройка игрока)
+  fedToday: number // скормлено НОВЫХ слов сегодня
+  repeatedToday: number // верных повторов сегодня
+  repeatNow: FrogRepeatWord | null // слово, предъявленное для повторения
+  repeatsDone: boolean // повторы на сегодня выполнены (или список пуст)
+  rationDone: boolean // весь рацион дня закрыт (повторы + новые)
   godUnlocked: boolean // god-кнопка «разблокировать»: дневной лимит снят
   totalWords: number
   escapes: number
@@ -154,6 +190,9 @@ export interface FrogSummary {
   alive: boolean
   dayNumber: number
   fedToday: number
+  repeatedToday: number
+  repeatGoal: number
+  newWordsGoal: number
   dailyNorm: number
   totalWords: number // сколько слов скормлено в текущем забеге
   bestTotalWords: number // рекорд забега (не сбрасывается)
@@ -193,3 +232,29 @@ export interface FrogQueueSubmitResult {
 
 // Результат кормления (старый синхронный поток удалён — кормление теперь идёт
 // через очередь FrogWordCheck: см. FrogCheckDto / FrogQueueSubmitResult выше).
+
+// ─── Ежедневное повторение слов (повторная часть рациона) ─────────────────
+// Лягушка сама предлагает слово из списка игрока (проблемные — чаще), игрок
+// вводит перевод (в любую сторону). Верный ответ — +1 к повторам дня, XP и
+// слово показывается реже (система ГалИНКИ). Ошибка — повтор НЕ засчитывается,
+// лягушка даёт ДРУГОЕ слово (ошибочное вернётся раньше — и завтра в первую
+// очередь). Пропуск — без штрафа, слово вернётся позже в этом же дне.
+export type FrogRepeatStatus =
+  | 'STARTED' // слово предъявлено (или предъявлено следующее)
+  | 'CORRECT' // верный ответ — повтор засчитан
+  | 'WRONG' // ошибка — дано другое слово, верный ответ показан
+  | 'SKIPPED' // пропущено — дано другое слово, без штрафа
+  | 'DONE' // повторы на сегодня выполнены
+  | 'EMPTY' // в словаре нет ни одного слова — повторять нечего
+  | 'RATION_DONE' // весь рацион дня закрыт — ждём Олю
+  | 'DEAD' // лягушка погибла — повторения нет
+
+export interface FrogRepeatResult {
+  status: FrogRepeatStatus
+  message: string
+  wasCorrect: boolean | null // для CORRECT/WRONG — верность введённого ответа
+  expected: string | null // верный ответ (показывается при ошибке)
+  word: FrogRepeatWord | null // слово, предъявленное СЕЙЧАС (после действия)
+  state: FrogStateDto | null
+  stats: import('./player').ServerStats | null
+}

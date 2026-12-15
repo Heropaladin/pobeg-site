@@ -7,9 +7,9 @@ import { api } from '@/lib/api'
 import { applyServerStats, pluralRu, usePlayer } from '@/lib/player'
 import {
   FROG_EVOLUTION_STEPS,
+  FROG_XP_PER_REPEAT,
   FROG_XP_PER_WORD,
   frogEvolutionProgress,
-  frogNormForDay,
   frogStageOf,
   type FrogCheckDto,
   type FrogFedWord,
@@ -34,12 +34,16 @@ import { sfx } from '@/lib/sound'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { useAuthState } from '@/lib/account'
 import { isGodAccount, useGodMode } from '@/lib/god-mode'
-import { BookOpen, Check, Dices, Flame, Loader2, Lock, Pencil, Plus, RotateCcw, Sparkles, Unlock, X } from 'lucide-react'
+import { BookOpen, Check, Dices, Flame, Loader2, Lock, Pencil, Plus, RotateCcw, SkipForward, Sparkles, Unlock, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары и кормит ими лягушку, чтобы та набрала сил сбежать
-// от Оли до её прихода (локальная полночь игрока). Выполненная дневная норма =
-// побег, проваленная = «Лягушка погибла от кринжа».
+// от Оли до её прихода (локальная полночь игрока). Выполненный рацион дня =
+// побег, проваленный = «Лягушка погибла от кринжа». Рацион — ДВЕ ЧАСТИ (обе
+// настраиваются игроком в карандаше переключателя): ПОВТОРЫ — лягушка сама
+// предлагает слова из списка (проблемные — чаще: ошибка возвращает слово уже
+// завтра, серия верных растягивает интервал 1→2→4→8→16 дней как в ГалИНКЕ;
+// ошибся — сразу ДРУГОЕ слово) и НОВЫЕ — игрок сам вводит пары.
 //
 // КОРМЛЕНИЕ ЧЕРЕЗ ОЧЕРЕДЬ: пара сдаётся мгновенно (без ожидания проверки) и
 // встаёт в список «проверяется…». Пока сервер проверяет слова (батчами, в фоне)
@@ -266,6 +270,10 @@ function FrogManageDialog({
   onEmoji,
   color,
   onColor,
+  repeatGoal,
+  onRepeatGoal,
+  newWordsGoal,
+  onNewWordsGoal,
   onSubmit,
   onCancel,
 }: {
@@ -280,6 +288,10 @@ function FrogManageDialog({
   onEmoji: (v: string) => void
   color: string
   onColor: (v: string) => void
+  repeatGoal: number
+  onRepeatGoal: (v: number) => void
+  newWordsGoal: number
+  onNewWordsGoal: (v: number) => void
   onSubmit: () => void
   onCancel: () => void
 }) {
@@ -391,6 +403,46 @@ function FrogManageDialog({
           </div>
         </div>
 
+        {/* Рацион дня — игрок вводит сам: сколько повторных и сколько новых слов */}
+        <div className="space-y-1.5 rounded-xl border border-sky-400/30 bg-sky-500/5 p-3">
+          <span className="block text-[11px] font-bold uppercase tracking-wide text-sky-200">Рацион дня — сам вводишь числа</span>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label htmlFor="manage-repeat-goal" className="mb-1 block text-[11px] font-bold text-slate-300">
+                🔄 Повторных в день
+              </label>
+              <Input
+                id="manage-repeat-goal"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={100}
+                value={repeatGoal}
+                onChange={(e) => onRepeatGoal(Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0))))}
+                className="h-10 border-slate-500/50 bg-slate-800/80 text-center text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="manage-new-goal" className="mb-1 block text-[11px] font-bold text-slate-300">
+                ✨ Новых слов в день
+              </label>
+              <Input
+                id="manage-new-goal"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={50}
+                value={newWordsGoal}
+                onChange={(e) => onNewWordsGoal(Math.max(0, Math.min(50, Math.floor(Number(e.target.value) || 0))))}
+                className="h-10 border-slate-500/50 bg-slate-800/80 text-center text-white"
+              />
+            </div>
+          </div>
+          <p className="text-[10px] leading-relaxed text-slate-400">
+            Лягушка сама предложит слова из твоего списка для повторения (проблемные — чаще). Ошибся — даст другое слово, а это вернётся завтра.
+          </p>
+        </div>
+
         <AlertDialogFooter>
           <AlertDialogCancel
             disabled={busy}
@@ -465,6 +517,15 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const [ritualAnswer, setRitualAnswer] = useState('')
   const [ritualNote, setRitualNote] = useState<{ tone: 'good' | 'warn' | 'info'; text: string } | null>(null)
   const ritualInputRef = useRef<HTMLInputElement | null>(null)
+  // ── Ежедневное повторение слов из списка (лгушка предлагает сама) ──
+  const [repeatAnswer, setRepeatAnswer] = useState('')
+  const [repeatBusy, setRepeatBusy] = useState(false)
+  const [repeatNote, setRepeatNote] = useState<{ tone: 'good' | 'warn' | 'info'; text: string } | null>(null)
+  const repeatInputRef = useRef<HTMLInputElement | null>(null)
+  const repeatAskedRef = useRef('') // «уже просили слово для этой лгушки/дня» — защита от цикла
+  // Цели рациона в диалоге настройки (игрок сам вводит «10 повторных + 3 новых»)
+  const [manageRepeatGoal, setManageRepeatGoal] = useState(10)
+  const [manageNewWordsGoal, setManageNewWordsGoal] = useState(3)
   const enRef = useRef<HTMLInputElement | null>(null)
   const ruRef = useRef<HTMLInputElement | null>(null)
 
@@ -518,7 +579,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         if (res.rollover.kind === 'escaped') {
           setCelebrate({
             title: 'Новый день!',
-            text: `${res.state.frogName} успешно сбежала вчера. Норма на сегодня: ${res.state.dailyNorm} ${pluralRu(res.state.dailyNorm, ['слово', 'слова', 'слов'])}.`,
+            text: `${res.state.frogName} успешно сбежала вчера. Рацион на сегодня: ${res.state.repeatGoal} ${pluralRu(res.state.repeatGoal, ['повтор', 'повтора', 'повторов'])} из списка + ${res.state.newWordsGoal} ${pluralRu(res.state.newWordsGoal, ['новое слово', 'новых слова', 'новых слов'])}.`,
           })
           setBubble(null)
         } else if (res.state.rationDone) {
@@ -854,10 +915,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         setRitualNote(null)
         setRitualAnswer('')
         sfx.finish()
-        const left = Math.max(0, nextState.dailyNorm - nextState.fedToday)
         setCelebrate({
           title: `${nextState.frogName} воскрешена!`,
-          text: `Обряд завершён: в словаре ${nextState.totalWords} ${pluralRu(nextState.totalWords, ['слово', 'слова', 'слов'])}. День ${nextState.dayNumber}: ${nextState.fedToday} из ${nextState.dailyNorm}${left > 0 ? ` — скорми ещё ${left} ${pluralRu(left, ['слово', 'слова', 'слов'])}, и лягушка будет сыта сегодня` : ' — рацион сегодняшнего дня уже выполнен'}.`,
+          text: `Обряд завершён: в словаре ${nextState.totalWords} ${pluralRu(nextState.totalWords, ['слово', 'слова', 'слов'])}. Рацион на сегодня: ${nextState.repeatGoal} ${pluralRu(nextState.repeatGoal, ['повтор', 'повтора', 'повторов'])} из списка + ${nextState.newWordsGoal} ${pluralRu(nextState.newWordsGoal, ['новое слово', 'новых слова', 'новых слов'])}.`,
         })
       }
     },
@@ -903,6 +963,73 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   useEffect(() => {
     if (phase === 'ritual' && state && !state.ritual?.active) setPhase('dead')
   }, [phase, state])
+
+  // ── Повторение слов из списка: ответ/пропуск/предъявить следующее ──────────
+  const frogRepeat = useCallback(
+    async (op: 'answer' | 'skip' | 'next', answer?: string) => {
+      if (!state?.frogId || repeatBusy) return
+      setRepeatBusy(true)
+      try {
+        const res = await api.submitFrogRepeat({
+          playerId: profile.id,
+          frogId: state.frogId,
+          op,
+          answer,
+          tzOffset,
+          name: profile.name,
+          avatar: profile.avatar,
+        })
+        if (!mountedRef.current) return
+        if (res.stats) applyServerStats(res.stats)
+        if (res.state) {
+          setState(res.state)
+          useFrogStatus.getState().setState(res.state)
+          if (!res.state.alive) {
+            setPhase('dead')
+            return
+          }
+        }
+        if (op === 'answer') {
+          if (res.wasCorrect === true) {
+            sfx.correct()
+            setXpFloat((v) => v + 1)
+          } else if (res.wasCorrect === false) {
+            sfx.wrong()
+          }
+        }
+        setRepeatNote({
+          tone: res.wasCorrect === false ? 'warn' : res.status === 'DONE' ? 'good' : res.wasCorrect === true ? 'good' : 'info',
+          text: res.message,
+        })
+        setRepeatAnswer('')
+        window.setTimeout(() => repeatInputRef.current?.focus(), 50)
+      } catch (e) {
+        if (mountedRef.current) {
+          setRepeatNote({ tone: 'warn', text: e instanceof Error ? e.message : 'Повтор не прошёл — попробуй ещё раз' })
+        }
+      } finally {
+        if (mountedRef.current) setRepeatBusy(false)
+      }
+    },
+    [state?.frogId, repeatBusy, profile.id, profile.name, profile.avatar, tzOffset],
+  )
+
+  // Слово предъявляется само: зашли в игру, сменился день или ответили — а
+  // предъявленного слова нет (и повторять есть что) — просим у лягушки следующее.
+  // repeatAskedRef защищает от цикла: «EMPTY»-ответы не перезапрашиваем в тот же день.
+  useEffect(() => {
+    if (phase !== 'game' || !state?.exists || !state.alive) return
+    if (state.rationDone || state.godUnlocked || state.repeatsDone) return
+    if ((state.fedWords?.length ?? 0) === 0) return
+    if (state.repeatNow) {
+      repeatAskedRef.current = ''
+      return
+    }
+    const askedKey = `${state.frogId}:${state.dayNumber}`
+    if (repeatAskedRef.current === askedKey) return
+    repeatAskedRef.current = askedKey
+    void frogRepeat('next')
+  }, [phase, state, frogRepeat])
 
   // ── Создание лягушки (новая или рестарт погибшей) ──────────────────────────
   const createFrog = useCallback(async (opts: {
@@ -957,7 +1084,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     }
   }, [profile.id, profile.name, profile.avatar, tzOffset, loadFrogs])
 
-  // Кастомизация существующей лягушки (из переключателя)
+  // Кастомизация существующей лягушки (из переключателя): имя/иконка + цели рациона
   const customizeFrog = useCallback(async () => {
     if (!manageFrog) return
     setManageBusy(true)
@@ -968,16 +1095,18 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         frogName: manageName,
         emoji: manageEmoji,
         color: manageColor,
+        // Игрок сам задаёт, сколько повторных и новых слов в день
+        repeatGoal: manageRepeatGoal,
+        newWordsGoal: manageNewWordsGoal,
       })
       if (!mountedRef.current) return
       setManageOpen(false)
       setFrogs((cur) => (cur ? cur.map((f) => (f.frogId === res.frog.frogId ? { ...f, ...res.frog } : f)) : cur))
-      // Если настроили активную лягушку — обновим её в текущем состоянии
-      setState((cur) =>
-        cur && cur.frogId === res.frog.frogId
-          ? { ...cur, frogName: res.frog.frogName, emoji: res.frog.emoji, color: res.frog.color, lang: res.frog.lang }
-          : cur,
-      )
+      // Если настроили активную лягушку — обновим её в текущем состоянии (цели
+      // рациона влияют на панель повторений — перезагружаем состояние целиком)
+      if (state && state.frogId === res.frog.frogId) {
+        void loadState(res.frog.frogId)
+      }
       const statusCur = useFrogStatus.getState().state
       if (statusCur && statusCur.frogId === res.frog.frogId) {
         useFrogStatus.getState().setState({
@@ -996,7 +1125,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     } finally {
       if (mountedRef.current) setManageBusy(false)
     }
-  }, [manageFrog, manageName, manageEmoji, manageColor, profile.id])
+  }, [manageFrog, manageName, manageEmoji, manageColor, manageRepeatGoal, manageNewWordsGoal, profile.id, state, loadState])
 
   // ── Кормление: ввод пары (стороны в любом порядке) ─────────────────────────
   const feed = useCallback(() => {
@@ -1279,9 +1408,10 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                   <li>🐸 Ты сам вспоминаешь пару: слово на русском и его перевод {activeLang.nameIn}.</li>
                   <li>🔤 Порядок не важен: «книга — book» или «book — книга» — раскладку менять не нужно.</li>
                   <li>⏰ Один таймер — до прихода Оли (полночь по твоим часам). Думай в своём темпе.</li>
-                  <li>📈 Норма 1-го дня: {frogNormForDay(1)} слов, каждый следующий день — на 1 больше.</li>
+                  <li>📈 Рацион дня: 10 повторов слов из списка + 3 новых слова — по умолчанию; числа меняются в настройках лягушки (карандаш в переключателе).</li>
+                  <li>🔄 Повторение: лягушка сама предлагает слова из списка (проблемные — чаще). Верно — слово показывается реже, ошибка — даст другое слово, а это вернётся уже завтра.</li>
                   <li>💀 Не успеешь до прихода Оли — лягушка погибнет от кринжа, и всё начнётся заново.</li>
-                  <li>✨ За каждое слово: +{FROG_XP_PER_WORD} XP. На брейкпоинтах лягушка эволюционирует.</li>
+                  <li>✨ За новое слово +{FROG_XP_PER_WORD} XP, за верный повтор +{FROG_XP_PER_REPEAT} XP. На брейкпоинтах лягушка эволюционирует.</li>
                   <li>🌍 Лягушек может быть несколько — по одной на язык (переключатель в игре).</li>
                 </ul>
               </>
@@ -1399,6 +1529,10 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // ── Игровая сцена (fullscreen) ─────────────────────────────────────────────
   if (!state || !stageInfo || !evo) return null
   const rationDone = state.rationDone
+  // Новая часть рациона закрыта? Повторная — отдельная панель (лгушка предлагает слова)
+  const newWordsDone = !state.godUnlocked && state.fedToday >= state.newWordsGoal
+  const repeatActive =
+    state.alive && !rationDone && !state.repeatsDone && !state.godUnlocked && ((state.fedWords?.length ?? 0) > 0 || Boolean(state.repeatNow))
 
   const bubbleTone =
     bubble?.tone === 'good'
@@ -1487,15 +1621,20 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         <div className={`relative w-full min-w-0 rounded-xl border-slate-400/30 px-3 py-2 sm:w-auto sm:max-w-xl sm:flex-1 sm:px-4 sm:py-2.5 ${PANEL}`}>
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0 truncate text-sm font-black text-white sm:text-base">
-              Покормлено: <span className="text-emerald-400">{state.fedToday}</span> / {state.dailyNorm}{' '}
-              {pluralRu(state.dailyNorm, ['слово', 'слова', 'слов'])}
+              🔄 Повторы: <span className="text-sky-300">{state.repeatedToday}</span>
+              <span className="text-slate-400">/{state.repeatGoal}</span>
+              <span className="mx-1.5 text-slate-500" aria-hidden>
+                ·
+              </span>
+              ✨ Новые: <span className="text-emerald-400">{state.fedToday}</span>
+              <span className="text-slate-400">/{state.newWordsGoal}</span>
             </span>
             <span className="hidden shrink-0 rounded-full bg-amber-400/90 px-2 py-0.5 text-[10px] font-black text-slate-950 sm:inline">
-              +{FROG_XP_PER_WORD} XP за слово
+              +{FROG_XP_PER_WORD} XP слово · +{FROG_XP_PER_REPEAT} повтор
             </span>
             {xpFloat > 0 && (
               <span key={xpFloat} className="frog-xp-float pointer-events-none absolute right-3 top-1 text-sm font-black text-amber-300">
-                +{FROG_XP_PER_WORD} XP
+                +XP
               </span>
             )}
           </div>
@@ -1590,7 +1729,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                         </span>
                       </span>
                     </button>
-                    {/* Кастомизация: имя/эмодзи/цвет */}
+                    {/* Кастомизация: имя/эмодзи/цвет/цели рациона */}
                     <button
                       type="button"
                       onClick={() => {
@@ -1599,11 +1738,13 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                         setManageLang(f.lang)
                         setManageEmoji(f.emoji)
                         setManageColor(f.color)
+                        setManageRepeatGoal(f.repeatGoal > 0 ? f.repeatGoal : 10)
+                        setManageNewWordsGoal(f.newWordsGoal >= 0 ? f.newWordsGoal : 3)
                         setSwitcherOpen(false)
                         setManageOpen(true)
                       }}
                       aria-label={`Настроить ${f.frogName}`}
-                      title="Имя, эмодзи и цвет иконки"
+                      title="Имя, эмодзи, цвет и рацион дня"
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-400/30 text-slate-300 transition hover:bg-slate-600/60"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -1620,6 +1761,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 setManageLang('en')
                 setManageEmoji('🐸')
                 setManageColor('')
+                setManageRepeatGoal(10)
+                setManageNewWordsGoal(3)
                 setSwitcherOpen(false)
                 setManageOpen(true)
               }}
@@ -1653,6 +1796,76 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
 
         <div className={`w-full max-w-2xl rounded-2xl border-slate-400/30 p-3 ${PANEL}`}>
+          {/* ── Панель повторения: лгушка предлагает слово из списка — игрок вводит перевод ── */}
+          {repeatActive && (
+            <div className="mb-2.5 rounded-xl border border-sky-400/40 bg-sky-500/10 p-3">
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-wide text-sky-200">
+                  🔄 Повторение — {state.repeatedToday} из {state.repeatGoal}
+                </span>
+                {state.repeatNow && (
+                  <button
+                    type="button"
+                    onClick={() => void frogRepeat('skip')}
+                    disabled={repeatBusy}
+                    aria-label="Пропустить слово без штрафа"
+                    title="Пропустить — слово вернётся позже, штрафа нет"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-500/50 px-2.5 py-1 text-[11px] font-bold text-slate-300 transition hover:bg-slate-700/60 disabled:opacity-50"
+                  >
+                    <SkipForward className="h-3 w-3" aria-hidden /> Пропустить
+                  </button>
+                )}
+              </div>
+              {state.repeatNow ? (
+                <>
+                  <div className="text-center">
+                    <div className="break-words text-2xl font-black text-white">
+                      {state.repeatNow.dir === 'EN2RU' ? state.repeatNow.en : state.repeatNow.ru}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-bold text-sky-300/90">
+                      {state.repeatNow.dir === 'EN2RU' ? 'Как это будет по-русски?' : `Как это будет ${activeLang.nameIn}?`}
+                    </div>
+                  </div>
+                  <div className="mt-2.5 flex gap-2">
+                    <Input
+                      ref={repeatInputRef}
+                      value={repeatAnswer}
+                      disabled={repeatBusy}
+                      onChange={(e) => setRepeatAnswer(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && repeatAnswer.trim()) void frogRepeat('answer', repeatAnswer)
+                      }}
+                      placeholder="Перевод…"
+                      aria-label="Перевод предложенного слова"
+                      className="h-11 flex-1 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+                    />
+                    <Button
+                      onClick={() => void frogRepeat('answer', repeatAnswer)}
+                      disabled={repeatBusy || !repeatAnswer.trim()}
+                      className="h-11 shrink-0 bg-sky-500 font-black text-white hover:bg-sky-400"
+                    >
+                      {repeatBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Ответить'}
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <p className="py-1 text-center text-sm font-bold text-slate-300">
+                  {repeatNote?.text ?? 'Готовим слово…'}
+                </p>
+              )}
+              {state.repeatNow && repeatNote && (
+                <p
+                  className={`mt-2 text-center text-xs font-bold ${
+                    repeatNote.tone === 'warn' ? 'text-red-300' : repeatNote.tone === 'good' ? 'text-emerald-300' : 'text-sky-200'
+                  }`}
+                  aria-live="polite"
+                >
+                  {repeatNote.text}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Живой счётчик очереди: считается из статусов и исчезает сам,
               когда все пары проверены (реплика больше не «липнет» навечно) */}
           {pendingCount > 0 && (
@@ -1739,7 +1952,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-ru"
                 ref={ruRef}
                 value={ru}
-                disabled={rationDone}
+                disabled={rationDone || newWordsDone}
                 onChange={(e) => setRu(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -1759,7 +1972,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-en"
                 ref={enRef}
                 value={en}
-                disabled={rationDone}
+                disabled={rationDone || newWordsDone}
                 onChange={(e) => setEn(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') feed()
@@ -1776,7 +1989,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           <div className="mt-2.5 flex justify-center">
             <Button
               onClick={feed}
-              disabled={rationDone || !ru.trim() || !en.trim()}
+              disabled={rationDone || newWordsDone || !ru.trim() || !en.trim()}
               className="h-11 w-full bg-amber-400 text-base font-black tracking-wide text-slate-950 shadow-[0_6px_20px_rgba(251,191,36,0.3)] hover:bg-amber-300 disabled:opacity-50 sm:w-64"
             >
               Покормить
@@ -1785,6 +1998,11 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           {rationDone && (
             <p className="mt-2 text-center text-xs font-bold text-emerald-300">
               🍽️ Рацион выполнен — {state.frogName} ждёт прихода Оли. Новая норма откроется после полуночи!
+            </p>
+          )}
+          {!rationDone && newWordsDone && (
+            <p className="mt-2 text-center text-xs font-bold text-sky-300">
+              ✨ Новые слова на сегодня закончились ({state.fedToday} из {state.newWordsGoal}) — повторяй слова из списка!
             </p>
           )}
         </div>
@@ -1828,6 +2046,10 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         onEmoji={setManageEmoji}
         color={manageColor}
         onColor={setManageColor}
+        repeatGoal={manageRepeatGoal}
+        onRepeatGoal={setManageRepeatGoal}
+        newWordsGoal={manageNewWordsGoal}
+        onNewWordsGoal={setManageNewWordsGoal}
         onSubmit={() => {
           if (manageFrog) void customizeFrog()
           else void createFrog({ frogName: manageName, lang: manageLang, emoji: manageEmoji, color: manageColor })

@@ -952,12 +952,42 @@ export const api = {
       `/api/frog/list?playerId=${encodeURIComponent(playerId)}`,
     ),
 
-  // Кастомизация лягушки: имя, эмодзи, цвет кружка иконки, язык
-  customizeFrog: (data: { playerId: string; frogId: string; frogName?: string; emoji?: string; color?: string; lang?: string }) =>
+  // Кастомизация лягушки: имя, эмодзи, цвет кружка иконки, язык + цели рациона
+  // (repeatGoal — сколько верных повторов в день, newWordsGoal — сколько новых слов;
+  // игрок вводит сам, по умолчанию 10 + 3)
+  customizeFrog: (data: {
+    playerId: string
+    frogId: string
+    frogName?: string
+    emoji?: string
+    color?: string
+    lang?: string
+    repeatGoal?: number
+    newWordsGoal?: number
+  }) =>
     json<{ ok: boolean; frog: import('./frog').FrogSummary }>('/api/frog/customize', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+
+  // Ежедневное повторение слов из списка: лягушка предъявляет слово (проблемные
+  // чаще), игрок вводит перевод; op 'answer'/'skip'/'next'. Верный ответ —
+  // +1 к повторам дня, слово показывается реже (система ГалИНКИ); ошибка —
+  // повтор не засчитан, лягушка сразу даёт ДРУГОЕ слово (ошибочное вернётся
+  // раньше — и завтра в первую очередь).
+  submitFrogRepeat: (data: {
+    playerId: string
+    frogId?: string
+    op: 'answer' | 'skip' | 'next'
+    answer?: string
+    tzOffset: number
+    name?: string
+    avatar?: string
+  }) =>
+    json<{ ok: boolean; status: import('./frog').FrogRepeatStatus; message: string; wasCorrect: boolean | null; expected: string | null; word: import('./frog').FrogRepeatWord | null; state: FrogStateDto | null; stats: ServerStats | null }>(
+      '/api/frog/repeat',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
 
   // Сдать пары слов в ОЧЕРЕДЬ кормления: ответ мгновенный — пары становятся
   // строками со статусом PENDING, фоновый воркер проверяет их батчами и сам
