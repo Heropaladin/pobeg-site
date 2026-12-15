@@ -73,15 +73,17 @@ export async function GET(req: NextRequest) {
     const isTeacher = normalizeUsername(me?.username ?? '') === GOD_USERNAME
 
     const submissions = await db.homeworkSubmission.findMany({
-      where: isTeacher ? {} : { studentId: playerId },
+      where: isTeacher
+        ? { teacherDeletedAt: null } // убранное учителем из списка не показываем (запись в базе жива)
+        : { studentId: playerId, studentDeletedAt: null },
       orderBy: [{ updatedAt: 'desc' }],
       take: 300,
     })
 
     const [pendingTeacher, newStudent] = await Promise.all([
-      db.homeworkSubmission.count({ where: { status: 'submitted' } }),
+      db.homeworkSubmission.count({ where: { status: 'submitted', teacherDeletedAt: null } }),
       db.homeworkSubmission.count({
-        where: { studentId: playerId, status: 'returned', studentReadAt: null },
+        where: { studentId: playerId, status: 'returned', studentReadAt: null, studentDeletedAt: null },
       }),
     ])
 
@@ -121,10 +123,13 @@ export async function POST(req: NextRequest) {
       studentName: me.name,
       studentAvatar: me.avatar,
       // Повторная сдача: снова на проверку; прошлые ревью остаются в записи
-      // (история в одном поле), бейдж учителя загорается заново
+      // (история в одном поле), бейдж учителя загорается заново. Работа вернётся
+      // и в списки тех, кто успел убрать её оттуда: новая версия — новое событие.
       status: 'submitted',
       submittedAt: new Date(),
       studentReadAt: new Date(),
+      teacherDeletedAt: null,
+      studentDeletedAt: null,
     }
 
     const submission = await db.homeworkSubmission.upsert({

@@ -40,8 +40,11 @@ export async function POST(req: NextRequest) {
         grade: String(body.grade ?? '').slice(0, 50),
         status: 'returned',
         reviewedAt: new Date(),
-        // Бейдж ученика загорается заново: работа вернулась с ревью
+        // Бейдж ученика загорается заново: работа вернулась с ревью.
+        // Если ученик успел убрать работу из своего списка — возвращаем её туда:
+        // новое ревью — новое событие, прятать его от ученика нельзя.
         studentReadAt: null,
+        studentDeletedAt: null,
       },
     })
 

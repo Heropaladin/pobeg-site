@@ -21,9 +21,11 @@ export async function GET(req: NextRequest) {
     const isTeacher = normalizeUsername(me?.username ?? '') === GOD_USERNAME
 
     const [pendingTeacher, newStudent] = await Promise.all([
-      isTeacher ? db.homeworkSubmission.count({ where: { status: 'submitted' } }) : Promise.resolve(0),
+      isTeacher
+        ? db.homeworkSubmission.count({ where: { status: 'submitted', teacherDeletedAt: null } })
+        : Promise.resolve(0),
       db.homeworkSubmission.count({
-        where: { studentId: playerId, status: 'returned', studentReadAt: null },
+        where: { studentId: playerId, status: 'returned', studentReadAt: null, studentDeletedAt: null },
       }),
     ])
 

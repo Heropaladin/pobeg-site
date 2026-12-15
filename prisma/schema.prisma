@@ -463,6 +463,8 @@ model HomeworkSubmission {
   reviewComment    String    @default("") // комментарий преподавателя
   grade            String    @default("") // оценка («5», «5+», «зачёт»…)
   status           String    @default("submitted") // submitted | returned
+  teacherDeletedAt DateTime? // учитель убрал работу ИЗ СВОЕГО СПИСКА (сама работа и её ревью сохраняются — ученик видит всё)
+  studentDeletedAt DateTime? // ученик убрал работу из своего списка (текст и ревью сохраняются — проделанная работа не теряется)
   submittedAt      DateTime  @default(now())
   reviewedAt       DateTime?
   studentReadAt    DateTime? // ученик открыл возвращённую работу — бейдж гаснет
@@ -515,16 +517,20 @@ model FrogEscape {
   color           String   @default("")   // кастомизация иконки: цвет кружка (hex, пусто — фирменный зелёный)
   frogName        String   @default("Лягушка") // имя, выбранное игроком при старте забега
   alive           Boolean  @default(true) // false — лягушка погибла от кринжа, ждёт нового забега
-  dayNumber       Int      @default(1) // день забега: 1-й день норма 10, 2-й — 11 и т.д.
-  dailyNorm       Int      @default(10) // норма слов текущего дня (BASE + dayNumber - 1)
-  fedToday        Int      @default(0) // скормлено слов сегодня
+  dayNumber       Int      @default(1) // день забега (растёт только при выполненном рационе)
+  dailyNorm       Int      @default(13) // норма слов текущего дня = repeatGoal + newWordsGoal (для совместимости/статистики)
+  repeatGoal      Int      @default(10) // сколько ПРАВИЛЬНЫХ ПОВТОРОВ слов из списка нужно в день (игрок настраивает сам)
+  newWordsGoal    Int      @default(3)  // сколько НОВЫХ слов в день (игрок настраивает сам)
+  fedToday        Int      @default(0) // скормлено НОВЫХ слов сегодня (повторы не считаются)
+  repeatedToday   Int      @default(0) // верных повторов сегодня
+  repeatNow       Json?    // текущее предъявленное слово повтора { ru, en, dir: "RU2EN"|"EN2RU" } (null — ничего не предъявлено)
   totalWords      Int      @default(0) // всего слов за забег (эволюция: 10/50/150/400/750/1000)
   escapes         Int      @default(0) // успешных побегов в текущем забеге
   deaths          Int      @default(0) // смертей за всё время (не сбрасывается)
   bestTotalWords  Int      @default(0) // рекорд слов за один забег (не сбрасывается)
   lastDayKey      String   @default("") // локальный день последней активности YYYY-MM-DD
   tzOffsetMinutes Int      @default(0) // часовой пояс игрока (new Date().getTimezoneOffset())
-  fedWords        Json     @default("[]") // [{ ru, en, day }] — съеденные пары за забег (запрет повторов)
+  fedWords        Json     @default("[]") // [{ ru, en, day, c?, w?, streak?, due? }] — съеденные пары за забег + статистика повторов (c — верных повторов, w — ошибок, streak — серия верных, due — день следующего показа; чем чаще ошибки, тем раньше слово снова покажется)
   godUnlocked     Boolean  @default(false) // god-кнопка «разблокировать»: норма дня снимается, выполненные дни засчитываются на месте — игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд
   // ── Обряд воскрешения: лягушка погибла, игрок вспоминает скормленные слова ──
   // По одному слову вразнобой: то русское (вводи английский перевод), то английское

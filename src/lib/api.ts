@@ -394,6 +394,14 @@ export const api = {
   markHomeworkRead: (submissionId: string, playerId: string) =>
     json<{ ok: boolean }>('/api/homework/read', { method: 'POST', body: JSON.stringify({ submissionId, playerId }) }),
 
+  // Убрать работу ИЗ СПИСКА (мягкое удаление): запись в базе остаётся — текст
+  // ученика и ревью сохраняются; учителю исчезает из его списка, ученику — из его.
+  deleteHomework: (submissionId: string, playerId: string) =>
+    json<{ ok: boolean; scope: 'teacher' | 'student' }>(`/api/homework/${encodeURIComponent(submissionId)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ playerId }),
+    }),
+
   updateVocabularyWord: (
     id: string,
     data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string; language?: string },

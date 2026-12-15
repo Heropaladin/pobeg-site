@@ -16,6 +16,16 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { api, type HomeworkSubmissionDto } from '@/lib/api'
 import { usePlayer } from '@/lib/player'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
@@ -24,7 +34,7 @@ import { sanitizeRichHtml } from '@/lib/rich-text'
 import { refreshHomeworkBadge } from '@/lib/homework-badge'
 import { useToast } from '@/hooks/use-toast'
 import { RichTextEditor } from './rich-text-editor'
-import { ArrowLeft, Check, CheckCircle2, Clock, Loader2, NotebookPen, PenLine, Send } from 'lucide-react'
+import { ArrowLeft, Check, CheckCircle2, Clock, Loader2, NotebookPen, PenLine, Send, X } from 'lucide-react'
 
 // ── Режим страницы: учитель (Li) или ученик ──
 // god-режим включается автоматически при входе под Li (syncGodAutoEnable);
@@ -65,6 +75,9 @@ export function HomeworkView() {
   const [mode, setMode] = useState<'teacher' | 'student'>(looksTeacher ? 'teacher' : 'student')
   const [submissions, setSubmissions] = useState<HomeworkSubmissionDto[] | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
+  // Мягкое удаление из списка: подтверждение по карточке, запись в базе остаётся
+  const [deleteTarget, setDeleteTarget] = useState<HomeworkSubmissionDto | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
   const reload = useCallback(() => {
     api
@@ -82,6 +95,30 @@ export function HomeworkView() {
   useEffect(() => {
     reload()
   }, [reload])
+
+  const confirmDelete = useCallback(async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
+    const wasTeacher = mode === 'teacher'
+    // Оптимистично скрываем из списка; в базе работа остаётся навсегда
+    setSubmissions((prev) => prev?.filter((s) => s.id !== deleteTarget.id) ?? prev)
+    setDeleteTarget(null)
+    try {
+      await api.deleteHomework(deleteTarget.id, playerId)
+      refreshHomeworkBadge()
+      toast({
+        title: 'Убрано из вашего списка',
+        description: wasTeacher
+          ? `Работа «${deleteTarget.taskTitle || 'задание'}» больше не в папке, но всё, что сделал ученик, сохранено.`
+          : 'Проделанная работа и ревью преподавателя сохранены на сервере.',
+      })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось убрать работу', variant: 'destructive' })
+      reload()
+    } finally {
+      setDeleting(false)
+    }
+  }, [deleteTarget, mode, playerId, toast, reload])
 
   const opened = submissions?.find((s) => s.id === openId) ?? null
 
@@ -128,11 +165,18 @@ export function HomeworkView() {
             const isPending = s.status === 'submitted'
             const isNewForStudent = mode === 'student' && s.status === 'returned' && !s.studentReadAt
             return (
-              <button
+              <div
                 key={s.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => setOpenId(s.id)}
-                className={`flex w-full items-start gap-3 rounded-3xl border p-4 text-left shadow-sm transition ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setOpenId(s.id)
+                  }
+                }}
+                className={`flex w-full items-start gap-3 rounded-3xl border p-4 text-left shadow-sm transition cursor-pointer ${
                   isNewForStudent
                     ? 'border-teal-300 bg-teal-50/60 hover:bg-teal-50'
                     : isPending
@@ -179,11 +223,60 @@ export function HomeworkView() {
                     <span className="mt-1 line-clamp-2 block text-xs font-semibold text-gray-400">{s.taskInstructions}</span>
                   )}
                 </span>
-              </button>
+                {/* Убрать из списка: запись остаётся в базе (работа ученика сохраняется) */}
+                <span
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Убрать «${s.taskTitle || 'задание'}» из списка`}
+                  title={mode === 'teacher' ? 'Убрать из списка — работа ученика сохранится' : 'Убрать из списка — работа сохранится'}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setDeleteTarget(s)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setDeleteTarget(s)
+                    }
+                  }}
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-gray-300 transition hover:bg-red-50 hover:text-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </span>
+              </div>
             )
           })}
         </div>
       )}
+
+      {/* Подтверждение мягкого удаления: из списка, но не из базы */}
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(v) => !v && setDeleteTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Убрать из списка?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {mode === 'teacher'
+                ? `Работа «${deleteTarget?.taskTitle || 'задание'}» исчезнет из вашей папки. Текст ученика, ваши правки и оценка останутся сохранёнными — ничего не теряется.`
+                : 'Работа исчезнет из вашего списка. Проделанная работа и ревью преподавателя останутся сохранёнными — ничего не теряется.'}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>Оставить</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleting}
+              onClick={(e) => {
+                e.preventDefault()
+                void confirmDelete()
+              }}
+              className="bg-red-500 font-black hover:bg-red-600"
+            >
+              {deleting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <X className="mr-1 h-4 w-4" />}
+              Убрать из списка
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
