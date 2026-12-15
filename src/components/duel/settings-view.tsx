@@ -28,6 +28,7 @@ import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState 
 import { useToast } from '@/hooks/use-toast'
 import type { Tab } from './bottom-nav'
 import { BadgeCheck, CloudCog, Download, FlaskConical, HardDrive, KeyRound, Loader2, LogOut, LogIn, Pencil, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
+import { BugReportsSection } from './bug-reports-section'
 
 // Тестовый профиль из GET /api/player/god
 interface TestPlayerInfo {
@@ -686,6 +687,9 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
             />
           </div>
         </div>
+
+        {/* ── Баг-репорты игроков (god): что сломалось, где, кто ── */}
+        {isGodOwner && <BugReportsSection />}
 
         {/* God-режим и уборка тестовых профилей — только для аккаунта Li */}
         {isGodOwner && (

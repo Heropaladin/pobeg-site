@@ -24,6 +24,7 @@ import {
 } from '@/lib/answer-match'
 import { formatAnswer } from '@/lib/utils'
 import { sfx } from '@/lib/sound'
+import { updateBugContext } from '@/lib/bug-context'
 import { sanitizeRichHtml } from '@/lib/rich-text'
 import { hasGateBlocks } from '@/lib/lesson-content'
 import { StepBlocksView } from './blocks-view'
@@ -453,6 +454,14 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
   const soundOn = settings.sound
   const q = queue[index]
 
+  // Контекст баг-репорта (тест слов юнита): слово и вопрос — на кнопке «🐞».
+  // Эффект стоит ДО ранних возвратов (rules-of-hooks), queue/index — state выше
+  useEffect(() => {
+    const cur = queue[index]
+    if (!cur) return
+    updateBugContext({ taskTitle: `Слова юнита: ${unit.title}`, prompt: cur.prompt })
+  }, [queue, index, unit.title])
+
   // Вопрос по слову (формат отличается от прошлого) + данные для «работы над ошибками»
   const makeQueueItem = (w: VocabTestWord): VocabTestQ => ({
     ...makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current),
@@ -868,6 +877,15 @@ function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: Lesso
   const total = queue.length
   const soundOn = settings.sound
 
+  // Контекст баг-репорта: репортим конкретный вопрос урока без отрыва —
+  // на кнопке «🐞» уже юнит и текст вопроса
+  useEffect(() => {
+    updateBugContext({
+      taskTitle: unitMeta ? `Урок: ${unitMeta.title}` : 'Урок · Проверка',
+      prompt: q?.prompt ?? '',
+    })
+  }, [q?.prompt, unitMeta?.title])
+
   // Пенальти: ошибка → +5 похожих вопросов (то же правило → та же тема → любые) в конец очереди
   const appendSimilar = (wrongQ: QuizQuestion) => {
     const pool = similarPool ?? []
@@ -1171,6 +1189,14 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
 
   const q = queue[index]
   const soundOn = settings.sound
+
+  // Контекст баг-репорта (адаптивный тест юнита): конкретный вопрос — на кнопке «🐞»
+  useEffect(() => {
+    updateBugContext({
+      taskTitle: unitMeta ? `Урок: ${unitMeta.title}` : 'Урок · Тест',
+      prompt: q?.prompt ?? '',
+    })
+  }, [q?.prompt, unitMeta?.title])
 
   const settle = (isCorrect: boolean, answer: string, evaluation: AnswerEvaluationWithRequirements | null = null) => {
     if (phase !== 'answering' || !q) return

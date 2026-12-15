@@ -16,6 +16,7 @@ import { isTextAnswerCorrect, evaluateTextAnswerWithRequirements, normalizeAnswe
 import { formatAnswer } from '@/lib/utils'
 import { useEnterAction } from '@/hooks/use-enter-action'
 import { api } from '@/lib/api'
+import { updateBugContext } from '@/lib/bug-context'
 
 // Проверка текстовых ответов живёт в '@/lib/answer-match' — общие правила
 // (регистр, пунктуация, краткие/полные формы, порядок строк).
@@ -141,6 +142,11 @@ function QuizStep({
   const timeSec = Math.ceil(timeLeftMs / 1000)
   const timerDanger = timePerQuestion > 0 && timeSec <= 5
 
+  // Контекст баг-репорта: репортим конкретный вопрос соло без отрыва
+  useEffect(() => {
+    updateBugContext({ prompt: q.prompt })
+  }, [q.prompt])
+
   // Enter жмёт «Далее →» на экране результата (соло-тренировка, как в концепт-арте №2)
   useEnterAction(phase === 'revealed' && Boolean(reveal), onNext)
 
@@ -244,6 +250,11 @@ export function QuizRunner({
 
   const q = queue[index]
   const total = queue.length
+
+  // Контекст баг-репорта: название тренировки на кнопке «🐞»
+  useEffect(() => {
+    updateBugContext({ taskTitle: title })
+  }, [title])
 
   const handleSettled = useCallback(
     ({ correct, gained, answer }: { correct: boolean; gained: number; answer: string }) => {

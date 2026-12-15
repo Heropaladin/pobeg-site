@@ -1,0 +1,163 @@
+'use client'
+
+// ─── Раздел «Баг-репорты» в Настройках (god-аккаунт Li) ─────────────────────────
+// Список репортов из быстрой кнопки «🐞»: текст, кто прислал, КОГДА и с каким
+// контекстом (экран/юнит/задание/вопрос — прикладывается автоматически).
+// Пометить «исправлено» / вернуть в «новые», удалить разобранное.
+
+import { useCallback, useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { api } from '@/lib/api'
+import { useToast } from '@/hooks/use-toast'
+import { Bug, Check, Loader2, RotateCcw, Trash2 } from 'lucide-react'
+
+interface BugReportItem {
+  id: string
+  playerId: string
+  playerName: string
+  message: string
+  context: { view: string; unitTitle: string; taskTitle: string; prompt: string }
+  status: 'new' | 'fixed'
+  createdAt: string
+  fixedAt: string | null
+}
+
+export function fmtReportDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  } catch {
+    return ''
+  }
+}
+
+export function BugReportsSection() {
+  const { toast } = useToast()
+  const [reports, setReports] = useState<BugReportItem[] | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const reload = useCallback(() => {
+    api
+      .getBugReports()
+      .then((res) => setReports(res.reports))
+      .catch(() => setReports([]))
+  }, [])
+
+  useEffect(() => {
+    reload()
+  }, [reload])
+
+  const setStatus = async (id: string, status: 'new' | 'fixed') => {
+    setBusyId(id)
+    try {
+      await api.setBugReportStatus(id, status)
+      setReports((cur) => cur?.map((r) => (r.id === id ? { ...r, status, fixedAt: status === 'fixed' ? new Date().toISOString() : null } : r)) ?? cur)
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось изменить статус', variant: 'destructive' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const remove = async (id: string) => {
+    setBusyId(id)
+    try {
+      await api.deleteBugReport(id)
+      setReports((cur) => cur?.filter((r) => r.id !== id) ?? cur)
+      toast({ title: 'Репорт удалён' })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось удалить репорт', variant: 'destructive' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const list = reports ?? []
+  const newCount = list.filter((r) => r.status === 'new').length
+
+  return (
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 font-black text-gray-900">
+          <Bug className="h-4 w-4 text-amber-500" aria-hidden /> Баг-репорты
+          {newCount > 0 && (
+            <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-black text-white">{newCount} новых</span>
+          )}
+        </div>
+        <Button variant="ghost" size="sm" onClick={reload} aria-label="Обновить список репортов" className="rounded-full font-bold text-gray-400">
+          <RotateCcw className="h-4 w-4" />
+        </Button>
+      </div>
+      <p className="mt-0.5 text-xs text-gray-400">
+        Игроки жмут плавающую кнопку «🐞» прямо из урока — репорт прилетает сюда вместе с экраном, заданием и вопросом.
+      </p>
+
+      {reports === null ? (
+        <div className="grid place-items-center py-6 text-amber-500">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : list.length === 0 ? (
+        <p className="py-4 text-center text-sm font-bold text-gray-400">Репортов пока нет — тишина и порядок.</p>
+      ) : (
+        <div className="nice-scroll mt-3 max-h-96 space-y-2 overflow-y-auto pr-1">
+          {[...list].sort((a, b) => (a.status === b.status ? b.createdAt.localeCompare(a.createdAt) : a.status === 'new' ? -1 : 1)).map((r) => (
+            <div
+              key={r.id}
+              className={`rounded-2xl border p-3 ${
+                r.status === 'new' ? 'border-amber-200 bg-amber-50/50' : 'border-gray-100 bg-gray-50/60 opacity-75'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-gray-800">{r.message}</div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-gray-400">
+                    <span>{r.playerName || 'гость'}</span>
+                    <span>·</span>
+                    <span>{fmtReportDate(r.createdAt)}</span>
+                    {r.status === 'fixed' && (
+                      <>
+                        <span>·</span>
+                        <span className="font-black text-teal-600">исправлено {r.fixedAt ? fmtReportDate(r.fixedAt) : ''}</span>
+                      </>
+                    )}
+                  </div>
+                  {(r.context.unitTitle || r.context.taskTitle || r.context.prompt || r.context.view) && (
+                    <div className="mt-1.5 rounded-xl bg-orange-50 px-2.5 py-1.5 text-[11px] font-bold text-gray-500">
+                      {r.context.view && <span className="text-orange-500">{r.context.view}</span>}
+                      {r.context.unitTitle && <div>📦 {r.context.unitTitle}</div>}
+                      {r.context.taskTitle && <div>🎯 {r.context.taskTitle}</div>}
+                      {r.context.prompt && <div className="truncate">❓ {r.context.prompt}</div>}
+                    </div>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-col gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void setStatus(r.id, r.status === 'new' ? 'fixed' : 'new')}
+                    disabled={busyId === r.id}
+                    aria-label={r.status === 'new' ? 'Пометить исправленным' : 'Вернуть в новые'}
+                    title={r.status === 'new' ? 'Исправлено' : 'Вернуть в новые'}
+                    className="h-8 rounded-lg px-2 text-teal-600 hover:bg-teal-50"
+                  >
+                    {busyId === r.id ? <Loader2 className="h-4 w-4 animate-spin" /> : r.status === 'new' ? <Check className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void remove(r.id)}
+                    disabled={busyId === r.id}
+                    aria-label="Удалить репорт"
+                    title="Удалить"
+                    className="h-8 rounded-lg px-2 text-gray-400 hover:bg-red-50 hover:text-red-500"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

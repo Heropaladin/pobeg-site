@@ -402,6 +402,45 @@ export const api = {
       body: JSON.stringify({ playerId }),
     }),
 
+  // ─── Баг-репорты (быстрая кнопка «🐞») ───────────────────────────────────────
+
+  // Отправка репорта любым игроком (в том числе гостем): текст + автоконтекст
+  // экрана (вкладка/юнит/задание/вопрос — из useBugContext)
+  submitBugReport: (data: {
+    playerId?: string
+    playerName?: string
+    message: string
+    context?: { view?: string; unitTitle?: string; taskTitle?: string; prompt?: string }
+  }) =>
+    json<{ ok: boolean; id: string }>('/api/bugreport', { method: 'POST', body: JSON.stringify(data) }),
+
+  // Список репортов (god, заголовки Li прикладываются сами): новые сверху
+  getBugReports: () =>
+    json<{
+      reports: {
+        id: string
+        playerId: string
+        playerName: string
+        message: string
+        context: { view: string; unitTitle: string; taskTitle: string; prompt: string }
+        status: 'new' | 'fixed'
+        createdAt: string
+        fixedAt: string | null
+      }[]
+      newCount: number
+    }>(`/api/bugreport?t=${Date.now()}`),
+
+  // Пометить репорт исправленным / вернуть в новые (god)
+  setBugReportStatus: (id: string, status: 'new' | 'fixed') =>
+    json<{ ok: boolean; status: string }>(`/api/bugreport/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  // Удалить репорт (god)
+  deleteBugReport: (id: string) =>
+    json<{ ok: boolean }>(`/api/bugreport/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   updateVocabularyWord: (
     id: string,
     data: { word?: string; translation?: string; transcription?: string; audioUrl?: string; imageUrl?: string; imageThumbUrl?: string; language?: string },

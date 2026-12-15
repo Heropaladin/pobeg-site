@@ -24,6 +24,8 @@ import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { initXpSync } from '@/lib/xp-sync'
 import { useHomeworkBadge } from '@/lib/homework-badge'
 import { XpSyncBanner } from './xp-sync-banner'
+import { BugReportButton } from './bug-report'
+import { resetBugContext } from '@/lib/bug-context'
 import { api } from '@/lib/api'
 import { syncGodAutoEnable } from '@/lib/god-mode'
 import {
@@ -85,6 +87,12 @@ export default function App() {
 
   // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
   useFrogStatusPoll()
+
+  // Контекст баг-репорта: смена вкладки сбрасывает уточнения и ставит экран.
+  // Внутри вкладок урок/соло уточняют контекст (юнит/задание/вопрос сами)
+  useEffect(() => {
+    resetBugContext(TAB_TITLES[tab] ?? tab)
+  }, [tab])
 
   useEffect(() => {
     warmUpVoices()
@@ -359,6 +367,22 @@ export default function App() {
       {/* Плашка «Отправляем прогресс… / Нет связи — повтор отправки… / Доставлено»: */}
       {/* честный статус доставки XP и бипок вместо молчаливых потерь */}
       {mounted && !showAuthGate && <XpSyncBanner lifted={hideNav} />}
+      {/* Быстрая кнопка баг-репорта: доступна на любом экране, без отрыва от урока */}
+      {mounted && !showAuthGate && <BugReportButton lifted={hideNav} />}
     </div>
   )
+}
+
+// Подписи вкладок для контекста баг-репорта (что видит учитель в репорте)
+const TAB_TITLES: Record<string, string> = {
+  duels: 'Дуэли',
+  broccoli: 'броуГалли',
+  frog: 'Побег',
+  solo: 'Соло',
+  study: 'Обучение',
+  galinki: 'ГалИНКИ',
+  homework: 'Домашка',
+  top: 'Топ',
+  profile: 'Профиль',
+  settings: 'Настройки',
 }

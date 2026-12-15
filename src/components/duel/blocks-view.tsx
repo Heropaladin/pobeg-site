@@ -14,6 +14,7 @@ import { useEnterAction } from '@/hooks/use-enter-action'
 import { useSyncedRef } from '@/hooks/use-synced-ref'
 import { usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
+import { updateBugContext } from '@/lib/bug-context'
 import {
   drillItemAnswerable,
   drillTopics,
@@ -629,6 +630,12 @@ function ContentQuizQuestionCard({
   const [typed, setTyped] = useState('')
   const [wrongFlash, setWrongFlash] = useState(false)
   const [hintShown, setHintShown] = useState(false)
+
+  // Контекст баг-репорта: игрок репортит конкретный вопрос без отрыва от урока —
+  // на кнопке «🐞» уже будет этот вопрос
+  useEffect(() => {
+    updateBugContext({ taskTitle: isPenalty ? 'Штрафной вопрос' : 'Задание урока', prompt: question.text })
+  }, [question.text, isPenalty])
 
   // Варианты без пустых (учитель ещё не заполнил) — вопрос решается сразу при клике
   const options = question.options.filter((o) => o.trim())
