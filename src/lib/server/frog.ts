@@ -60,6 +60,7 @@ interface FrogRow {
   deaths: number
   bestTotalWords: number
   lastDayKey: string
+  doneDayKey: string
   tzOffsetMinutes: number
   fedWords: Prisma.JsonValue
   godUnlocked: boolean
@@ -120,6 +121,16 @@ function repeatsSatisfied(row: FrogRow): boolean {
 function rationDoneOf(row: FrogRow): boolean {
   if (row.godUnlocked) return false
   return row.fedToday >= Math.max(0, row.newWordsGoal) && repeatsSatisfied(row)
+}
+
+// Часовой пояс для расчётов: явное значение от клиента — приоритетно; иначе —
+// сохранённый пояс лягушки (никаких дефолтных нулей: они сдвигали локальную
+// полночь и убивали лягушек посреди дня). Игра привязана к ЛОКАЛЬНОМУ времени
+// игрока.
+function tzOf(explicit: number | undefined | null, fallback: number): number {
+  if (explicit === undefined || explicit === null) return fallback
+  const n = Number(explicit)
+  return Number.isFinite(n) ? clampTz(n) : fallback
 }
 
 // Очередь обряда воскрешения (строки вида { ru, en, dir } кладём только мы)
@@ -254,11 +265,16 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
     return { row, rollover: { kind: 'none', fromNorm: row.dailyNorm, toNorm: row.dailyNorm } }
   }
 
-  // День засчитан, если рацион закрыт: у god-лягушки — по числу кормлений
-  // (fedToday >= dailyNorm), у обычной — по обеим частям рациона
+  // День засчитан, если рацион закрыт. Главный источник правды — отметка
+  // doneDayKey: она ставится В МОМЕНТ выполнения рациона и не зависит от
+  // текущих счётчиков (счётчики смешивают дни, если смена дня «висела», и
+  // меняют смысл при деплое новых правил — так лягушки умирали за давно
+  // закрытые дни). Отметки нет (старые записи) — судим по счётчикам.
+  // god-режим — по числу кормлений, как раньше.
+  const markedDone = row.doneDayKey !== '' && row.doneDayKey === row.lastDayKey
   const dayDone = row.godUnlocked
     ? row.fedToday >= row.dailyNorm
-    : rationDoneOf(row)
+    : markedDone || rationDoneOf(row)
   if (dayDone) {
     // Побег засчитан в момент выполнения рациона; полночь просто открывает новый день.
     const gapDays = dayGap(row.lastDayKey, today)
@@ -272,6 +288,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
           fedToday: 0,
           repeatedToday: 0,
           repeatNow: Prisma.JsonNull, // новый день — новые предложения слов
+          doneDayKey: '', // новый день пока не выполнен
           escapes: { increment: 1 }, // успешный побег: счётчик растёт каждый выполненный день
           lastDayKey: today,
         },
@@ -356,7 +373,7 @@ export async function getFrogState(params: {
   frogId?: string | null
   name?: string
   avatar?: string
-  tzOffset: number
+  tzOffset?: number
 }): Promise<{ state: FrogStateDto; rollover: FrogRollover; stats: PlayerStatsDto }> {
   const { stats } = await ensurePlayer({
     id: params.playerId,
@@ -364,17 +381,19 @@ export async function getFrogState(params: {
     avatar: params.avatar,
     tzOffset: params.tzOffset,
   })
-  const tz = clampTz(params.tzOffset)
   const row = await resolveFrogRow(params.playerId, params.frogId)
   if (!row) {
     return { state: emptyFrogState(), rollover: { kind: 'none', fromNorm: 0, toNorm: 0 }, stats: toPublicPlayerDto(stats) }
   }
-  // Сменился часовой пояс — запоминаем (дни дальше считаем по новому поясу)
+  // Часовой пояс: считается по ЛОКАЛЬНОМУ времени игрока. Клиент может прислать
+  // свежий пояс — тогда запоминаем его; без явного значения используем
+  // сохранённый (дефолтный 0 сдвигал полночь и убивал лягушек посреди дня).
+  const tz = tzOf(params.tzOffset, row.tzOffsetMinutes)
   const current: FrogRow =
     row.tzOffsetMinutes !== tz
       ? { ...row, tzOffsetMinutes: tz }
       : row
-  if (row.tzOffsetMinutes !== tz) {
+  if (row.tzOffsetMinutes !== tz && params.tzOffset !== undefined) {
     await db.frogEscape.update({ where: { id: row.id }, data: { tzOffsetMinutes: tz } })
   }
   const { row: resolved, rollover } = await resolveDay(current, Date.now())
@@ -454,7 +473,7 @@ export async function createFrogRun(params: {
   name?: string
   avatar?: string
   frogName: string
-  tzOffset: number
+  tzOffset?: number
   force?: boolean // для frogId: бросить ЖИВУЮ лягушку и начать её заново (смерть +1)
   frogId?: string // какую лягушку перезапустить (без него — создать новую)
   lang?: string // язык изучения (для новой лягушки)
@@ -467,12 +486,11 @@ export async function createFrogRun(params: {
     avatar: params.avatar,
     tzOffset: params.tzOffset,
   })
-  const tz = clampTz(params.tzOffset)
+  const tzForNew = tzOf(params.tzOffset, 0)
   const cleanName = cleanFrogName(params.frogName)
   const lang = frogLangByCode(params.lang).code
   const emoji = params.emoji !== undefined ? cleanEmoji(params.emoji) : '🐸'
   const color = params.color !== undefined ? cleanColor(params.color) : ''
-  const today = frogLocalDayKey(Date.now(), tz)
 
   // ── Рестарт конкретной лягушки ──
   if (params.frogId) {
@@ -488,6 +506,10 @@ export async function createFrogRun(params: {
       return { state: frogStateDto(row), stats: toPublicPlayerDto(stats) }
     }
     const wasAlive = Boolean(row.alive)
+    // Перезапуск — по ЛОКАЛЬНОМУ времени игрока: свежий пояс от клиента
+    // приоритетен, иначе — сохранённый пояс этой лягушки.
+    const tz = tzOf(params.tzOffset, row.tzOffsetMinutes)
+    const today = frogLocalDayKey(Date.now(), tz)
     const restarted = await db.frogEscape.update({
       where: { id: row.id },
       data: {
@@ -503,6 +525,7 @@ export async function createFrogRun(params: {
         repeatNow: Prisma.JsonNull,
         totalWords: 0,
         escapes: 0,
+        doneDayKey: '',
         ...(wasAlive
           ? {
               deaths: { increment: 1 },
@@ -543,8 +566,9 @@ export async function createFrogRun(params: {
       repeatNow: Prisma.JsonNull,
       totalWords: 0,
       escapes: 0,
-      lastDayKey: today,
-      tzOffsetMinutes: tz,
+      doneDayKey: '',
+      lastDayKey: frogLocalDayKey(Date.now(), tzForNew),
+      tzOffsetMinutes: tzForNew,
       fedWords: [],
       // Явно задаём JSON-колонку обряда: пустая строка вместо [] ломает
       // типизированные чтения (см. normalizeJsonColumns)
@@ -1532,7 +1556,7 @@ export async function enqueueFrogFeed(params: {
   avatar?: string
   frogId?: string | null
   pairs: { a: string; b: string }[]
-  tzOffset: number
+  tzOffset?: number
 }): Promise<{
   queued: FrogCheckDto[]
   rejected: { a: string; b: string; status: FrogCheckDto['status']; message: string }[]
@@ -1679,7 +1703,7 @@ export async function pollFrogFeed(params: {
   frogId?: string | null
   name?: string
   avatar?: string
-  tzOffset: number
+  tzOffset?: number
 }): Promise<{ checks: FrogCheckDto[]; state: FrogStateDto | null; stats: PlayerStatsDto }> {
   const { stats } = await ensurePlayer({
     id: params.playerId,
@@ -1817,6 +1841,18 @@ export async function applyCheckedWord(
     return { status: 'INVALID', note: 'Не удалось применить слово — попробуй ещё раз.', owned: true }
   }
 
+  // Рацион дня закрыт этим словом (новые + повторы) — ставим отметку выполнения:
+  // смена дня будет судить по ней, а не по счётчикам (честно при «висевшей»
+  // смене дня и деплоях новых правил).
+  if (!updated.godUnlocked && updated.fedToday >= Math.max(0, current.newWordsGoal) && repeatsSatisfied(current)) {
+    await db.frogEscape
+      .update({
+        where: { id: updated.id },
+        data: { doneDayKey: frogLocalDayKey(Date.now(), current.tzOffsetMinutes) },
+      })
+      .catch(() => undefined)
+  }
+
   // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу
   if (updated.godUnlocked && updated.fedToday >= updated.dailyNorm) {
     await db.frogEscape.update({
@@ -1922,7 +1958,7 @@ export interface FrogRitualActionParams {
   playerId: string
   name?: string
   avatar?: string
-  tzOffset: number
+  tzOffset?: number
   action: 'start' | 'answer' | 'cancel'
   answer?: string
   frogId?: string | null
@@ -1965,7 +2001,7 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
   if (!row) {
     return { status: 'CANCELED', message: 'Сначала заведи лягушку!', state: null, stats: dtoStats }
   }
-  const tz = clampTz(params.tzOffset)
+  const tz = tzOf(params.tzOffset, row.tzOffsetMinutes)
 
   // ── Начать обряд ──
   if (params.action === 'start') {
@@ -2127,7 +2163,7 @@ export interface FrogRepeatActionParams {
   playerId: string
   name?: string
   avatar?: string
-  tzOffset: number
+  tzOffset?: number
   frogId?: string | null
   op: 'answer' | 'skip' | 'next'
   answer?: string
@@ -2265,6 +2301,12 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
         fedWords: nextPoolJson,
         repeatedToday,
         repeatNow: nextWord ? (nextWord as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+        // Повторы закрыли рацион дня (новые уже скормлены) — отметка выполнения
+        ...(repeatsNowDone &&
+        !current.godUnlocked &&
+        current.fedToday >= Math.max(0, current.newWordsGoal)
+          ? { doneDayKey: frogLocalDayKey(Date.now(), current.tzOffsetMinutes) }
+          : {}),
       },
     })
     await db.playerStats

@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       frogName: String(body.frogName ?? ''),
-      tzOffset: Number(body.tzOffset ?? 0),
+      tzOffset: body.tzOffset !== undefined && Number.isFinite(Number(body.tzOffset)) ? Number(body.tzOffset) : undefined,
       force: body.force === true,
       frogId: body.frogId ? String(body.frogId) : undefined,
       lang: body.lang !== undefined ? String(body.lang) : undefined,

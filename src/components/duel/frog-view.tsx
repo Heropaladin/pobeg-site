@@ -1292,6 +1292,78 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     )
   }
 
+  // ── Диалог рестарта (рендерится и на экране смерти, и в игре) ──────────────
+  // Раньше диалог был только в основной ветке рендера, а экран смерти — ранний
+  // return: на dead-фазе диалога не было в DOM, и «НАЧАТЬ ЗАНОВО» выглядело как
+  // «ничего не происходит». Теперь одна переменная вставляется в обе ветки.
+  const restartDialog = (
+    <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
+      <AlertDialogContent className="max-w-md rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="text-amber-300">Начать забег заново?</AlertDialogTitle>
+          <AlertDialogDescription className="text-slate-300">
+            Слова, дни и норма «{state?.frogName}» сбросятся. Рекорд слов и побеги останутся. Язык и иконка сохранятся.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="space-y-1.5">
+          <label htmlFor="restart-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
+            Имя лягушки
+          </label>
+          <div className="flex gap-2">
+            <Input
+              id="restart-frog-name"
+              value={restartName}
+              onChange={(e) => setRestartName(e.target.value)}
+              maxLength={60}
+              placeholder="Например, Ква"
+              className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && restartName.trim() && state) {
+                  void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
+                }
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setRestartName(pickName())}
+              className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
+              aria-label="Случайное имя"
+              title="Случайное имя"
+            >
+              <Dices className="h-4 w-4" />
+            </Button>
+          </div>
+        </div>
+        {/* Ошибка рестарта — прямо в диалоге: раньше текст был виден только на
+            экране смерти позади модалки, и «начать заново» выглядело как «ничего не происходит» */}
+        {runError && (
+          <p role="alert" className="text-sm font-bold text-red-300">
+            {runError}
+          </p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel
+            disabled={busy}
+            className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
+          >
+            Отмена
+          </AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(e) => {
+              e.preventDefault()
+              if (state) void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
+            }}
+            disabled={busy || !restartName.trim()}
+            className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Начать заново'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+
   // ── Экран заведения лягушки / экран смерти ─────────────────────────────────
   if (phase === 'new' || phase === 'dead') {
     const dead = phase === 'dead'
@@ -1529,6 +1601,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
             )}
           </div>
         </div>
+        {restartDialog}
       </FullScreen>
     )
   }
@@ -2064,65 +2137,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         onCancel={() => setManageOpen(false)}
       />
 
-      {/* ── Диалог рестарта погибшей лягушки (новое имя) ── */}
-      <AlertDialog open={restartOpen} onOpenChange={setRestartOpen}>
-        <AlertDialogContent className="max-w-md rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-amber-300">Начать забег заново?</AlertDialogTitle>
-            <AlertDialogDescription className="text-slate-300">
-              Слова, дни и норма «{state?.frogName}» сбросятся. Рекорд слов и побеги останутся. Язык и иконка сохранятся.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="space-y-1.5">
-            <label htmlFor="restart-frog-name" className="block text-[11px] font-bold uppercase tracking-wide text-slate-300">
-              Имя лягушки
-            </label>
-            <div className="flex gap-2">
-              <Input
-                id="restart-frog-name"
-                value={restartName}
-                onChange={(e) => setRestartName(e.target.value)}
-                maxLength={60}
-                placeholder="Например, Ква"
-                className="h-11 border-slate-500/50 bg-slate-800/80 text-white placeholder:text-slate-500"
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && restartName.trim() && state) {
-                    void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setRestartName(pickName())}
-                className="h-11 shrink-0 border-slate-500/50 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80"
-                aria-label="Случайное имя"
-                title="Случайное имя"
-              >
-                <Dices className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={busy}
-              className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
-            >
-              Отмена
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault()
-                if (state) void createFrog({ frogId: state.frogId, frogName: restartName, lang: state.lang, emoji: state.emoji, color: state.color })
-              }}
-              disabled={busy || !restartName.trim()}
-              className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Начать заново'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* Диалог рестарта — общая переменная restartDialog (рендерится и на экране смерти) */}
+      {restartDialog}
 
       {/* ── Оверлей празднования побега ── */}
       {celebrate && (

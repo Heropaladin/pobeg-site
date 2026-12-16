@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       name: body.name ? String(body.name) : undefined,
       avatar: body.avatar ? String(body.avatar) : undefined,
       pairs,
-      tzOffset: Number(body.tzOffset ?? 0),
+      tzOffset: body.tzOffset !== undefined && Number.isFinite(Number(body.tzOffset)) ? Number(body.tzOffset) : undefined,
     })
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
@@ -53,11 +53,11 @@ export async function GET(req: NextRequest) {
     const playerId = req.nextUrl.searchParams.get('playerId')?.trim() ?? ''
     if (!playerId) return NextResponse.json({ error: 'playerId обязателен' }, { status: 400 })
     const frogId = req.nextUrl.searchParams.get('frogId')?.trim() ?? undefined
-    const tzOffset = Number(req.nextUrl.searchParams.get('tzOffset') ?? 0)
+    const tzRaw = req.nextUrl.searchParams.get("tzOffset")
     const result = await pollFrogFeed({
       playerId,
       frogId: frogId || undefined,
-      tzOffset: Number.isFinite(tzOffset) ? tzOffset : 0,
+      tzOffset: tzRaw !== null && Number.isFinite(Number(tzRaw)) ? Number(tzRaw) : undefined,
     })
     return NextResponse.json({ ok: true, ...result })
   } catch (e) {
