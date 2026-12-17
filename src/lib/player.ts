@@ -3,8 +3,10 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import type { PromoState } from '@/lib/ranked'
+import type { ThemeMode } from '@/lib/theme'
 
 export type { PromoState } from '@/lib/ranked'
+export type { ThemeMode } from '@/lib/theme'
 
 export interface Profile {
   id: string
@@ -46,6 +48,7 @@ export interface Settings {
   sound: boolean
   msgSound: boolean // звонкое уведомление о новых сообщениях/заявках (отдельно от игровых звуков)
   homeworkSound: boolean // отдельный звук «домашних заданий» (отличается от сообщения)
+  themeMode: ThemeMode // тема: «авто» — ночь/день по часам игрока, либо выбор вручную
   speechRate: number
   soloTimer: number // 0 — без таймера
   duelQuestions: number
@@ -309,6 +312,7 @@ const DEFAULT_SETTINGS: Settings = {
   sound: true,
   msgSound: true,
   homeworkSound: true,
+  themeMode: 'light', // по умолчанию светлая — так приложение выглядит сейчас
   speechRate: 0.85,
   soloTimer: 25,
   duelQuestions: 20,

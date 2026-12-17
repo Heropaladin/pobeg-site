@@ -547,3 +547,121 @@
   border-radius: 3px;
   padding: 0 3px;
 }
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   ТЁМНАЯ ТЕМА (класс .dark на <html>, включается из Настроек или авто-режима)
+   shadcn-компоненты темнеют через токены .dark выше; самодельные светлые
+   карточки игры (bg-white, bg-orange-50, text-gray-900, border-orange-100…)
+   перекрашиваются remap-правилами ниже — палитра игры компактная, поэтому
+   пары десятков правил покрывают всё приложение.
+   ───────────────────────────────────────────────────────────────────────────── */
+.dark {
+  --dk-card: #1a202c; /* белые карточки */
+  --dk-tint: #212a38; /* цветные подложки *-50 */
+  --dk-tint-strong: #2a3446; /* цветные подложки *-100 */
+  --dk-t50-orange: #2a2331;
+  --dk-t50-teal: #152f38;
+  --dk-t50-red: #331f26;
+  --dk-t50-amber: #2e291f;
+  --dk-t50-purple: #262038;
+  --dk-t50-green: #16302a;
+  --dk-t50-sky: #16323d;
+  --dk-t100-orange: #3b2e22;
+  --dk-t100-teal: #1c4147;
+  --dk-t100-amber: #443c22;
+  --dk-t100-gray: #263143;
+  --dk-t900: #f1f5f9;
+  --dk-t800: #e2e8f0;
+  --dk-t700: #cbd5e1;
+  --dk-t600: #a8b3c5;
+  --dk-t500: #8b97ab;
+  --dk-t400: #74809a;
+  --dk-t300: #5a667f;
+}
+
+@layer utilities {
+  /* ── Поверхности: белые карточки → тёмный сланец ── */
+  .dark .bg-white { background-color: var(--dk-card); }
+  .dark .bg-white\/70 { background-color: color-mix(in srgb, var(--dk-card) 70%, transparent); }
+  .dark .bg-white\/80 { background-color: color-mix(in srgb, var(--dk-card) 80%, transparent); }
+  .dark .bg-white\/90 { background-color: color-mix(in srgb, var(--dk-card) 90%, transparent); }
+  .dark .bg-white\/95 { background-color: color-mix(in srgb, var(--dk-card) 95%, transparent); }
+  .dark .bg-white\/50 { background-color: color-mix(in srgb, var(--dk-card) 50%, transparent); }
+  .dark .bg-white\/40 { background-color: color-mix(in srgb, var(--dk-card) 40%, transparent); }
+  .dark .bg-white\/25 { background-color: rgba(255, 255, 255, 0.08); }
+  .dark .bg-white\/10 { background-color: rgba(255, 255, 255, 0.06); }
+  .dark .bg-white\/5 { background-color: rgba(255, 255, 255, 0.04); }
+  .dark .bg-gray-50 { background-color: var(--dk-tint); }
+  .dark .bg-slate-50 { background-color: var(--dk-tint); }
+  .dark .bg-gray-100 { background-color: var(--dk-tint-strong); }
+  .dark .bg-gray-200 { background-color: #2d3849; }
+  .dark .bg-gray-300 { background-color: #3a475c; }
+
+  /* ── Цветные подложки-50/100 (в тёмной теме — тёмные оттенки того же цвета) ── */
+  .dark .bg-orange-50 { background-color: var(--dk-t50-orange); }
+  .dark .bg-orange-50\/60, .dark .bg-orange-50\/70, .dark .bg-orange-50\/50,
+  .dark .bg-orange-50\/40, .dark .bg-orange-50\/30, .dark .bg-orange-50\/20 { background-color: color-mix(in srgb, var(--dk-t50-orange) 70%, transparent); }
+  .dark .bg-teal-50 { background-color: var(--dk-t50-teal); }
+  .dark .bg-teal-50\/60, .dark .bg-teal-50\/70, .dark .bg-teal-50\/50, .dark .bg-teal-50\/30 { background-color: color-mix(in srgb, var(--dk-t50-teal) 70%, transparent); }
+  .dark .bg-red-50 { background-color: var(--dk-t50-red); }
+  .dark .bg-red-50\/50, .dark .bg-red-50\/30 { background-color: color-mix(in srgb, var(--dk-t50-red) 70%, transparent); }
+  .dark .bg-amber-50 { background-color: var(--dk-t50-amber); }
+  .dark .bg-amber-50\/60, .dark .bg-amber-50\/30 { background-color: color-mix(in srgb, var(--dk-t50-amber) 70%, transparent); }
+  .dark .bg-purple-50 { background-color: var(--dk-t50-purple); }
+  .dark .bg-purple-50\/70, .dark .bg-purple-50\/50 { background-color: color-mix(in srgb, var(--dk-t50-purple) 70%, transparent); }
+  .dark .bg-green-50 { background-color: var(--dk-t50-green); }
+  .dark .bg-sky-50 { background-color: var(--dk-t50-sky); }
+  .dark .bg-orange-100 { background-color: var(--dk-t100-orange); }
+  .dark .bg-teal-100 { background-color: var(--dk-t100-teal); }
+  .dark .bg-amber-100 { background-color: var(--dk-t100-amber); }
+  .dark .bg-gray-100 { background-color: var(--dk-t100-gray); }
+
+  /* ── Текст: тёмно-серая шкала → светло-серая ── */
+  .dark .text-gray-900 { color: var(--dk-t900); }
+  .dark .text-gray-800 { color: var(--dk-t800); }
+  .dark .text-gray-700 { color: var(--dk-t700); }
+  .dark .text-gray-600 { color: var(--dk-t600); }
+  .dark .text-gray-500 { color: var(--dk-t500); }
+  .dark .text-gray-400 { color: var(--dk-t400); }
+  .dark .text-gray-300 { color: var(--dk-t300); }
+
+  /* ── Границы и кольца ── */
+  .dark .border-orange-100 { border-color: rgba(251, 146, 60, 0.18); }
+  .dark .border-orange-200 { border-color: rgba(251, 146, 60, 0.26); }
+  .dark .border-teal-100 { border-color: rgba(45, 212, 191, 0.18); }
+  .dark .border-teal-200 { border-color: rgba(45, 212, 191, 0.28); }
+  .dark .border-gray-100 { border-color: rgba(148, 163, 184, 0.12); }
+  .dark .border-gray-200 { border-color: rgba(148, 163, 184, 0.18); }
+  .dark .border-gray-300 { border-color: rgba(148, 163, 184, 0.26); }
+  .dark .ring-orange-200 { --tw-ring-color: rgba(251, 146, 60, 0.35); }
+  .dark .ring-orange-100 { --tw-ring-color: rgba(251, 146, 60, 0.25); }
+  .dark .ring-gray-200 { --tw-ring-color: rgba(148, 163, 184, 0.25); }
+
+  /* ── Ховеры (нейтральные; цветовые акценты teal-600/700 оставляем как есть) ── */
+  .dark .hover\:bg-orange-50:hover { background-color: #332a3d; }
+  .dark .hover\:bg-orange-50\/60:hover, .dark .hover\:bg-orange-50\/70:hover { background-color: #332a3d; }
+  .dark .hover\:bg-orange-100:hover { background-color: var(--dk-t100-orange); }
+  .dark .hover\:bg-teal-50:hover { background-color: #1a3c46; }
+  .dark .hover\:bg-teal-100:hover { background-color: var(--dk-t100-teal); }
+  .dark .hover\:bg-teal-200:hover { background-color: #24545c; }
+  .dark .hover\:bg-red-50:hover { background-color: #41262e; }
+  .dark .hover\:bg-gray-50:hover { background-color: var(--dk-tint); }
+  .dark .hover\:bg-gray-100:hover { background-color: var(--dk-tint-strong); }
+  .dark .hover\:bg-gray-200:hover { background-color: #2d3849; }
+  .dark .hover\:bg-orange-600:hover, .dark .hover\:bg-orange-500:hover { filter: brightness(1.1); }
+  .dark .hover\:text-gray-600:hover { color: var(--dk-t600); }
+  .dark .hover\:text-gray-700:hover { color: var(--dk-t700); }
+  .dark .hover\:text-gray-800:hover { color: var(--dk-t800); }
+  .dark .hover\:text-gray-900:hover { color: var(--dk-t900); }
+}
+
+/* Фон оболочки приложения: тёплый кремовый днём → глубокая ночь в тёмной теме */
+.app-shell-bg {
+  background-image: linear-gradient(to bottom, #fff8ea, #fff3e2, #e7f6f1);
+}
+.dark .app-shell-bg {
+  background-image: linear-gradient(to bottom, #0b111c, #0e1524, #0a1715);
+}
+.dark body {
+  background-color: #0b111c;
+}

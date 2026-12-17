@@ -23,7 +23,8 @@ import { api, type StorageInfo } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId, type NavButtonSetting } from '@/lib/player'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
-import { BookOpen } from 'lucide-react'
+import { effectiveThemeOf, nightHoursLabel, type ThemeMode } from '@/lib/theme'
+import { BookOpen, Moon, Sun } from 'lucide-react'
 import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import type { Tab } from './bottom-nav'
@@ -58,6 +59,10 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
   const profile = usePlayer((s) => s.profile)
   const settings = usePlayer((s) => s.settings)
   const updateSettings = usePlayer((s) => s.updateSettings)
+  // ── Тема: режим из настроек + фактическая тема сейчас (для подписи в карточке) ──
+  const themeMode = settings.themeMode
+  const setThemeMode = (m: ThemeMode) => updateSettings({ themeMode: m })
+  const effectiveNow = effectiveThemeOf(themeMode)
   // ── Панель задач: какие кнопки показывать, их имена и значки ──
   const navButtons = settings.navButtons
   const [editingNav, setEditingNav] = useState(false)
@@ -561,6 +566,59 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
               </div>
             </div>
           )}
+        </div>
+
+        {/* ── Тема оформления: авто «ночь-день» по часам игрока или выбор вручную ── */}
+        <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-black text-gray-900">
+                <Moon className="h-4 w-4 text-indigo-400" aria-hidden /> Тема оформления
+              </div>
+              <div className="mt-0.5 text-xs text-gray-400">
+                {themeMode === 'auto'
+                  ? `Меняется сама: днём светлая, ночью тёмная (${nightHoursLabel()} по вашим часам)`
+                  : 'Включите авто — и приложение само переключится на ночную тему вечером, а утром вернёт дневную'}
+              </div>
+            </div>
+            <Switch
+              checked={themeMode === 'auto'}
+              onCheckedChange={(v) => setThemeMode(v === true ? 'auto' : effectiveThemeOf(themeMode))}
+              aria-label="Автоматическое переключение ночной и дневной темы"
+            />
+          </div>
+          <div className="mt-2 flex items-center gap-1.5 text-xs font-bold text-gray-500">
+            <span
+              className={`inline-block h-2.5 w-2.5 rounded-full ${effectiveNow === 'dark' ? 'bg-indigo-400' : 'bg-amber-400'}`}
+              aria-hidden
+            />
+            Сейчас действует: {effectiveNow === 'dark' ? 'ночная' : 'дневная'} тема
+            {themeMode === 'auto' ? ' (авто)' : ''}
+          </div>
+          <div className={`mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-orange-50 p-1 ${themeMode === 'auto' ? 'opacity-50' : ''}`}>
+            <button
+              type="button"
+              disabled={themeMode === 'auto'}
+              onClick={() => setThemeMode('light')}
+              aria-pressed={themeMode === 'light'}
+              className={`flex h-10 items-center justify-center gap-1.5 rounded-xl text-sm font-black transition ${
+                themeMode === 'light' ? 'bg-white text-teal-700 shadow' : 'text-gray-500'
+              }`}
+            >
+              <Sun className="h-4 w-4" aria-hidden /> Светлая
+            </button>
+            <button
+              type="button"
+              disabled={themeMode === 'auto'}
+              onClick={() => setThemeMode('dark')}
+              aria-pressed={themeMode === 'dark'}
+              className={`flex h-10 items-center justify-center gap-1.5 rounded-xl text-sm font-black transition ${
+                themeMode === 'dark' ? 'bg-white text-teal-700 shadow' : 'text-gray-500'
+              }`}
+            >
+              <Moon className="h-4 w-4" aria-hidden /> Тёмная
+            </button>
+          </div>
         </div>
 
         {/* Звук */}

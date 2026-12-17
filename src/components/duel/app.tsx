@@ -37,6 +37,7 @@ import {
 import { AuthScreen } from './auth-screen'
 import { useToast } from '@/hooks/use-toast'
 import { Loader2 } from 'lucide-react'
+import { applyTheme, effectiveThemeOf } from '@/lib/theme'
 
 // Корневой SPA-компонент: вкладки Дуэли / броуГалли / Соло / Обучение / ГалИНКИ / Топ / Профиль / Настройки
 export default function App() {
@@ -87,6 +88,25 @@ export default function App() {
 
   // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
   useFrogStatusPoll()
+
+  // ── Тема (светлая / тёмная / авто «ночь-день») ──
+  // В авто-режиме тема следует за локальными часами игрока: проверяем каждые
+  // 30 секунд и при возврате на вкладку (ночь 21:00–08:00 — тёмная).
+  const themeMode = usePlayer((s) => s.settings.themeMode)
+  useEffect(() => {
+    const reapply = () => applyTheme(effectiveThemeOf(themeMode))
+    reapply()
+    if (themeMode !== 'auto') return
+    const timer = window.setInterval(reapply, 30_000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') reapply()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [themeMode])
 
   // Контекст баг-репорта: смена вкладки сбрасывает уточнения и ставит экран.
   // Внутри вкладок урок/соло уточняют контекст (юнит/задание/вопрос сами)
@@ -291,7 +311,7 @@ export default function App() {
   const showAuthGate = mounted && accountReady && authChecked && !auth && !gateDismissed
 
   return (
-    <div className="flex min-h-screen flex-col bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1]">
+    <div className="app-shell-bg flex min-h-screen flex-col">
       <main className={`flex-1 ${hideNav ? 'pb-4' : 'pb-24'} pt-5`}>
         {!mounted || !accountReady ? (
           <div className="grid place-items-center py-24 text-teal-500">
