@@ -17,6 +17,7 @@ import { HomeworkView } from './homework-view'
 import { GameLogo } from './game-logo'
 import { DictionaryView } from './dictionary-view'
 import { warmUpVoices } from '@/lib/speech'
+import { attachAudioUnlock } from '@/lib/audio-unlock'
 import { useMounted } from '@/lib/use-mounted'
 import { usePlayer, applyServerStats } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
@@ -116,6 +117,9 @@ export default function App() {
 
   useEffect(() => {
     warmUpVoices()
+    // Первый тап где угодно в приложении разблокирует звук на iPhone/iPad:
+    // без этого iOS молчит на автопроигрывании аудирования и фолбэках синтеза
+    attachAudioUnlock()
   }, [])
 
   // Движок доставки XP/бипок: ретраи раз в секунду, плашка статуса синхронизации
