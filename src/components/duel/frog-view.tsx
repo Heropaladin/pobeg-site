@@ -1364,6 +1364,35 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
     </AlertDialog>
   )
 
+  // ── Диалог создания/кастомизации лягушки — общая переменная manageDialog ──
+  // Рендерится В ОБОИХ ветках: в игре и на экране смерти/заведения (раньше был
+  // только в игровой ветке после раннего return — на экране смерти не было
+  // способа завести НОВУЮ лягушку, не трогая погибшую/текущую).
+  const manageDialog = (
+    <FrogManageDialog
+      open={manageOpen}
+      frog={manageFrog}
+      busy={manageBusy}
+      name={manageName}
+      onName={setManageName}
+      lang={manageLang}
+      onLang={setManageLang}
+      emoji={manageEmoji}
+      onEmoji={setManageEmoji}
+      color={manageColor}
+      onColor={setManageColor}
+      repeatGoal={manageRepeatGoal}
+      onRepeatGoal={setManageRepeatGoal}
+      newWordsGoal={manageNewWordsGoal}
+      onNewWordsGoal={setManageNewWordsGoal}
+      onSubmit={() => {
+        if (manageFrog) void customizeFrog()
+        else void createFrog({ frogName: manageName, lang: manageLang, emoji: manageEmoji, color: manageColor })
+      }}
+      onCancel={() => setManageOpen(false)}
+    />
+  )
+
   // ── Экран заведения лягушки / экран смерти ─────────────────────────────────
   if (phase === 'new' || phase === 'dead') {
     const dead = phase === 'dead'
@@ -1476,6 +1505,25 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                           {!f.alive && <span aria-hidden>⚰️</span>}
                         </button>
                       ))}
+                      {/* Новая лягушка: создаётся ОТДЕЛЬНОЙ записью — забег, слова и
+                          дни погибшей остаются нетронутыми (можно вернуться чипом ⚰️) */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManageFrog(null)
+                          setManageName(pickName())
+                          setManageLang('en')
+                          setManageEmoji('🐸')
+                          setManageColor('')
+                          setManageRepeatGoal(10)
+                          setManageNewWordsGoal(3)
+                          setManageOpen(true)
+                        }}
+                        className="flex items-center gap-1.5 rounded-full border border-emerald-500/50 bg-emerald-900/40 px-2.5 py-1 text-xs font-bold text-emerald-200 transition hover:bg-emerald-800/60"
+                        title="Завести новую лягушку — прогресс погибшей сохранится"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden /> Новая лягушка
+                      </button>
                     </div>
                   </div>
                 )}
@@ -1602,6 +1650,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           </div>
         </div>
         {restartDialog}
+        {manageDialog}
       </FullScreen>
     )
   }
@@ -2113,29 +2162,8 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
       )}
 
-      {/* ── Диалог создания/кастомизации лягушки ── */}
-      <FrogManageDialog
-        open={manageOpen}
-        frog={manageFrog}
-        busy={manageBusy}
-        name={manageName}
-        onName={setManageName}
-        lang={manageLang}
-        onLang={setManageLang}
-        emoji={manageEmoji}
-        onEmoji={setManageEmoji}
-        color={manageColor}
-        onColor={setManageColor}
-        repeatGoal={manageRepeatGoal}
-        onRepeatGoal={setManageRepeatGoal}
-        newWordsGoal={manageNewWordsGoal}
-        onNewWordsGoal={setManageNewWordsGoal}
-        onSubmit={() => {
-          if (manageFrog) void customizeFrog()
-          else void createFrog({ frogName: manageName, lang: manageLang, emoji: manageEmoji, color: manageColor })
-        }}
-        onCancel={() => setManageOpen(false)}
-      />
+      {/* Диалог создания/кастомизации лягушки — общая переменная manageDialog (обе ветки) */}
+      {manageDialog}
 
       {/* Диалог рестарта — общая переменная restartDialog (рендерится и на экране смерти) */}
       {restartDialog}
