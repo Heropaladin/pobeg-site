@@ -7,7 +7,7 @@
 // решены верно (onComplete), каждая ошибка уходит в прогресс юнита (onWrong).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Loader2, RotateCcw, Volume2, X } from 'lucide-react'
+import { Check, Loader2, Mic, Play, RotateCcw, Square, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { useMounted } from '@/lib/use-mounted'
 import { useEnterAction } from '@/hooks/use-enter-action'
@@ -34,6 +34,7 @@ import {
   type GalinkiBlock,
   type InfiniteDrillBlock,
   type InlineQuizQuestion,
+  type PronunciationBlock,
   type TypingBlock,
   type WordAssemblyBlock,
 } from '@/lib/lesson-content'
@@ -1108,6 +1109,487 @@ function tileLabel(ch: string): string {
   return ch === ' ' ? '␣' : ch
 }
 
+// ── Минимальные типы SpeechRecognition (не во всех TS-либах, и не во всех браузерах) ──
+interface SpeechRecognitionAlternativeLike {
+  transcript: string
+  confidence: number
+}
+interface SpeechRecognitionResultLike {
+  readonly length: number
+  [index: number]: SpeechRecognitionAlternativeLike
+  isFinal: boolean
+}
+interface SpeechRecognitionEventLike {
+  readonly resultIndex: number
+  readonly results: { readonly length: number; [index: number]: SpeechRecognitionResultLike }
+}
+interface SpeechRecognitionLike {
+  lang: string
+  interimResults: boolean
+  maxAlternatives: number
+  continuous: boolean
+  start(): void
+  stop(): void
+  abort(): void
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null
+  onerror: ((event: unknown) => void) | null
+  onend: (() => void) | null
+  onstart: (() => void) | null
+}
+type SpeechRecognitionCtor = new () => SpeechRecognitionLike
+
+/** Web Speech API поддерживается этим браузером? (Chrome/Edge/Safari 14.1+) */
+function speechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor }
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null
+}
+
+// ── Блок «Произношение»: слушай эталон → говори сам → мягкий вердикт ──────────
+// Поток ученика: «Послушать» (mp3 автора или синтез речи) → «Говорить»
+// (MediaRecorder, старт по клику, авто-стоп через 7 секунд) → «Послушать себя»
+// (сравнить с эталоном на слух) → мягкая проверка через /api/pronunciation/check
+// (транскрипт SpeechRecognition против эталона): «Отлично» / «Почти попал» /
+// «Попробуй ещё раз». Жёстких нулей за акцент НЕТ: решение ученика — «Повторить»
+// или «Дальше» (засчитывает блок). Браузер без распознавания → мягкий фолбэк
+// на самопроверку. Сырые записи в базу НЕ сохраняются (blob-URL только в памяти).
+const PRONUNCIATION_MAX_MS = 7000 // авто-стоп записи (3–7 секунд по запросу)
+
+function PronunciationBlockView({
+  block,
+  rate,
+  initialSolved = false,
+  onSolvedChange,
+}: {
+  block: PronunciationBlock
+  rate: number
+  /** Страница уже пройдена (ученик вернулся) — сразу показываем успех */
+  initialSolved?: boolean
+  /** Сообщаем наверх: блок засчитан / сброшен — это блокирует «Дальше» страницы */
+  onSolvedChange?: (solved: boolean) => void
+}) {
+  const target = block.targetText.trim()
+  const [solvedBefore, setSolvedBefore] = useState(initialSolved)
+  // idle → recording → recorded → verdict
+  type Phase = 'idle' | 'recording' | 'recorded' | 'verdict'
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [micError, setMicError] = useState('')
+  const [recordedUrl, setRecordedUrl] = useState('')
+  const [recordSeconds, setRecordSeconds] = useState(0)
+  const [checking, setChecking] = useState(false)
+  const [verdict, setVerdict] = useState<{ status: 'great' | 'close' | 'retry'; message: string } | null>(null)
+  const [noRecognition, setNoRecognition] = useState(false) // браузер без SpeechRecognition — самопроверка
+
+  const recorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const streamRef = useRef<MediaStream | null>(null)
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
+  const altTranscriptsRef = useRef<string[]>([])
+  const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tickTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const blobUrlRef = useRef('')
+
+  const reportSolvedRef = useSyncedRef(onSolvedChange)
+  useEffect(() => {
+    reportSolvedRef.current?.(solvedBefore)
+  }, [solvedBefore, reportSolvedRef])
+
+  // Уборка blob-URL и таймеров при размонтировании
+  useEffect(() => {
+    return () => {
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current)
+      if (tickTimerRef.current) clearInterval(tickTimerRef.current)
+      if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current)
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      recognitionRef.current?.abort()
+    }
+  }, [])
+
+  if (!target) return null
+
+  // «Послушать»: mp3 автора, если есть, иначе синтез речи по целевому тексту
+  const listen = () => {
+    void playQuestionAudio({ audioUrl: block.audioUrl, audioText: target }, block.lang, rate)
+  }
+
+  const resetRecording = () => {
+    if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current)
+    blobUrlRef.current = ''
+    setRecordedUrl('')
+    setVerdict(null)
+    setMicError('')
+    setNoRecognition(false)
+  }
+
+  const startRecording = async () => {
+    if (phase === 'recording' || !target) return
+    resetRecording()
+    try {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Браузер не даёт доступ к микрофону (нужен HTTPS и современный браузер)')
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      streamRef.current = stream
+      // Формат: Chrome/Firefox — webm/opus, Safari — mp4; берём первый поддержанный
+      const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
+      const mimeType = typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+        ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m))
+        : undefined
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+      recorderRef.current = recorder
+      chunksRef.current = []
+      recorder.ondataavailable = (e: BlobEvent) => {
+        if (e.data && e.data.size > 0) chunksRef.current.push(e.data)
+      }
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' })
+        blobUrlRef.current = URL.createObjectURL(blob)
+        setRecordedUrl(blobUrlRef.current)
+        streamRef.current?.getTracks().forEach((t) => t.stop())
+        streamRef.current = null
+        setPhase((p) => (p === 'recording' ? 'recorded' : p))
+      }
+      // Параллельно — распознавание речи (если браузер умеет): собираем альтернативы
+      const SR = speechRecognitionCtor()
+      altTranscriptsRef.current = []
+      setNoRecognition(!SR)
+      if (SR) {
+        try {
+          const sr = new SR()
+          sr.lang = block.lang === 'es-ES' ? 'es-ES' : 'en-US'
+          sr.interimResults = false
+          sr.maxAlternatives = 5
+          sr.continuous = false
+          sr.onresult = (e) => {
+            for (let i = e.resultIndex; i < e.results.length; i++) {
+              const result = e.results[i]
+              for (let j = 0; j < result.length; j++) {
+                const t = result[j]?.transcript?.trim()
+                if (t && !altTranscriptsRef.current.includes(t)) altTranscriptsRef.current.push(t)
+              }
+            }
+          }
+          sr.onerror = () => {
+            /* нет результата — ниже честный фолбэк */
+          }
+          recognitionRef.current = sr
+          sr.start()
+        } catch {
+          setNoRecognition(true)
+        }
+      }
+      recorder.start()
+      setPhase('recording')
+      setRecordSeconds(0)
+      // Живой счётчик секунд + авто-стоп через 7 секунд
+      if (tickTimerRef.current) clearInterval(tickTimerRef.current)
+      tickTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000)
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current)
+      stopTimerRef.current = setTimeout(() => stopRecording(), PRONUNCIATION_MAX_MS)
+    } catch (e) {
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+      setMicError(e instanceof Error ? e.message : 'Микрофон недоступен')
+      setPhase('idle')
+    }
+  }
+
+  const stopRecording = () => {
+    if (stopTimerRef.current) {
+      clearTimeout(stopTimerRef.current)
+      stopTimerRef.current = null
+    }
+    if (tickTimerRef.current) {
+      clearInterval(tickTimerRef.current)
+      tickTimerRef.current = null
+    }
+    try {
+      recognitionRef.current?.stop()
+    } catch {
+      /* уже остановлено */
+    }
+    const recorder = recorderRef.current
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop()
+    } else {
+      setPhase((p) => (p === 'recording' ? 'recorded' : p))
+    }
+  }
+
+  // Проверка записи: транскрипты SpeechRecognition → /api/pronunciation/check
+  // → мягкий вердикт. Без распознавания — самопроверка («было похоже» / «ещё раз»).
+  const checkRecording = async () => {
+    if (checking) return
+    const alts = altTranscriptsRef.current
+    if (speechRecognitionCtor() && alts.length === 0) {
+      // Распознавание есть, но ничего не услышало — не гоняем запрос впустую
+      setVerdict({ status: 'retry', message: 'Тебя не услышали. Проверь микрофон, говори чуть ближе — и попробуй ещё раз.' })
+      setPhase('verdict')
+      return
+    }
+    if (!speechRecognitionCtor()) {
+      setNoRecognition(true)
+      setVerdict(null)
+      setPhase('verdict')
+      return
+    }
+    setChecking(true)
+    try {
+      const res = await fetch('/api/pronunciation/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetText: target, transcripts: alts, lang: block.lang, mode: block.mode }),
+      })
+      const data = (await res.json()) as { ok?: boolean; status?: 'great' | 'close' | 'retry'; message?: string }
+      setVerdict({
+        status: data.status ?? 'retry',
+        message: data.message ?? 'Пока не похоже — послушай эталон и повтори ещё раз.',
+      })
+      setPhase('verdict')
+    } catch {
+      setVerdict({ status: 'retry', message: 'Проверка не удалась — но запись на месте: сравни с эталоном на слух.' })
+      setPhase('verdict')
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  const resetAll = () => {
+    resetRecording()
+    altTranscriptsRef.current = []
+    setPhase('idle')
+  }
+
+  // «Дальше»: ученик доволен — блок засчитан («Дальше» страницы откроется)
+  const acceptSolved = () => {
+    setSolvedBefore(true)
+    setPhase('idle')
+    resetRecording()
+    altTranscriptsRef.current = []
+  }
+
+  const retryAgain = () => {
+    setSolvedBefore(false)
+    setPhase('idle')
+    resetRecording()
+    altTranscriptsRef.current = []
+  }
+
+  const verdictTone = verdict
+    ? verdict.status === 'great'
+      ? 'border-teal-200 bg-teal-50'
+      : verdict.status === 'close'
+        ? 'border-amber-200 bg-amber-50'
+        : 'border-rose-200 bg-rose-50'
+    : ''
+  const verdictText = verdict ? (verdict.status === 'great' ? 'text-teal-900' : verdict.status === 'close' ? 'text-amber-900' : 'text-rose-900') : ''
+
+  if (solvedBefore) {
+    // Возврат на пройденную страницу: успех + возможность потренироваться заново
+    return (
+      <div className="space-y-4 rounded-3xl border-2 border-teal-300 bg-teal-50/30 p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-teal-700">
+            <span aria-hidden>🎙️</span> Произношение
+          </span>
+          <button
+            type="button"
+            onClick={retryAgain}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-cyan-200 bg-white px-3 py-1.5 text-xs font-black text-cyan-700 transition hover:bg-cyan-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Потренироваться снова
+          </button>
+        </div>
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3">
+          <Check className="h-5 w-5 shrink-0 text-teal-600" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-teal-900">Произношение отработано!</div>
+            <div className="text-xs font-semibold text-teal-700">
+              {target}
+              {block.translation.trim() ? ` — ${block.translation}` : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={listen}
+            aria-label="Прослушать эталон"
+            className="grid h-9 w-9 shrink-0 cursor-pointer place-items-center rounded-full bg-teal-100 font-black text-teal-600 transition hover:bg-teal-200"
+          >
+            <Volume2 className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div
+      className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${
+        verdict?.status === 'great' ? 'border-teal-300 bg-teal-50/30' : 'border-cyan-200'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-cyan-100 px-3 py-1 text-xs font-black uppercase tracking-wider text-cyan-700">
+          <span aria-hidden>🎙️</span> Произношение · {block.mode === 'phrase' ? 'фраза' : 'слово'}
+        </span>
+      </div>
+
+      {/* Эталон: картинка, текст, перевод, транскрипция, подсказка по артикуляции */}
+      <div className="flex flex-wrap items-start gap-3">
+        {block.imageUrl?.trim() && (
+          <img src={block.imageUrl} alt={block.translation || target} className="h-24 w-24 shrink-0 rounded-2xl border border-cyan-100 bg-cyan-50 object-cover" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Повтори вслух</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-2xl font-black leading-snug text-gray-900">{target}</span>
+            <button
+              type="button"
+              onClick={listen}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-teal-500 px-3.5 py-2 text-xs font-black text-white shadow-sm transition hover:bg-teal-600"
+              title="Послушать эталон"
+            >
+              <Volume2 className="h-4 w-4" aria-hidden /> Послушать
+            </button>
+          </div>
+          {block.translation.trim() && <div className="mt-0.5 text-sm font-bold text-gray-600">{block.translation}</div>}
+          {block.ipa.trim() && <div className="mt-0.5 text-sm font-semibold text-cyan-700">[{block.ipa.replace(/^\[+|\]+$/g, '')}]</div>}
+          {block.hint.trim() && (
+            <div className="mt-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">💡 {block.hint}</div>
+          )}
+        </div>
+      </div>
+
+      {/* Действия: Говорить (запись) / Остановить / Послушать себя / Проверить */}
+      {phase !== 'recording' && (
+        <div className="flex flex-wrap items-center gap-2">
+          {(phase === 'idle' || phase === 'recorded' || phase === 'verdict') && (
+            <button
+              type="button"
+              onClick={() => void startRecording()}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-cyan-500 px-5 py-3 text-sm font-black text-white shadow-md shadow-cyan-200/60 transition hover:bg-cyan-600"
+            >
+              <Mic className="h-4 w-4" aria-hidden /> {phase === 'idle' ? 'Говорить' : 'Записать заново'}
+            </button>
+          )}
+          {phase === 'recorded' && (
+            <>
+              {recordedUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const audio = new Audio(recordedUrl)
+                    void audio.play().catch(() => setMicError('Запись не заиграла — попробуй перезаписать'))
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-cyan-200 bg-cyan-50 px-4 py-2.5 text-sm font-black text-cyan-700 transition hover:bg-cyan-100"
+                >
+                  <Play className="h-4 w-4" aria-hidden /> Послушать себя
+                </button>
+              )}
+              {!noRecognition && (
+                <button
+                  type="button"
+                  onClick={() => void checkRecording()}
+                  disabled={checking}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[#00B49D] px-4 py-2.5 text-sm font-black text-white shadow-sm transition hover:bg-[#009682] disabled:opacity-60"
+                >
+                  {checking ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Check className="h-4 w-4" aria-hidden />}
+                  Проверить
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Запись идёт: живой таймер + остановка */}
+      {phase === 'recording' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-cyan-300 bg-cyan-50/70 px-4 py-3" role="status">
+          <span className="relative grid h-9 w-9 place-items-center rounded-full bg-cyan-500 text-white" aria-hidden>
+            <Mic className="h-4 w-4" />
+            <span className="absolute inset-0 animate-ping rounded-full bg-cyan-400/60" />
+          </span>
+          <span className="text-sm font-black text-cyan-800">Говори! {recordSeconds} с…</span>
+          <button
+            type="button"
+            onClick={stopRecording}
+            className="ml-auto inline-flex cursor-pointer items-center gap-2 rounded-full bg-cyan-600 px-4 py-2 text-xs font-black text-white transition hover:bg-cyan-700"
+          >
+            <Square className="h-3.5 w-3.5" aria-hidden /> Остановить
+          </button>
+        </div>
+      )}
+
+      {/* Ошибка микрофона: честно объясняем и предлагаем самопроверку */}
+      {micError && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3" role="alert">
+          <span aria-hidden>🎤</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-amber-900">Микрофон недоступен</div>
+            <div className="text-xs font-semibold text-amber-800">{micError} Произнеси эталон вслух и оцени себя сам — это тоже тренировка.</div>
+          </div>
+        </div>
+      )}
+
+      {/* Самопроверка (браузер без распознавания речи): мягкий фолбэк */}
+      {phase === 'verdict' && noRecognition && !verdict && (
+        <div className="space-y-2.5 rounded-2xl border border-cyan-200 bg-cyan-50/60 px-4 py-3">
+          <div className="text-sm font-black text-cyan-900">Сравни на слух</div>
+          <div className="text-xs font-semibold text-cyan-800">
+            Этот браузер не распознаёт речь — нажми «Послушать себя», потом «Послушать» эталон и сравни. Считаешь, что похоже? Засчитывай!
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={acceptSolved}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-teal-500 px-4 py-2 text-xs font-black text-white transition hover:bg-teal-600"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden /> Похоже — засчитать
+            </button>
+            <button
+              type="button"
+              onClick={resetAll}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-cyan-200 bg-white px-4 py-2 text-xs font-black text-cyan-700 transition hover:bg-cyan-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Записать заново
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Мягкий вердикт: Отлично / Почти попал / Попробуй ещё раз + Повторить и Дальше */}
+      {phase === 'verdict' && verdict && (
+        <div className={`space-y-2.5 rounded-2xl border px-4 py-3 ${verdictTone}`} role="status">
+          <div className={`text-sm font-black ${verdictText}`}>
+            {verdict.status === 'great' ? '🎉 Отлично!' : verdict.status === 'close' ? '👏 Почти попал!' : '💪 Попробуй ещё раз!'}
+          </div>
+          <div className={`text-xs font-semibold ${verdictText}`}>{verdict.message}</div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={resetAll}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full border border-cyan-200 bg-white px-4 py-2 text-xs font-black text-cyan-700 transition hover:bg-cyan-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden /> Повторить
+            </button>
+            <button
+              type="button"
+              onClick={acceptSolved}
+              className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-teal-500 px-4 py-2 text-xs font-black text-white transition hover:bg-teal-600"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden /> Дальше
+            </button>
+          </div>
+        </div>
+      )}
+
+      <p className="text-xs font-semibold text-gray-400">
+        Нажми «Говорить» и произнеси — запись длится до 7 секунд. «Послушать себя» сравнит твой голос с эталоном. Никаких нулей за акцент — решаешь сам: «Повторить» или «Дальше».
+      </p>
+    </div>
+  )
+}
+
 function WordAssemblyView({
   block,
   lang,
@@ -1790,7 +2272,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
 // решёнными считаются только ПОЛНОСТЬЮ завершённые задания, и после
 // перезагрузки страницы ученик продолжает ровно с того же места.
 
-const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'infinite_drill', 'galinki', 'assignment'])
+const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'pronunciation', 'infinite_drill', 'galinki', 'assignment'])
 
 function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
   const interactiveCount = blocks.filter((b) => INTERACTIVE_PAGE_TYPES.has(b.type)).length
@@ -1823,7 +2305,7 @@ export interface StepProgressBinding {
 
 /** Эмодзи-иконка типа задания (под-тема на странице ученика) */
 function TaskTypeIcon({ type }: { type: LessonBlockType }) {
-  const glyph = type === 'quiz' ? '🎯' : type === 'word_assembly' ? '🧩' : '⌨️'
+  const glyph = type === 'quiz' ? '🎯' : type === 'word_assembly' ? '🧩' : type === 'pronunciation' ? '🎙️' : '⌨️'
   return <span aria-hidden>{glyph}</span>
 }
 
@@ -2147,6 +2629,18 @@ export function LessonContentView({
               if (value && (block as TypingBlock).word.trim()) markWordCorrect((block as TypingBlock).word)
             }}
             onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'pronunciation':
+        return (
+          <PronunciationBlockView
+            key={block.id}
+            block={block as PronunciationBlock}
+            rate={speechRate}
+            initialSolved={Boolean(taskDone[block.id])}
+            onSolvedChange={(value) => {
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+            }}
           />
         )
       case 'infinite_drill':

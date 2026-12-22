@@ -19,6 +19,7 @@ export type LessonBlockType =
   | 'media'
   | 'word_assembly'
   | 'typing'
+  | 'pronunciation'
   | 'infinite_drill'
   | 'galinki'
   | 'assignment'
@@ -258,6 +259,34 @@ export interface MediaLessonBlock extends BlockBase {
 
 // ── Тренажеры ─────────────────────────────────────────────────────────────────
 
+// Тренажёр произношения: ученик слушает эталон (mp3 автора или синтез речи),
+// повторяет вслух в микрофон (MediaRecorder, 3–7 секунд), слушает свою запись
+// и получает МЯГКИЙ вердикт («Отлично» / «Почти попал» / «Попробуй ещё раз») —
+// без жёстких нулей за акцент. Проверка — через /api/pronunciation/check
+// (сравнение транскрипта SpeechRecognition с эталоном), при отсутствии
+// распознавания — мягкий фолбэк на самопроверку. Сырые записи в базу НЕ пишем.
+export interface PronunciationBlock extends BlockBase {
+  type: 'pronunciation'
+  /** Целевое слово, звук или фраза (например «hola», «¿qué tal?») */
+  targetText: string
+  /** Перевод на русский (необязательный, показывается под эталоном) */
+  translation: string
+  /** Транскрипция IPA или практическая («[ˈo.la]», «ой-ля») */
+  ipa: string
+  /** Короткая подсказка по артикуляции («h не произносится…») */
+  hint: string
+  /** Язык эталона: синтез речи и язык распознавания SpeechRecognition */
+  lang: 'en-US' | 'es-ES'
+  /** mp3 эталона; пусто — браузерный синтез речи по targetText */
+  audioUrl: string
+  /** Картинка-подсказка (публичная ссылка) */
+  imageUrl: string
+  /** 'word' — слово, 'phrase' — фраза (подписи и строгость проверки) */
+  mode: 'word' | 'phrase'
+  /** Название под-темы задания в навигации; пусто — метка типа */
+  taskTitle?: string
+}
+
 // Сборка слова из букв: ученик кликает буквы из перемешанного пула и собирает
 // слово в пустые клеточки. Клик по букве в слове возвращает её в пул.
 // Слово собрано верно → зелёная галочка, озвучка, кнопка «Собрать заново».
@@ -386,20 +415,21 @@ export type LessonBlock =
   | MediaLessonBlock
   | WordAssemblyBlock
   | TypingBlock
+  | PronunciationBlock
   | InfiniteDrillBlock
   | GalinkiBlock
   | AssignmentBlock
 
 // ── Задания шага (гейты «Дальше», очередь штрафных, серверная валидация) ──────
 
-/** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод) */
+/** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод/произношение) */
 export interface InteractiveTaskRef {
   blockId: string
-  type: 'quiz' | 'word_assembly' | 'typing'
+  type: 'quiz' | 'word_assembly' | 'typing' | 'pronunciation'
   /** Штрафной блок — потребляется за ошибки, не входит в базовый минимум */
   penalty: boolean
   /** id задач, которые должны быть решены (вопросы quiz — по id вопроса;
-   *  сборка/ввод — id самого блока). Пусто у штрафного quiz без вопросов. */
+   *  сборка/ввод/произношение — id самого блока). Пусто у штрафного quiz без вопросов. */
   taskIds: string[]
 }
 
@@ -414,6 +444,10 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
       if (b.word.trim()) out.push({ blockId: b.id, type: 'word_assembly', penalty: b.penalty === true, taskIds: [b.id] })
     } else if (b.type === 'typing') {
       if (typingAnswerable(b)) out.push({ blockId: b.id, type: 'typing', penalty: b.penalty === true, taskIds: [b.id] })
+    } else if (b.type === 'pronunciation') {
+      // Тренажёр произношения — задание с мягкой проверкой: достаточно ввести
+      // эталон. Решение — кнопкой «Дальше» после записи/прослушивания себя.
+      if (b.targetText.trim()) out.push({ blockId: b.id, type: 'pronunciation', penalty: false, taskIds: [b.id] })
     }
   }
   return out
@@ -429,7 +463,7 @@ export function isPenaltyLessonBlock(b: LessonBlock): boolean {
 // они — под-темы шага-теории. В навигации редактора они выводятся вложенно под
 // своим шагом, у каждого задания есть необязательное имя (taskTitle).
 
-const TASK_BLOCK_TYPES: LessonBlockType[] = ['quiz', 'word_assembly', 'typing']
+const TASK_BLOCK_TYPES: LessonBlockType[] = ['quiz', 'word_assembly', 'typing', 'pronunciation']
 
 /** Решаемое задание (тест / сборка слова / ввод слова) — кандидат в под-темы */
 export function isTaskLessonBlock(b: LessonBlock): boolean {
@@ -601,6 +635,22 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
     case 'typing':
       return { id: newId('blk'), type: 'typing', word: '', variants: [], hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
+    case 'pronunciation':
+      // Дефолтный язык конкретного курса подставит редактор (course.speechLang);
+      // фабрика не знает курс — безопасный дефолт en-US, режим «слово»
+      return {
+        id: newId('blk'),
+        type: 'pronunciation',
+        targetText: '',
+        translation: '',
+        ipa: '',
+        hint: '',
+        lang: 'en-US',
+        audioUrl: '',
+        imageUrl: '',
+        mode: 'word',
+        taskTitle: '',
+      }
     case 'infinite_drill':
       return {
         id: newId('blk'),
@@ -804,6 +854,20 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         taskTitle: str(b.taskTitle, 120),
       }
     }
+    case 'pronunciation':
+      return {
+        id,
+        type: 'pronunciation',
+        targetText: str(b.targetText, 500),
+        translation: str(b.translation, 500),
+        ipa: str(b.ipa, 300),
+        hint: str(b.hint, 1000),
+        lang: b.lang === 'es-ES' ? 'es-ES' : 'en-US',
+        audioUrl: str(b.audioUrl, 2000),
+        imageUrl: str(b.imageUrl, 2000),
+        mode: b.mode === 'phrase' ? 'phrase' : 'word',
+        taskTitle: str(b.taskTitle, 120),
+      }
     case 'infinite_drill': {
       // Варианты в JSON — массив строк; на всякий случай принимаем и строку
       // «am, is, are» (учитель мог ввести варианты через запятую напрямую в JSON)
@@ -1276,6 +1340,7 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'quiz', title: 'Тест (вопросы внутри блока)', desc: 'Несколько вопросов инлайн: выбор варианта и ввод перевода', icon: '🎯', color: 'bg-amber-50 text-amber-600 border-amber-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: '📊', color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: '🖼️', color: 'bg-rose-50 text-rose-600 border-rose-200' },
+  { type: 'pronunciation', title: 'Произношение', desc: 'Послушай эталон — повтори вслух — мягкая проверка записи', icon: '🎙️', color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
   { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Ученик кликами собирает слово из перемешанных букв', icon: '🧩', color: 'bg-violet-50 text-violet-600 border-violet-200' },
   { type: 'typing', title: 'Ввод слова вручную', desc: 'Ученик печатает слово целиком; можно задать несколько принятых вариантов', icon: '⌨️', color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем и бесконечный цикл вопросов со статистикой', icon: '⚡', color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
@@ -1290,6 +1355,7 @@ export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
   media: 'Медиа',
   word_assembly: 'Сборка слова',
   typing: 'Ввод слова',
+  pronunciation: 'Произношение',
   infinite_drill: 'Тренажер',
   galinki: 'ГалИНКИ',
   assignment: 'Задание',

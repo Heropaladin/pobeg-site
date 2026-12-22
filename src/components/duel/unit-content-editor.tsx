@@ -124,6 +124,7 @@ import {
   List,
   ListChecks,
   Loader2,
+  Mic,
   Music,
   Pencil,
   Plus,
@@ -162,17 +163,21 @@ const BLOCK_PALETTE: {
   { type: 'vocabulary', variant: 'callout', title: 'Карточки слов — перевод сразу', desc: 'Тот же словарь, но перевод виден сразу, без спойлеров', icon: <BookOpen className="h-4 w-4" />, color: 'bg-sky-50 text-sky-600 border-sky-200' },
   { type: 'table', title: 'Таблица правил', desc: 'Визуальная сетка строк и столбцов', icon: <TableIcon className="h-4 w-4" />, color: 'bg-indigo-50 text-indigo-600 border-indigo-200' },
   { type: 'media', title: 'Медиа (Фото / Аудио)', desc: 'Загрузка картинки и аудиоплеер', icon: <ImageIcon className="h-4 w-4" />, color: 'bg-rose-50 text-rose-600 border-rose-200' },
+  { type: 'pronunciation', title: 'Произношение', desc: 'Послушай эталон — повтори вслух — мягкая проверка записи', icon: <Mic className="h-4 w-4" />, color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем, бесконечный цикл вопросов и живая статистика', icon: <Zap className="h-4 w-4" />, color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
   { type: 'galinki', title: 'Тренажёр «ГалИНКИ»', desc: 'Карточки SRS со ВСЕМИ словами юнита — снимок берётся сразу при добавлении', icon: <Gamepad2 className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'assignment', title: 'Домашнее задание', desc: 'Форма «сочинение / перевод текста»: ученик пишет работу и отправляет на проверку', icon: <ClipboardList className="h-4 w-4" />, color: 'bg-fuchsia-50 text-fuchsia-600 border-fuchsia-200' },
 ]
 
-// Три вида решаемых заданий: обычные (кнопка «+ Задание») и штрафные
-// (кнопка «+ Штрафное задание») — один и тот же набор
-const TASK_TYPES: { type: 'quiz' | 'word_assembly' | 'typing'; title: string; desc: string; icon: string }[] = [
+// Четыре вида решаемых заданий: обычные (кнопка «+ Задание») и штрафные
+// (кнопка «+ Штрафное задание» — для теста/сборки/ввода; произношение всегда обычное —
+// проверка мягкая и штрафов за акцент не бывает)
+export type TaskBlockType = 'quiz' | 'word_assembly' | 'typing' | 'pronunciation'
+const TASK_TYPES: { type: TaskBlockType; title: string; desc: string; icon: string }[] = [
   { type: 'quiz', title: 'Тест (4 варианта)', desc: 'Вопросы с выбором варианта и вводом текста, по одному на странице', icon: '🎯' },
   { type: 'word_assembly', title: 'Сборка слова', desc: 'Ученик собирает слово из перемешанных букв', icon: '🧩' },
   { type: 'typing', title: 'Ввод слова вручную', desc: 'Ученик печатает ответ целиком; можно задать несколько принятых вариантов', icon: '⌨️' },
+  { type: 'pronunciation', title: 'Произношение', desc: 'Послушать эталон → повторить вслух → мягкая проверка записи', icon: '🎙️' },
 ]
 
 const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
@@ -184,6 +189,7 @@ const BLOCK_TYPE_LABEL: Record<LessonBlockType, string> = {
   media: 'Медиа (Фото + Аудио)',
   word_assembly: 'Сборка слова',
   typing: 'Ввод слова',
+  pronunciation: 'Произношение',
   infinite_drill: 'Бесконечный тренажёр',
   galinki: 'Тренажёр «ГалИНКИ»',
   assignment: 'Домашнее задание',
@@ -277,6 +283,14 @@ const BLOCK_THEME: Record<LessonBlockType, BlockTheme> = {
     label: 'text-lime-700',
     add: 'bg-lime-100 text-lime-700 hover:bg-lime-500 hover:text-white',
   },
+  pronunciation: {
+    border: 'border-cyan-200',
+    borderHover: 'hover:border-cyan-400',
+    head: 'border-cyan-100 bg-cyan-50/60',
+    icon: 'bg-cyan-100 text-cyan-600',
+    label: 'text-cyan-700',
+    add: 'bg-cyan-100 text-cyan-700 hover:bg-cyan-500 hover:text-white',
+  },
   infinite_drill: {
     border: 'border-amber-200',
     borderHover: 'hover:border-amber-400',
@@ -322,6 +336,8 @@ function blockIcon(type: LessonBlockType): ReactNode {
       return <Puzzle className="h-3.5 w-3.5" />
     case 'typing':
       return <Keyboard className="h-3.5 w-3.5" />
+    case 'pronunciation':
+      return <Mic className="h-3.5 w-3.5" />
     case 'infinite_drill':
       return <Zap className="h-3.5 w-3.5" />
     case 'galinki':
@@ -704,7 +720,7 @@ function BlockPickerMenu({ onSelect, onClose }: { onSelect: (type: LessonBlockTy
 // Одна кнопка «+ Задание» для обычных и «+ Штрафное задание» для штрафных:
 // тот же набор, у штрафных блок ставится флаг penalty — ученик видит их
 // отдельными страницами за ошибки.
-function TaskPickerMenu({ penalty, onSelect, onClose }: { penalty: boolean; onSelect: (type: 'quiz' | 'word_assembly' | 'typing') => void; onClose: () => void }) {
+function TaskPickerMenu({ penalty, onSelect, onClose }: { penalty: boolean; onSelect: (type: TaskBlockType) => void; onClose: () => void }) {
   return (
     <div className="my-2 animate-in fade-in zoom-in-95 rounded-2xl border border-[#EFECE6] bg-white p-3 shadow-xl duration-150">
       <div className="mb-2 flex items-center justify-between border-b border-[#EFECE6] px-2 pb-2">
@@ -2619,6 +2635,168 @@ function TypingBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang,
   )
 }
 
+// ── Блок «Произношение» (редактор учителя) ────────────────────────────────────
+// Эталон: слово/фраза + перевод + транскрипция + подсказка по артикуляции +
+// язык (en-US / es-ES) + режим (слово/фраза). При желании — картинка и mp3
+// эталона (без mp3 звучит синтез речи). Кнопка «Прослушать эталон» сразу
+// проверяет озвучку. Своих «Сохранить/Отменить» внутри блока НЕТ — сохранение
+// общей кнопкой «Сохранить» (как у всех блоков). Слово можно подтянуть из
+// Глобального словаря: приедут перевод, транскрипция, MP3 и картинка.
+function PronunciationBlockBody({ block, onUpdate, uploadFile, isUploading, speechLang, courseName, unitId, unitTerms, showToast, onAudioError }: BlockBodyProps & { block: Extract<LessonBlock, { type: 'pronunciation' }> }) {
+  const imgUp = isUploading(`${block.id}:img`)
+  const audUp = isUploading(`${block.id}:aud`)
+  const courseLang = langFromSpeechLang(speechLang)
+  const [pickerOpen, setPickerOpen] = useState(false)
+
+  const applyDictEntry = (entry: VocabularyEntryDto) => {
+    onUpdate({
+      ...block,
+      targetText: entry.word.trim() || block.targetText,
+      translation: entry.translation.trim() ? entry.translation : block.translation,
+      ipa: entry.transcription.trim() ? entry.transcription : block.ipa,
+      imageUrl: entry.imageUrl || block.imageUrl,
+      audioUrl: entry.audioUrl || block.audioUrl,
+    })
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5 sm:col-span-2">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Слово, звук или фраза ({langAdjNom(courseName)})</label>
+          <input
+            type="text"
+            value={block.targetText}
+            onChange={(e) => onUpdate({ ...block, targetText: e.target.value })}
+            placeholder={block.mode === 'phrase' ? 'Например: ¿Cómo estás?' : `Например: ${langSamples(courseLang).word}`}
+            className="w-full rounded-xl border border-cyan-200 bg-cyan-50/40 px-3.5 py-2.5 text-sm font-black tracking-wide text-gray-900 outline-none transition focus:border-cyan-400 focus:bg-white"
+            aria-label="Эталон произношения"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Перевод (необязательный)</label>
+          <input
+            type="text"
+            value={block.translation}
+            onChange={(e) => onUpdate({ ...block, translation: e.target.value })}
+            placeholder="Например: Привет"
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Перевод эталона"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Транскрипция (необязательная)</label>
+          <input
+            type="text"
+            value={block.ipa}
+            onChange={(e) => onUpdate({ ...block, ipa: e.target.value })}
+            placeholder="Например: [oˈla] или «ой-ля»"
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Транскрипция"
+          />
+        </div>
+        <div className="space-y-1.5 sm:col-span-2">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Подсказка по артикуляции (необязательная)</label>
+          <input
+            type="text"
+            value={block.hint}
+            onChange={(e) => onUpdate({ ...block, hint: e.target.value })}
+            placeholder="Например: h не произносится, j — как русский х"
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3.5 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Подсказка по артикуляции"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Язык эталона</label>
+          <select
+            value={block.lang}
+            onChange={(e) => onUpdate({ ...block, lang: e.target.value === 'es-ES' ? 'es-ES' : 'en-US' })}
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Язык эталона"
+          >
+            <option value="en-US">🇬🇧 English (en-US)</option>
+            <option value="es-ES">🇪🇸 Español (es-ES)</option>
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-bold uppercase tracking-wider text-gray-400">Режим</label>
+          <select
+            value={block.mode}
+            onChange={(e) => onUpdate({ ...block, mode: e.target.value === 'phrase' ? 'phrase' : 'word' })}
+            className="w-full rounded-xl border border-[#EFECE6] bg-white px-3 py-2.5 text-sm font-bold text-gray-800 outline-none transition focus:border-[#00B49D]"
+            aria-label="Режим проверки"
+          >
+            <option value="word">Слово</option>
+            <option value="phrase">Фраза</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Словарь: подтянуть слово с готовым переводом, транскрипцией, MP3 и картинкой */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setPickerOpen(true)}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#00B49D] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#009682]"
+        >
+          <BookOpen className="h-3.5 w-3.5" aria-hidden /> Выбрать из словаря
+        </button>
+        <span className="text-[11px] leading-snug text-gray-400">
+          Из словаря приедут перевод, транскрипция, MP3 и картинка. Без MP3 эталон озвучит синтез речи браузера.
+        </span>
+      </div>
+
+      {/* Прослушать эталон + медиа: картинка и mp3 (та же схема, что у сборки) */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-3">
+        {block.imageUrl ? (
+          <div className="relative inline-block">
+            <img src={block.imageUrl} alt={block.targetText || 'Картинка-подсказка'} className="h-20 w-auto rounded-xl border border-[#EFECE6] object-cover" />
+            <button
+              type="button"
+              onClick={() => onUpdate({ ...block, imageUrl: '' })}
+              className="absolute right-1.5 top-1.5 rounded-full bg-black/60 p-1 text-white transition hover:bg-black"
+              aria-label="Убрать картинку"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+        <UploadBtn
+          kind="image"
+          label="+ Картинка"
+          doneLabel={block.imageUrl ? 'Сменить картинку' : '+ Картинка'}
+          uploading={imgUp}
+          onFile={(f) => uploadFile(f, 'image', (url) => onUpdate({ ...block, imageUrl: url }), `${block.id}:img`)}
+        />
+        <UploadBtn
+          kind="audio"
+          label="+ MP3 эталона"
+          doneLabel={block.audioUrl ? 'MP3 ✓' : '+ MP3 эталона'}
+          uploading={audUp}
+          onFile={(f) => uploadFile(f, 'audio', (url) => onUpdate({ ...block, audioUrl: url }), `${block.id}:aud`)}
+        />
+        {block.targetText.trim() && (
+          <span className="flex items-center gap-1">
+            <AudioChip audioUrl={block.audioUrl} text={block.targetText} lang={block.lang} rate={0.85} onFileError={onAudioError} />
+            {block.audioUrl && <AudioRemoveBtn onRemove={() => onUpdate({ ...block, audioUrl: '' })} />}
+          </span>
+        )}
+      </div>
+      <p className="text-[11px] text-gray-400">
+        🔊 — «Прослушать эталон»: проверьте озвучку до сохранения. Ученик в уроке послушает эталон, запишет себя и получит мягкий вердикт (без штрафов за акцент).
+      </p>
+
+      <VocabularyPickerDialog
+        open={pickerOpen}
+        language={courseLang}
+        onOpenChange={setPickerOpen}
+        pickedWords={block.targetText.trim() ? [block.targetText] : []}
+        onPick={applyDictEntry}
+      />
+    </div>
+  )
+}
+
 // ── Блок «Бесконечный тренажер» (редактор учителя) ─────────────────────────────
 // Список вопросов: предложение с пропуском «___», правильный ответ, варианты
 // через запятую и тема. Вопросы хранятся в items[] JSONB блока.
@@ -3063,7 +3241,7 @@ function StepNavList({
   /** Клик по под-теме-заданию: открыть шаг и подсветить карточку задания */
   onSelectTask?: (idx: number, blockId: string) => void
   /** Быстрый чип «Добавить тест»: перевод · сборка · тест — сразу в эту ветку */
-  onAddTaskQuick?: (stepIdx: number, kind: 'translate' | 'assembly' | 'test') => void
+  onAddTaskQuick?: (stepIdx: number, kind: 'translate' | 'assembly' | 'test' | 'pronunciation') => void
   /** Создать шаг прямо из панели: плюсик внизу списка */
   onAddStep?: () => void
   /** Крест у папки: удалить ВЕСЬ шаг-ветку (в родителе открывается подтверждение) */
@@ -3145,11 +3323,12 @@ function StepNavList({
     }
   }
 
-  // Быстрые чипы «Добавить тест»: три главных вида заданий урока
-  const QUICK_TASKS: { kind: 'translate' | 'assembly' | 'test'; label: string; title: string }[] = [
+  // Быстрые чипы «Добавить тест»: главные виды заданий урока
+  const QUICK_TASKS: { kind: 'translate' | 'assembly' | 'test' | 'pronunciation'; label: string; title: string }[] = [
     { kind: 'translate', label: 'Перевод', title: 'Ввод перевода — ученик печатает перевод' },
     { kind: 'assembly', label: 'Сборка', title: 'Сборка слова из перемешанных букв' },
     { kind: 'test', label: 'Тест', title: 'Тест с выбором варианта' },
+    { kind: 'pronunciation', label: 'Произношение', title: 'Послушать эталон → повторить вслух → мягкая проверка' },
   ]
 
   // Дерево-коннектор ветки: у каждого узла «уголок» от вертикальной линии в строку
@@ -3824,12 +4003,16 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   // Быстрый чип «Добавить тест» в ВЕТКЕ активного шага (панель слева): перевод ·
   // сборка · тест. Задание сразу встаёт в конец ветки (перед штрафными), шаг
   // открывается, карточка подсвечивается — заполнить можно не отходя от панели
-  const handleNavAddTaskQuick = (idx: number, kind: 'translate' | 'assembly' | 'test') => {
+  const handleNavAddTaskQuick = (idx: number, kind: 'translate' | 'assembly' | 'test' | 'pronunciation') => {
     const step = content?.steps[idx]
-    if (!step) return
+    if (!step || !unit) return
     let block: LessonBlock
     if (kind === 'assembly') {
       block = createLessonBlock('word_assembly')
+    } else if (kind === 'pronunciation') {
+      // Дефолтный язык эталона — язык курса (en-US / es-ES)
+      const created = createLessonBlock('pronunciation')
+      block = (langFromSpeechLang(unit.course.speechLang) === 'es' ? { ...created, lang: 'es-ES' } : created) as LessonBlock
     } else {
       const quiz = createLessonBlock('quiz') as QuizLessonBlock
       // «Перевод» — тест с вводом ответа (input-вопрос); «Тест» — выбор варианта
@@ -3929,7 +4112,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
 
   // ── CRUD блоков ──
   const handleInsertBlock = (insertIndex: number, type: LessonBlockType, variant?: 'standard' | 'callout') => {
-    if (!currentStep) return
+    if (!currentStep || !unit) return
     const newBlock = createLessonBlock(type, variant)
     // Тренажёр «ГалИНКИ»: сразу снимаем ВСЕ слова юнита (kind=WORD) — в блоке
     // юнита, куда его добавили, появляется список слов ЭТОГО юнита
@@ -3940,6 +4123,10 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
         .map((w) => ({ id: w.id, term: w.term, translation: w.translation, transcription: w.transcription, imageUrl: '', audioUrl: w.audioUrl }))
       finalBlock = { ...newBlock, words } as LessonBlock
       showToast(words.length > 0 ? `Блок добавлен: слова юнита (${words.length})` : 'Блок добавлен — в юните пока нет слов')
+    } else if (type === 'pronunciation') {
+      // Дефолтный язык эталона — язык курса (en-US / es-ES); учитель сменит в блоке
+      const courseLangCode = langFromSpeechLang(unit.course.speechLang)
+      if (courseLangCode === 'es') finalBlock = { ...newBlock, lang: 'es-ES' } as LessonBlock
     }
     const nextBlocks = [...currentStep.blocks]
     nextBlocks.splice(insertIndex, 0, finalBlock)
@@ -3952,12 +4139,15 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   // Обычные задания встают после последнего обычного блока — выше секции штрафных;
   // штрафные — в самый конец шага. Учитель набирает на одной странице, например,
   // 5 сборок слов, а ниже вторым блоком — штрафные тесты.
-  const handleInsertTask = (type: 'quiz' | 'word_assembly' | 'typing', penalty: boolean) => {
+  const handleInsertTask = (type: TaskBlockType, penalty: boolean) => {
     if (!currentStep) return
     const base = createLessonBlock(type)
-    const newBlock = (penalty ? { ...base, penalty: true } : base) as LessonBlock
+    // Произношение никогда не штрафное: проверка мягкая, штрафовать за акцент нельзя.
+    // Оно всегда встаёт в цепочку обычных заданий — и из «+ Задание», и из «+ Штрафное».
+    const isPenaltyBlock = penalty && type !== 'pronunciation'
+    const newBlock = (isPenaltyBlock ? { ...base, penalty: true } : base) as LessonBlock
     const nextBlocks = [...currentStep.blocks]
-    if (penalty) {
+    if (isPenaltyBlock) {
       nextBlocks.push(newBlock)
     } else {
       let lastRegularIdx = -1
@@ -3977,7 +4167,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   // «+ Задание» ПОД заданием-подтемой: новое задание сразу за ним (теория +
   // цепочка заданий на одной странице). Штрафные ниже не трогаются — вставка
   // перед секцией штрафных.
-  const handleInsertTaskAfter = (afterIdx: number, type: 'quiz' | 'word_assembly' | 'typing') => {
+  const handleInsertTaskAfter = (afterIdx: number, type: TaskBlockType) => {
     if (!currentStep) return
     const newBlock = createLessonBlock(type) as LessonBlock
     const nextBlocks = [...currentStep.blocks]
@@ -4459,6 +4649,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                       {block.type === 'media' && <MediaBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'word_assembly' && <WordAssemblyBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'typing' && <TypingBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
+                      {block.type === 'pronunciation' && <PronunciationBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'infinite_drill' && <InfiniteDrillBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'galinki' && <GalinkiBlockBody block={block} unitWords={unit.words} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
                       {block.type === 'assignment' && <AssignmentBlockBody block={block} onUpdate={(u) => handleUpdateBlock(bIdx, u)} {...blockCardProps} />}
