@@ -46,6 +46,16 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { api } from '@/lib/api'
 import type { VocabularyEntryDto } from '@/lib/api'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Textarea } from '@/components/ui/textarea'
 import { langFromSpeechLang, langSamples } from '@/lib/langs'
 import { uploadLessonMedia, type MediaKind } from '@/lib/media'
 import {
@@ -74,6 +84,7 @@ import {
   type QuizQuestionType,
   type TypingBlock,
   type UnitContent,
+  type WordAssemblyBlock,
 } from '@/lib/lesson-content'
 import type { UnitDetail } from '@/lib/types'
 import { AudioChip, LessonContentView } from './blocks-view'
@@ -3459,6 +3470,23 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   // Подтверждение удаления ветки (шага) крестом в панели навигации: индекс шага
   const [confirmDeleteStepIdx, setConfirmDeleteStepIdx] = useState<number | null>(null)
 
+  // ── Быстрая генерация заданий («написал теорию → вбил слова → получил задания») ──
+  // Учитель вводит список слов (hello, man, …), отмечает галочками типы заданий
+  // (Перевод / Сборка / Тест) — редактор сам подтягивает каждое слово из
+  // Глобального словаря (нет в словаре — карточка собирается автоконвейером,
+  // сохраняется и привязывается к юниту) и строит готовые блоки заданий:
+  //   • Перевод  → один quiz-блок с input-вопросами («Напиши перевод слова «hello»»)
+  //   • Тест     → один quiz-блок с выбором варианта (варианты — переводы других слов)
+  //   • Сборка   → блок word_assembly на каждое слово (буквы из словарного MP3/слова)
+  const [genOpen, setGenOpen] = useState(false)
+  const [genWords, setGenWords] = useState('')
+  const [genTranslate, setGenTranslate] = useState(true)
+  const [genAssembly, setGenAssembly] = useState(false)
+  const [genTest, setGenTest] = useState(false)
+  const [genBusy, setGenBusy] = useState(false)
+  const [genProgress, setGenProgress] = useState('')
+  const [genSummary, setGenSummary] = useState<string[] | null>(null)
+
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -3579,6 +3607,146 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
   )
 
   const currentStep = content?.steps[Math.min(activeStepIndex, (content?.steps.length ?? 1) - 1)]
+
+  // ── Быстрая генерация заданий: конвейер «слова → словарь → готовые блоки» ──
+  // 1. Список слов из textarea (запятые/переводы строк/точки с запятой — любые
+  //    разделители, дубликаты без учёта регистра схлопываются).
+  // 2. Каждое слово проходит ensureDictionaryWord: есть в Глобальном словаре —
+  //    подтягивается целиком (перевод/транскрипция/MP3/картинка); нет — карточка
+  //    собирается автоконвейером (LLM → Викисловарь → TTS → Pixabay), сохраняется
+  //    в словарь и привязывается к топику юнита. Прогресс показывается прямо в
+  //    диалоге: автосборка нового слова занимает несколько секунд.
+  // 3. По отмеченным галочкам строятся блоки и вставляются в ТЕКУЩИЙ шаг (перед
+  //    секцией штрафных, как «+ Задание»): Перевод — quiz с input-вопросами,
+  //    Тест — quiz с выбором варианта (дистракторы — переводы других слов юнита/
+  //    курса/словаря), Сборка — word_assembly на каждое слово.
+  const runTaskGeneration = async () => {
+    if (!unit || !content || genBusy) return
+    const rawWords = genWords
+      .split(/[\n,;]+/)
+      .map((w) => w.trim().replace(/\s+/g, ' '))
+      .filter(Boolean)
+    // Дедуп без учёта регистра («hello» и «Hello» — одно слово)
+    const words = Array.from(new Map(rawWords.map((w) => [w.toLowerCase(), w])).values()).slice(0, 30)
+    if (words.length === 0) {
+      showToast('Введите хотя бы одно слово')
+      return
+    }
+    if (!genTranslate && !genAssembly && !genTest) {
+      showToast('Отметьте хотя бы один тип заданий')
+      return
+    }
+    setGenBusy(true)
+    setGenSummary(null)
+    try {
+      const courseLang = langFromSpeechLang(unit.course.speechLang)
+      const unitTerms = unit.words.map((w) => w.term.trim().toLowerCase())
+      // 1. Словарь: подтянуть/собрать каждое слово (с живым прогрессом)
+      const entries: VocabularyEntryDto[] = []
+      const dictWarnings: string[] = []
+      const failed: string[] = []
+      for (let i = 0; i < words.length; i++) {
+        setGenProgress(`Словарь: ${i + 1} из ${words.length} — «${words[i]}»`)
+        try {
+          const outcome = await ensureDictionaryWord(words[i], courseLang, unit.id, unitTerms)
+          entries.push(outcome.entry)
+          if (outcome.created) dictWarnings.push(`«${outcome.entry.word}» собрано автоматически и добавлено в словарь`)
+        } catch (e) {
+          failed.push(words[i])
+          if (e instanceof Error && e.message) dictWarnings.push(`«${words[i]}»: ${e.message}`)
+        }
+      }
+      // Слова с переводом годятся в задания; без перевода — только «Сборка» была бы бессмысленна
+      const usable = entries.filter((e) => e.translation.trim().length > 0)
+      const noTranslation = entries.length - usable.length
+      // 2. Блоки заданий по отмеченным типам
+      const newBlocks: LessonBlock[] = []
+      if (genTranslate && usable.length > 0) {
+        const quiz = createLessonBlock('quiz') as QuizLessonBlock
+        quiz.taskTitle = 'Перевод'
+        quiz.questions = usable.map((entry) => ({
+          ...newInlineQuizQuestion('input'),
+          text: `Напиши перевод слова «${entry.word}»`,
+          correctAnswer: entry.translation,
+          ...(entry.audioUrl.trim() ? { audioUrl: entry.audioUrl, audioText: entry.word } : {}),
+        }))
+        newBlocks.push(quiz)
+      }
+      if (genTest && usable.length > 0) {
+        const quiz = createLessonBlock('quiz') as QuizLessonBlock
+        quiz.taskTitle = 'Тест'
+        quiz.questions = []
+        for (const entry of usable) {
+          // Дистракторы — переводы других слов (юнит → курс → словарь), как в «Автозаполнить»
+          let options: string[] = [entry.translation]
+          try {
+            setGenProgress(`Тест: подбираем варианты для «${entry.word}»`)
+            const distractors = await collectQuizDistractors({
+              courseId: unit.course.id,
+              unitId: unit.id,
+              courseLang,
+              correct: entry.translation,
+              field: 'translation',
+            })
+            options = shuffleArr([entry.translation, ...distractors.slice(0, 3)])
+          } catch {
+            // Дистракторы не собрались — вопрос останется с одним вариантом
+            // (inlineQuestionAnswerable его пропустит, учитель поправит руками)
+          }
+          quiz.questions.push({
+            ...newInlineQuizQuestion('multiple_choice'),
+            text: `Выберите перевод слова «${entry.word}»`,
+            options,
+            correctAnswer: entry.translation,
+            ...(entry.audioUrl.trim() ? { audioUrl: entry.audioUrl, audioText: entry.word } : {}),
+          })
+        }
+        newBlocks.push(quiz)
+      }
+      if (genAssembly && usable.length > 0) {
+        for (const entry of usable) {
+          const assembly = createLessonBlock('word_assembly') as WordAssemblyBlock
+          assembly.word = entry.word
+          assembly.hint = entry.translation
+          assembly.imageUrl = entry.imageUrl
+          assembly.audioUrl = entry.audioUrl
+          newBlocks.push(assembly)
+        }
+      }
+      if (newBlocks.length === 0) {
+        showToast('Задания построить не удалось: у слов нет перевода в словаре')
+        setGenSummary(['Слова подтянулись, но без перевода — задания не построены. Проверьте словарь.'])
+        return
+      }
+      // 3. Вставка в текущий шаг: обычные задания — перед секцией штрафных
+      mutate((c) => ({
+        ...c,
+        steps: c.steps.map((s, i) => {
+          if (i !== activeStepIndex) return s
+          const blocks = [...s.blocks]
+          let at = blocks.length
+          while (at > 0 && isPenaltyLessonBlock(blocks[at - 1])) at -= 1
+          blocks.splice(at, 0, ...newBlocks)
+          return { ...s, blocks }
+        }),
+      }))
+      const parts: string[] = []
+      if (genTranslate) parts.push(`Перевод: ${usable.length} ${pluralRu(usable.length, ['вопрос', 'вопроса', 'вопросов'])}`)
+      if (genTest) parts.push(`Тест: ${usable.length} ${pluralRu(usable.length, ['вопрос', 'вопроса', 'вопросов'])}`)
+      if (genAssembly) parts.push(`Сборка: ${usable.length} ${pluralRu(usable.length, ['блок', 'блока', 'блоков'])}`)
+      const summary = [`Готово: ${parts.join(' · ')} — вставлено в «${content.steps[Math.min(activeStepIndex, content.steps.length - 1)]?.label ?? 'шаг'}».`]
+      const created = dictWarnings.filter((w) => w.includes('собрано автоматически'))
+      if (created.length > 0) summary.push(`Новые слова словаря: ${created.length} — ${created.map((w) => w.slice(1, w.indexOf('»'))).join(', ')}.`)
+      if (noTranslation > 0) summary.push(`Без перевода (пропущены): ${noTranslation}.`)
+      if (failed.length > 0) summary.push(`Не удалось подтянуть: ${failed.join(', ')}.`)
+      summary.push('Проверьте задания и нажмите «Сохранить».')
+      setGenSummary(summary)
+      showToast(`Сгенерировано блоков: ${newBlocks.length}`)
+    } finally {
+      setGenBusy(false)
+      setGenProgress('')
+    }
+  }
 
   const handleAddStep = () => {
     if (!content) return
@@ -4351,6 +4519,19 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
                   >
                     <Plus className="h-3.5 w-3.5" /> Штрафное задание
                   </button>
+                  {/* Быстрая генерация: список слов + галочки типов → готовые задания.
+                      Слова подтягиваются из Глобального словаря (нет — соберутся сами) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGenSummary(null)
+                      setGenOpen(true)
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#A7E8DC] bg-[#E6F7F4] px-4 py-2 text-xs font-bold text-[#009682] shadow-sm transition hover:bg-[#00B49D] hover:text-white"
+                    title="Слова → готовые задания: перевод, сборка, тест (со словарём)"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" /> Генерация заданий
+                  </button>
                 </div>
                 {openTaskPicker === 'task' && (
                   <TaskPickerMenu penalty={false} onSelect={(t) => handleInsertTask(t, false)} onClose={() => setOpenTaskPicker(null)} />
@@ -4474,6 +4655,100 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
           </div>
         </div>
       )}
+
+      {/* ── Диалог быстрой генерации заданий ── */}
+      <Dialog open={genOpen} onOpenChange={(v) => { if (!genBusy) setGenOpen(v) }}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-[#00B49D]" /> Быстрая генерация заданий
+            </DialogTitle>
+            <DialogDescription>
+              Впишите слова — каждое подтянется из Глобального словаря (перевод, транскрипция, MP3, картинка). Чего нет в словаре — соберётся автоматически, сохранится и добавится в топик юнита.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="gen-words" className="text-xs font-bold uppercase tracking-wider text-gray-500">
+                Слова или фразы ({langAdjNom(unit?.course.name ?? '')} язык)
+              </label>
+              <Textarea
+                id="gen-words"
+                value={genWords}
+                onChange={(e) => setGenWords(e.target.value)}
+                placeholder={`Например:\nhello\nman\ngoodbye`}
+                rows={5}
+                className="resize-none text-sm"
+                disabled={genBusy}
+              />
+              <p className="text-[11px] text-gray-400">Через запятую или с новой строки — до 30 слов. Дубликаты схлопнутся.</p>
+            </div>
+
+            <div className="space-y-2">
+              <span className="text-xs font-bold uppercase tracking-wider text-gray-500">Какие задания построить</span>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 p-3 transition hover:bg-[#E6F7F4]/40">
+                <Checkbox checked={genTranslate} onCheckedChange={(v) => setGenTranslate(v === true)} disabled={genBusy} className="mt-0.5" />
+                <span>
+                  <span className="block text-sm font-bold text-gray-800">Перевод</span>
+                  <span className="block text-xs text-gray-500">Один блок «Перевод»: вопрос на каждое слово — «Напиши перевод слова «hello»», с озвучкой из словаря</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 p-3 transition hover:bg-[#E6F7F4]/40">
+                <Checkbox checked={genAssembly} onCheckedChange={(v) => setGenAssembly(v === true)} disabled={genBusy} className="mt-0.5" />
+                <span>
+                  <span className="block text-sm font-bold text-gray-800">Сборка слова</span>
+                  <span className="block text-xs text-gray-500">Блок сборки на каждое слово: ученик собирает слово из перемешанных букв, подсказка — перевод и картинка из словаря</span>
+                </span>
+              </label>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#EFECE6] bg-[#FAF6EC]/40 p-3 transition hover:bg-[#E6F7F4]/40">
+                <Checkbox checked={genTest} onCheckedChange={(v) => setGenTest(v === true)} disabled={genBusy} className="mt-0.5" />
+                <span>
+                  <span className="block text-sm font-bold text-gray-800">Тест</span>
+                  <span className="block text-xs text-gray-500">Один блок «Тест»: выбор варианта на каждое слово — верный перевод + 3 неверных из других слов курса</span>
+                </span>
+              </label>
+            </div>
+
+            {/* Прогресс: автосборка нового слова занимает секунды — показываем честный ход */}
+            {genBusy && (
+              <div className="flex items-center gap-2.5 rounded-xl border border-[#A7E8DC] bg-[#E6F7F4]/60 px-3.5 py-2.5" role="status">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#009682]" />
+                <span className="text-sm font-bold text-[#00775F]">{genProgress || 'Работаем…'}</span>
+              </div>
+            )}
+
+            {/* Итог после генерации */}
+            {genSummary && (
+              <div className="space-y-1 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3.5 py-2.5" role="status">
+                {genSummary.map((line, i) => (
+                  <p key={i} className="text-sm font-bold text-emerald-800 first:text-emerald-900">{line}</p>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2">
+            <button
+              type="button"
+              onClick={() => setGenOpen(false)}
+              disabled={genBusy}
+              className="inline-flex items-center justify-center rounded-full border border-[#EFECE6] bg-white px-4 py-2 text-sm font-bold text-gray-600 transition hover:bg-gray-50 disabled:opacity-50"
+            >
+              {genSummary ? 'Закрыть' : 'Отмена'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void runTaskGeneration()}
+              disabled={genBusy || !genWords.trim() || (!genTranslate && !genAssembly && !genTest)}
+              className="inline-flex items-center gap-2 rounded-full bg-[#00B49D] px-5 py-2 text-sm font-bold text-white shadow-sm transition hover:bg-[#009682] disabled:opacity-50"
+            >
+              {genBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+              {genBusy ? 'Генерируем…' : 'Сгенерировать задания'}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Модалка JSON-схемы (реальное состояние юнита для JSONB) ── */}
       {showJson && (
