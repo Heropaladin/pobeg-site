@@ -924,7 +924,10 @@ async function finalizeVerdict(answer: LlmPairAnswer, item: { ru: string; word: 
 // Поэтому негативная запись несёт версию алгоритма: не совпала — запись
 // выбрасывается и пара проверяется заново. Положительные не версионированы:
 // принятая пара не портится от улучшений проверки.
-const NEG_CACHE_VERSION = 'v3'
+// v4 — добавлена обратная проверка перевода по en.wiktionary (Russian-строки
+// в Translations изучаемого слова). Старые «Перевод не подходит» сняты
+// старой логикой: после деплоя пара «пока — bye» обязана перепровериться.
+const NEG_CACHE_VERSION = 'v4'
 type NegCode = 'not_word' | 'bad_pair' | 'proper' | 'lemma'
 
 function negNote(code: NegCode): string {
@@ -1025,7 +1028,13 @@ export async function validatePairsBatch(items: { ru: string; word: string; lang
     toCheck.map(async (item, k) => {
       const answer = answers[k]
       if (answer) {
-        const verdict = await finalizeVerdict(answer, item)
+        let verdict = await finalizeVerdict(answer, item)
+        if (verdict.verdict === 'bad_pair') {
+          // Упрямый отказ модели перепроверяем офлайн-гонкой (она запущена
+          // всегда и, возможно, уже успела подтвердить пару — «пока — bye»)
+          const off = (offlineResults ?? (await offlinePromise))?.[k]
+          if (off) verdict = off
+        }
         void cachePair(item, verdict.verdict === 'valid', noteOfVerdict(verdict))
         out[uncachedIdx[k]] = verdict
         return
@@ -1222,9 +1231,16 @@ async function wikidataParents(ids: string[]): Promise<string[]> {
   }
 }
 
-// Нормализация для словарного сравнения: нижний регистр, ё→е
+// Нормализация для словарного сравнения: нижний регистр, ё→е, снятие
+// комбинируемых акцентов-ударений. Викисловарь пишет «пока́» с ударением
+// (U+0301 после «а») — без снятия «пока́» не сравнилась бы с «пока».
 function dictNorm(s: string): string {
-  return s.toLowerCase().replaceAll('ё', 'е').trim()
+  return s
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replaceAll('ё', 'е')
+    .trim()
 }
 
 // Секции «Перевод» страницы русского слова: сырые куски вики-текста каждого
@@ -1398,6 +1414,67 @@ async function wikipediaLanglinkConfirm(ru: string, word: string, lang: string):
   return dictNorm(link) === dictNorm(title)
 }
 
+// Обратная проверка перевода по en.wiktionary — последний шанс после Википедии.
+// ru-Викисловарь неполон: в Перевод-блоке «пока» для en перечислены только
+// while/till/so far — «bye» там НЕТ, и верная пара отлетала с «Перевод не
+// подходит». А en-статья «bye» честно перечисляет Russian: пока, бай-бай,
+// чао… Ищем Russian-строки в Translations-блоках статьи изучаемого слова
+// (en.wiktionary — крупнейший, статьи есть и для неанглийских слов).
+// Только ПОЗИТИВНАЯ: отсутствие слова в en-Translations — не отказ (словари
+// неполны в обе стороны), поэтому в обратную сторону подтверждение — редкий
+// подарок, а не основание для вердикта.
+//   true  — русское слово стоит в Russian-переводах изучаемого слова
+//   false — подтвердить не удалось (страницы/секции/слова нет — НЕ отказ)
+//   null  — сеть не ответила (воркер повторит тик)
+async function reverseTranslationConfirm(ru: string, word: string): Promise<boolean | null> {
+  try {
+    const url =
+      'https://en.wiktionary.org/w/api.php?action=parse&format=json&prop=wikitext' +
+      `&redirects=1&page=${encodeURIComponent(word)}`
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(WIKTIONARY_TIMEOUT_MS),
+      headers: { 'User-Agent': FROG_UA },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { parse?: { wikitext?: { '*': string } } }
+    const wikitext = data.parse?.wikitext?.['*'] ?? ''
+    if (!wikitext) return false // статьи нет — подтвердить нечем
+    // Translations-блоки: у омонимов их несколько (bye — существительное и
+    // междометие); русский перевод годится из любого блока
+    const russianSegments: string[] = []
+    for (const chunk of wikitext.split(/^=+\s*Translations\s*=+\s*$/m).slice(1)) {
+      const endMatch = chunk.search(/^=[^=]/m) // следующий заголовок любого уровня
+      const block = endMatch >= 0 ? chunk.slice(0, endMatch) : chunk
+      // строка-пуля «* Russian: {{t+|ru|пока}}, ...» (Old Russian / Russian
+      // Sign Language не совпадают — двоеточие стоит сразу после «Russian»)
+      for (const m of block.matchAll(/\*\s*Russian\s*:\s*([^\n]+)/gi)) {
+        russianSegments.push(m[1])
+      }
+    }
+    if (russianSegments.length === 0) return false
+    const targets = new Set<string>()
+    for (const raw of extractWikiWords(russianSegments.join(' '))) {
+      const norm = dictNorm(raw)
+      targets.add(norm)
+      targets.add(norm.replace(/[\s-]+/g, ''))
+      targets.add(deplural(norm))
+      targets.add(deplural(norm).replace(/[\s-]+/g, ''))
+    }
+    const ruNorm = dictNorm(ru)
+    const candidates = new Set<string>([
+      ruNorm,
+      ruNorm.replace(/[\s-]+/g, ''),
+      deplural(ruNorm),
+      deplural(ruNorm).replace(/[\s-]+/g, ''),
+    ])
+    // однобуквенные русские слова («я», «в») через обратную проверку не
+    // подтверждаем — слишком легко поймать случайный шум
+    return [...candidates].some((c) => c.length > 1 && targets.has(c))
+  } catch {
+    return null
+  }
+}
+
 // Офлайн-проверка пары (без LLM). Экспортируется и для воркера: когда LLM
 // недоступен, он проверяет весь батч ПАРАЛЛЕЛЬНО здесь.
 //
@@ -1409,8 +1486,12 @@ async function wikipediaLanglinkConfirm(ru: string, word: string, lang: string):
 //   2. Перевод-блок русского слова (с плюральной толерантностью «shoes»≈«shoe»).
 //   3. Википедия-langlink: ru-статья слова и статья слова на языке лягушки
 //      ведут в одно название (редиректы разворачиваются).
-//   4. Блок есть, но слово не подтвердил никто (и Википедия молчит) — bad_pair;
-//      секции перевода нет вовсе / фразы без страниц — принимаем по существованию.
+//   4. Обратный перевод: en-статья изучаемого слова в Translations перечисляет
+//      русское слово («bye» → Russian: пока…). ru-Викисловарь неполон —
+//      в Перевод-блоке «пока» слова «bye» нет вовсе.
+//   5. Блок есть, но слово не подтвердил никто (и Википедия с обратным
+//      переводом молчат) — bad_pair; секции перевода нет вовсе / фразы без
+//      страниц — принимаем по существованию.
 export async function offlineValidatePair(ru: string, word: string, lang: string): Promise<PairVerdict | null> {
   const [ruWhole, ruOk, wordOk] = await Promise.all([
     wiktionaryHasPageLoose('ru.wiktionary.org', ru),
@@ -1459,6 +1540,15 @@ export async function offlineValidatePair(ru: string, word: string, lang: string
         return { verdict: 'valid' }
       }
       if (wiki === false || hasWord === false) {
+        // Последний шанс перед отказом — обратный перевод по en.wiktionary:
+        // ru-Перевод-блок неполон («bye» у «пока» в нём отсутствует, а в
+        // en-статье «bye» Russian: пока, бай-бай — есть)
+        const reverse = await reverseTranslationConfirm(ru, word)
+        if (reverse === true) {
+          void cachePair({ ru, word, lang }, true, 'офлайн-проверка')
+          return { verdict: 'valid' }
+        }
+        if (reverse === null) return null // сеть не ответила — не теряем пару
         // Оба слова существуют, но перевод не подтвердился никем:
         // «небоскреб — perro» (обе статьи есть — и это разные понятия)
         void cachePair({ ru, word, lang }, false, negNote('bad_pair'))
@@ -1509,7 +1599,15 @@ export async function validatePair(ru: string, word: string, lang: string): Prom
   }
 
   if (answer) {
-    const verdict = await finalizeVerdict(answer, { ru, word, lang })
+    let verdict = await finalizeVerdict(answer, { ru, word, lang })
+    // Упрямый «Перевод не подходит» от модели (два запроса подряд) — не финал:
+    // LLM капризничает и на заведомо верных парах («книга — libro»,
+    // «пока — bye»). Офлайн-пайплайн (Wikidata/Перевод-блок/Википедия/обратный
+    // перевод) перепроверяет — если он подтвердил, верим ему, а не модели.
+    if (verdict.verdict === 'bad_pair') {
+      const offline = await offlineValidatePair(ru, word, lang).catch(() => null)
+      if (offline) verdict = offline
+    }
     void cachePair({ ru, word, lang }, verdict.verdict === 'valid', noteOfVerdict(verdict))
     return verdict
   }
