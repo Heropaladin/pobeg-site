@@ -321,3 +321,241 @@ export function normalizeTranscription(raw: string): string {
 export function normalizeRuStress(text: string): string {
   return String(text ?? '').replace(/([аеиоуэюё])['′ʼ`]/gi, `$1${ACUTE}`)
 }
+
+// ─── Японский: кана → ромадзи (Хёпберн) → русская практическая (Поливанов) ──────
+// «Умному добавлению» (/api/vocabulary/auto-enrich) нужна детерминированная
+// транскрипция японских слов, работающая БЕЗ сети и LLM (на Render конфига нет,
+// а Викисловарь знает японские слова только в кане с redirect'ами). Правила:
+//   kanaToRomaji          — кана (хирагана + катакана) → ромадзи по Хёпберну,
+//                           «вапуро»-стиль: おにいさん → oniisan, コーヒー → koohii.
+//                           Кандзи конвертер НЕ читает (чтений много) — вернёт ''.
+//   romajiToRuPractical   — ромадзи → русская практическая по Поливанову:
+//                           oniisan → «онисан», ohayou → «охаё», konbanwa → «комбанва».
+//                           Долгие гласные схлопываются («ии»→«и», «оу»→«о»),
+//                           ei → «эй» (せんせい → сэнсэй), ん перед б/п/м → «м».
+//   japaneseToRuPractical — кана → Поливанов сразу (композиция двух выше).
+// Это приближение: поле транскрипции в форме слова всегда можно поправить руками.
+
+// Морa: кана → ромадзи (Хёпберн, «вапуро»-стиль без макронов)
+const KANA_ROMAJI: Record<string, string> = {
+  // хирагана
+  あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+  か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+  が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+  さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+  ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+  た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+  だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+  な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+  は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+  ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+  ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+  ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+  や: 'ya', ゆ: 'yu', よ: 'yo',
+  ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+  わ: 'wa', ゐ: 'wi', ゑ: 'we', を: 'o',
+  ん: 'n',
+  // катакана
+  ア: 'a', イ: 'i', ウ: 'u', エ: 'e', オ: 'o',
+  カ: 'ka', キ: 'ki', ク: 'ku', ケ: 'ke', コ: 'ko',
+  ガ: 'ga', ギ: 'gi', グ: 'gu', ゲ: 'ge', ゴ: 'go',
+  サ: 'sa', シ: 'shi', ス: 'su', セ: 'se', ソ: 'so',
+  ザ: 'za', ジ: 'ji', ズ: 'zu', ゼ: 'ze', ゾ: 'zo',
+  タ: 'ta', チ: 'chi', ツ: 'tsu', テ: 'te', ト: 'to',
+  ダ: 'da', ヂ: 'ji', ヅ: 'zu', デ: 'de', ド: 'do',
+  ナ: 'na', ニ: 'ni', ヌ: 'nu', ネ: 'ne', ノ: 'no',
+  ハ: 'ha', ヒ: 'hi', フ: 'fu', ヘ: 'he', ホ: 'ho',
+  バ: 'ba', ビ: 'bi', ブ: 'bu', ベ: 'be', ボ: 'bo',
+  パ: 'pa', ピ: 'pi', プ: 'pu', ペ: 'pe', ポ: 'po',
+  マ: 'ma', ミ: 'mi', ム: 'mu', メ: 'me', モ: 'mo',
+  ヤ: 'ya', ユ: 'yu', ヨ: 'yo',
+  ラ: 'ra', リ: 'ri', ル: 'ru', レ: 're', ロ: 'ro',
+  ワ: 'wa', ヰ: 'wi', ヱ: 'we', ヲ: 'o',
+  ン: 'n',
+  ヴ: 'vu',
+  // маленькие гласные (ァィゥェォ ぁぃぅぇぉ) — как обычные
+  ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o',
+  ァ: 'a', ィ: 'i', ゥ: 'u', ェ: 'e', ォ: 'o',
+}
+
+// Йотированные (きゃ/しゃ/ちゃ…): база → согласная для связки + малая ゃ/ゅ/ょ
+const KANA_YOON_BASE: Record<string, string> = {
+  き: 'ky', ぎ: 'gy', し: 'sh', じ: 'j', ち: 'ch', ぢ: 'j',
+  に: 'ny', ひ: 'hy', び: 'by', ぴ: 'py', み: 'my', り: 'ry',
+  キ: 'ky', ギ: 'gy', シ: 'sh', ジ: 'j', チ: 'ch', ヂ: 'j',
+  ニ: 'ny', ヒ: 'hy', ビ: 'by', ピ: 'py', ミ: 'my', リ: 'ry',
+}
+const KANA_SMALL_Y: Record<string, string> = { ゃ: 'a', ゅ: 'u', ょ: 'o', ャ: 'a', ュ: 'u', ョ: 'o' }
+
+const KANA_ROMAJI_VOWELS = 'aiueo'
+
+/** Кандзи/повторитель 々 — конвертер чтений не поддерживает */
+function hasKanji(text: string): boolean {
+  return /[\u4E00-\u9FFF\u3400-\u4DBF\u3005\u3006]/.test(text)
+}
+
+/** Кана → ромадзи (Хёпберн, «вапуро»): おにいさん → oniisan, コーヒー → koohii.
+ *  '' — в строке есть кандзи (чтение по кане построить нельзя) или нет каны вовсе */
+export function kanaToRomaji(text: string): string {
+  const src = String(text ?? '').trim()
+  if (!src || hasKanji(src)) return ''
+  let out = ''
+  let lastVowel = ''
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i]
+    const c2 = src.slice(i, i + 2)
+    // йотированные связки きゃ/シャ/チュ…
+    const yoonSmall = KANA_SMALL_Y[c2[1] ?? '']
+    if (c in KANA_YOON_BASE && yoonSmall) {
+      const rom = KANA_YOON_BASE[c] + yoonSmall
+      out += rom
+      lastVowel = rom[rom.length - 1]
+      i += 1
+      continue
+    }
+    if (c === 'っ' || c === 'ッ') {
+      // удвоение согласного: にっぽん → nippon; っち → tchi (Хёпберн)
+      const nextRom = KANA_ROMAJI[src[i + 1] ?? ''] ?? KANA_YOON_BASE[src[i + 1] ?? ''] ?? ''
+      if (nextRom) {
+        const first = nextRom[0] === 'c' ? 't' : nextRom[0]
+        out += first
+        continue
+      }
+      continue // っ в конце слова не звучит
+    }
+    if (c === 'ー' || c === 'ｰ' || c === '−') {
+      // долгота: コーヒー → koohii — повторяем предыдущую гласную
+      if (lastVowel) out += lastVowel
+      continue
+    }
+    const rom = KANA_ROMAJI[c]
+    if (rom) {
+      // Частицы на конце токена читаются иначе: こんにちは (wa), へ (e) —
+      // словарное ромадзи: konnichiwa, а не konnichiha
+      const atTokenEnd = i + 1 >= src.length || src[i + 1] === ' '
+      let emitted = rom
+      if (atTokenEnd && (c === 'は' || c === 'ハ')) emitted = 'wa'
+      else if (atTokenEnd && (c === 'へ' || c === 'ヘ')) emitted = 'e'
+      out += emitted
+      lastVowel = KANA_ROMAJI_VOWELS.includes(emitted[emitted.length - 1]) ? emitted[emitted.length - 1] : ''
+      continue
+    }
+    if (/[a-z0-9\s-]/i.test(c)) {
+      out += c
+      lastVowel = ''
+      continue
+    }
+    // незнакомый символ (знаки препинания, иное) — пропускаем
+  }
+  return out.trim()
+}
+
+// Морa: ромадзи → русская практическая (Поливанов). Длинные совпадения первыми:
+// порядок в массиве ВАЖЕН (shi проверяется раньше s+i, tsu раньше t+u)
+const ROMAJI_MORA_RU: [string, string][] = [
+  // 3-символьные связки
+  ['kya', 'кя'], ['kyu', 'кю'], ['kyo', 'кё'],
+  ['gya', 'гя'], ['gyu', 'гю'], ['gyo', 'гё'],
+  ['sha', 'ся'], ['shu', 'сю'], ['sho', 'сё'], ['she', 'се'], ['shi', 'си'],
+  ['cha', 'тя'], ['chu', 'тю'], ['cho', 'тё'], ['che', 'тэ'], ['chi', 'ти'],
+  ['ja', 'дзя'], ['ju', 'дзю'], ['jo', 'дзё'], ['je', 'дзэ'], ['ji', 'дзи'],
+  ['tsa', 'ца'], ['tsu', 'цу'], ['tso', 'цо'], ['tse', 'цэ'],
+  ['nya', 'ня'], ['nyu', 'ню'], ['nyo', 'нё'],
+  ['hya', 'хя'], ['hyu', 'хю'], ['hyo', 'хё'],
+  ['bya', 'бя'], ['byu', 'бю'], ['byo', 'бё'],
+  ['pya', 'пя'], ['pyu', 'пю'], ['pyo', 'пё'],
+  ['mya', 'мя'], ['myu', 'мю'], ['myo', 'мё'],
+  ['rya', 'ря'], ['ryu', 'рю'], ['ryo', 'рё'],
+  ['dya', 'дя'], ['dyu', 'дю'], ['dyo', 'дё'],
+  // 2-символьные слоги
+  ['ka', 'ка'], ['ki', 'ки'], ['ku', 'ку'], ['ke', 'кэ'], ['ko', 'ко'],
+  ['ga', 'га'], ['gi', 'ги'], ['gu', 'гу'], ['ge', 'гэ'], ['go', 'го'],
+  ['sa', 'са'], ['su', 'су'], ['se', 'сэ'], ['so', 'со'], ['si', 'си'],
+  ['za', 'дза'], ['zu', 'дзу'], ['ze', 'дзэ'], ['zo', 'дзо'],
+  ['ta', 'та'], ['te', 'тэ'], ['to', 'то'], ['ti', 'ти'], ['tu', 'цу'],
+  ['da', 'да'], ['de', 'дэ'], ['do', 'до'], ['di', 'дзи'], ['du', 'дзу'],
+  ['na', 'на'], ['ni', 'ни'], ['nu', 'ну'], ['ne', 'нэ'], ['no', 'но'],
+  ['ha', 'ха'], ['hi', 'хи'], ['fu', 'фу'], ['he', 'хэ'], ['ho', 'хо'],
+  ['ba', 'ба'], ['bi', 'би'], ['bu', 'бу'], ['be', 'бэ'], ['bo', 'бо'],
+  ['pa', 'па'], ['pi', 'пи'], ['pu', 'пу'], ['pe', 'пэ'], ['po', 'по'],
+  ['ma', 'ма'], ['mi', 'ми'], ['mu', 'му'], ['me', 'мэ'], ['mo', 'мо'],
+  ['ya', 'я'], ['yu', 'ю'], ['yo', 'ё'],
+  ['ra', 'ра'], ['ri', 'ри'], ['ru', 'ру'], ['re', 'рэ'], ['ro', 'ро'],
+  ['wa', 'ва'], ['wi', 'ви'], ['we', 'вэ'], ['wo', 'во'],
+  ['va', 'ва'], ['vi', 'ви'], ['ve', 'вэ'], ['vo', 'во'], ['vu', 'вю'],
+  // 1-символьные (гласные и ん)
+  ['a', 'а'], ['i', 'и'], ['u', 'у'], ['e', 'э'], ['o', 'о'],
+  ['n', 'н'], ['m', 'м'],
+]
+
+// Одиночный согласный вне слога (удвоение: kka, tta) или мусор
+const ROMAJI_SINGLE_RU: Record<string, string> = {
+  k: 'к', g: 'г', s: 'с', z: 'дз', t: 'т', d: 'д', n: 'н', h: 'х',
+  f: 'ф', b: 'б', p: 'п', m: 'м', r: 'р', w: 'в', y: 'й', v: 'в',
+  c: 'т', j: 'дз', l: 'л', q: 'к', x: 'кс',
+}
+
+const RU_ALL_VOWELS = 'аеиоуэюё'
+
+/** Ромадзи (Хёпберн) → русская практическая по Поливанову:
+ *  oniisan → «онисан», ohayou → «охаё», konbanwa → «комбанва», matcha → «маття» */
+export function romajiToRuPractical(romaji: string): string {
+  const src = String(romaji ?? '')
+    .toLowerCase()
+    .replace(/[^a-z\s-]/g, '')
+    .replace(/[-\s]+/g, ' ')
+    .trim()
+  if (!src) return ''
+  let out = ''
+  let i = 0
+  const lastRu = () => out[out.length - 1] ?? ''
+  while (i < src.length) {
+    if (src[i] === ' ') {
+      out += ' '
+      i += 1
+      continue
+    }
+    let matched: [string, string] | null = null
+    for (const pair of ROMAJI_MORA_RU) {
+      if (src.startsWith(pair[0], i)) {
+        matched = pair
+        break
+      }
+    }
+    if (matched) {
+      const [rom, ru] = matched
+      // Долгие гласные и зияния по Поливанову: гласная + «у» — всегда долгота
+      // (ou/you/au → о/ё/а: «аригато», «охаё», «токё»), «ii/aa/ee» схлопываются
+      // («онисан»), разные гласные перед «и» дают «й»: ai→ай, ui→уй, ei→эй,
+      // oi→ой (сэнсэй, гакусэй)
+      if (rom.length === 1 && RU_ALL_VOWELS.includes(lastRu())) {
+        const prev = lastRu()
+        if (ru === 'и' && (prev === 'а' || prev === 'у' || prev === 'э' || prev === 'о')) {
+          out += 'й'
+          i += 1
+          continue
+        }
+        if (ru === 'у' || prev === ru) {
+          i += 1
+          continue
+        }
+      }
+      out += ru
+      i += rom.length
+      continue
+    }
+    const c = src[i]
+    if (ROMAJI_SINGLE_RU[c]) out += ROMAJI_SINGLE_RU[c]
+    i += 1
+  }
+  // ん перед б/п/м произносится как «м»: konbanwa → «комбанва»
+  out = out.replace(/н(?=[бпм])/g, 'м')
+  return out.replace(/\s+/g, ' ').trim()
+}
+
+/** Японское слово/фраза каной → русская практическая (Поливанов):
+ *  おにいさん → «онисан», ねこ → «нэко». '' — есть кандзи или каны */
+export function japaneseToRuPractical(text: string): string {
+  const romaji = kanaToRomaji(text)
+  return romaji ? romajiToRuPractical(romaji) : ''
+}

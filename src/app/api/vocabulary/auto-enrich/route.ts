@@ -3,7 +3,7 @@ import { db } from '@/lib/db'
 import { saveVocabularyMedia } from '@/lib/server/storage'
 import { compressVocabularyImage } from '@/lib/server/image-compress'
 import { normalizeLang } from '@/lib/langs'
-import { fixSpanishRuTranscription, ipaToRuPractical, normalizeRuStress, normalizeTranscription, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
+import { fixSpanishRuTranscription, ipaToRuPractical, japaneseToRuPractical, kanaToRomaji, normalizeRuStress, normalizeTranscription, romajiToRuPractical, spanishToIpa, spanishToRuPractical } from '@/lib/transcribe'
 
 export const runtime = 'nodejs'
 
@@ -24,10 +24,14 @@ export const runtime = 'nodejs'
 //          en.Викисловарь (глосса → langlink en-Википедии: «sol» → «Солнце»)
 //          → ru.Викисловарь (первое «Значение» секции языка: «sol» → «солнце»)
 //          → en-Википедия (точное название → поиск → langlinks)
-//          → MyMemory → Google gtx → англ. определение. Запросы к Wikimedia идут
-//          с ретраем при 429, вики-текст статьи качается ОДИН раз на слово
-//          (кэш между глоссой и IPA). Ввод с артиклем («el sol») ищется по
-//          голому слову («sol»). Цепочка транскрипции ниже. Перед LLM — Free
+//          → MyMemory → Google gtx → англ. определение. Перевод обязан быть
+//          РУССКИМ: источники без кириллицы в ответе (MyMemory любит отдать
+//          английский для пар ja|ru) отбраковываются. Для японского глоссовая
+//          цепочка пропускается (английские глоссы вежливых фраз не ищутся в
+//          Википедии без мусора) — сразу переводчики. Запросы к Wikimedia идут
+//          с ретраем при 429 и redirect=1 (おはよう → お早う), вики-текст статьи
+//          качается ОДИН раз на слово (кэш между глоссой и IPA). Ввод с артиклем
+//          («el sol») ищется по голому слову («sol»). Цепочка транскрипции ниже. Перед LLM — Free
 //          Dictionary API только для en.
 //   Шаг 2b. Транскрипция — в выбранном стиле (ru/IPA):
 //          LLM → для испанского локальный конвертер (src/lib/transcribe.ts,
@@ -221,6 +225,16 @@ async function llmTranslate(
       lang === 'es' && transcriptionLang === 'ru'
         ? '\n- КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО использовать букву «в» в транскрипции для передачи испанских букв B и V. Всегда используй букву «б»: la vaca → «ла бака», el vino → «эль бино», beber → «бебер», valer → «балер». Звук [в] в испанском языке отсутствует: в начале слова B/V — твёрдое [б], между гласными — ослабленное [б];'
         : ''
+    // ЯПОНСКИЙ: слово может быть каной или кандзи — перевод всё равно РУССКИЙ
+    // (модели часто сбивались на английский), а транскрипция — по Поливанову
+    // (ру-стиль) или ромадзи по Хёпберну (IPA-стиль)
+    const japaneseRule =
+      lang === 'ja'
+        ? '\n- ПЕРЕВОД ТОЛЬКО НА РУССКИЙ (кириллицей), НИКОГДА на английский: おはよう → «доброе утро», ねこ → «кошка», 先生 → «учитель»;' +
+          (transcriptionLang === 'en'
+            ? '\n- transcription: ромадзи по системе Хёпберна латиницей (おはよう → ohayou, おにいさん → oniisan, コーヒー → koohii);'
+            : '\n- transcription: практическая транскрипция РУССКИМИ буквами по системе Поливанова (おはよう → «охаё», おにいさん → «онисан», ねこ → «нэко», 先生 → «сэнсэй»);')
+        : ''
     const completion = await zai.chat.completions.create({
       messages: [
         {
@@ -237,6 +251,7 @@ async function llmTranslate(
             '- found: true, только если это реально существующее слово языка ' + langName + ';\n' +
             translationRule + '\n' +
             transcriptionRule +
+            japaneseRule +
             spanishBvRule,
         },
       ],
@@ -323,6 +338,7 @@ async function ruWiktionaryRu(word: string, lang: string): Promise<string | null
       titles: word.slice(0, 80),
       rvslots: 'main',
       rvprop: 'content',
+      redirects: '1', // おはよう → お早う: без redirect половина японских статей «не найдена»
       format: 'json',
       formatversion: '2',
     })
@@ -365,6 +381,7 @@ async function fetchWikitext(word: string): Promise<string | null> {
       titles: word.slice(0, 80),
       rvslots: 'main',
       rvprop: 'content',
+      redirects: '1', // кана → канжи-титул: без redirect половина статей «не найдена»
       format: 'json',
       formatversion: '2',
     })
@@ -416,13 +433,19 @@ function wiktionaryIpaFromWikitext(wikitext: string | null, lang: string): strin
   return null
 }
 
-/** Шаг 2a-iii: MyMemory — бесплатный переводчик без ключей (дневная квота на IP).
- *  Квота часто исчерпана на серверных IP — поэтому стоит ПОСЛЕ Wikimedia-источников */
+/** Шаг 2a-iii: MyMemory + Google gtx — переводчики без ключей (дневная квота на IP).
+ *  Квота часто исчерпана на серверных IP — поэтому стоит ПОСЛЕ Wikimedia-источников.
+ *  ЦЕЗАТУРА ПЕРЕВОДА: карточка должна быть на русском. MyMemory без пары ja|ru
+ *  (и иногда de|ru) честно отдаёт АНГЛИЙСКИЙ перевод — раньше он молча попадал в
+ *  словарь («с японского переводит на английский»). Теперь перевод без кириллицы
+ *  отбраковывается — источник считается несостоявшимся */
 async function webTranslate(word: string, lang: string): Promise<{ source: string; text: string } | null> {
   // «ru→ru» вернуло бы то же слово — переводом это не считается
   if (lang === 'ru') return null
   const clean = word.slice(0, 500)
   const lowerWord = word.trim().toLowerCase()
+  // русский перевод обязателен: без кириллицы ответ мусор (английский/ромадзи)
+  const isRussian = (t: string) => /[а-яё]/i.test(t)
 
   // MyMemory: простой GET, ответ JSON { responseData: { translatedText }, responseStatus }.
   // de=<email> поднимает дневной лимит (env MYMEMORY_EMAIL, опционально)
@@ -438,7 +461,7 @@ async function webTranslate(word: string, lang: string): Promise<{ source: strin
     if (res.ok) {
       const data = (await res.json()) as { responseData?: { translatedText?: string }; responseStatus?: number }
       const text = String(data.responseData?.translatedText ?? '').trim()
-      if (data.responseStatus === 200 && text && !/MYMEMORY WARNING/i.test(text) && text.toLowerCase() !== lowerWord) {
+      if (data.responseStatus === 200 && text && !/MYMEMORY WARNING/i.test(text) && text.toLowerCase() !== lowerWord && isRussian(text)) {
         return { source: 'mymemory', text: text.slice(0, 300) }
       }
     }
@@ -459,7 +482,7 @@ async function webTranslate(word: string, lang: string): Promise<{ source: strin
       const data: unknown = await res.json()
       const chunks = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : []
       const text = chunks.map((c) => (Array.isArray(c) ? String(c[0] ?? '') : '')).join('').trim()
-      if (text && text.toLowerCase() !== lowerWord) return { source: 'google', text: text.slice(0, 300) }
+      if (text && text.toLowerCase() !== lowerWord && isRussian(text)) return { source: 'google', text: text.slice(0, 300) }
     }
   } catch {
     // тоже не получилось — перевода не будет
@@ -613,12 +636,37 @@ export async function POST(req: NextRequest) {
   // чтобы автосборка не затёрла ручную озвучку или правку учителя.
   try {
     const body = (await req.json()) as Record<string, unknown>
-    const word = normalizeWord(body.word)
+    let word = normalizeWord(body.word)
+    // «おにいさん — oniisan» / «hola — привет»: учитель вписывает слово вместе с
+    // ромадзи или готовым переводом через длинное тире. Разрезаем: слева — слово,
+    // справа — подсказка (кириллица → перевод; латиница у каны → ромадзи). Целиком
+    // такая строка раньше уходила в словарь как «слово», и ни один источник
+    // не находил ни перевода, ни транскрипции (см. скрин «おにいさん — oniisan»)
+    let translationHint = ''
+    let romajiHint = ''
+    const dash = word.match(/^(.{1,80}?)\s+[—–-]\s+(.{1,120})$/)
+    if (dash) {
+      const head = dash[1].trim()
+      const tail = dash[2].trim()
+      if (head && tail) {
+        word = head
+        if (/[а-яё]/i.test(tail)) translationHint = tail
+        else if (/[a-z]/i.test(tail) && /[ぁ-んァ-ヴー]/.test(head)) romajiHint = tail.toLowerCase()
+      }
+    }
     // Кириллица в поле слова → это русское слово: обогащаем как русское,
     // даже если модалка курса фиксировала другой язык (es/en/…)
+    // (тест — по голове после разрезания: «hola — привет» — испанское слово)
     const lang = /[а-яё]/i.test(word) ? 'ru' : normalizeLang(body.lang)
     // Язык транскрипции: 'ru' — русская практическая («ó-ла»), 'en' — IPA
     const transcriptionLang = body.transcriptionLang === 'en' ? 'en' : 'ru'
+    // Для японского русский хвост («おはよう - охаё») — это транскрипция,
+    // а не перевод: перевод у иероглифов/каны свой
+    let transcriptionHint = ''
+    if (translationHint && lang === 'ja') {
+      transcriptionHint = translationHint
+      translationHint = ''
+    }
     // id существующей записи: правка карточки — собираем только недостающее
     const existingId = String(body.existingId ?? '').trim()
     if (!word) {
@@ -694,6 +742,12 @@ export async function POST(req: NextRequest) {
         translation = llm.translation
         translationSource = 'llm'
       }
+      // Подсказка учителя сильнее всего: «hola — привет» → перевод «привет»,
+      // никаких внешних источников поверх явного текста не нужно
+      if (!translation && translationHint) {
+        translation = translationHint
+        translationSource = 'hint'
+      }
 
       // Вики-текст статьи en.Викисловаря — ОДИН запрос на слово, дальше из него
       // достаются и глосса, и IPA (кэш на запрос: меньше вызовов — меньше 429)
@@ -702,9 +756,12 @@ export async function POST(req: NextRequest) {
       // Шаг 2a: веб-источники перевода. LLM недоступен (Render) или вернул пусто.
       // 1) ru.Викисловарь — первое «Значение» секции языка («sol» → «солнце»,
       //    «jirafa» → «жираф» — словарная точность, без «не той» статьи Википедии);
-      // 2) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
-      // 3) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
-      // 4) переводчики без ключей (MyMemory → Google gtx) — уже по фразе целиком
+      // 2) для японского — переводчики без ключей сразу (MyMemory → Google gtx,
+      //    кириллический ответ обязателен): глоссовая цепочка для вежливых фраз
+      //    («good morning») выдавала статьи фильмов или английский мусор;
+      // 3) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
+      // 4) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
+      // 5) переводчики без ключей (MyMemory → Google gtx) — по фразе целиком
       if (!translation) {
         const ru = await ruWiktionaryRu(bare, lang)
         if (ru && ru.toLowerCase() !== word.toLowerCase()) {
@@ -712,7 +769,14 @@ export async function POST(req: NextRequest) {
           translationSource = 'ru-wiktionary'
         }
       }
-      if (!translation && lang !== 'en') {
+      if (!translation && lang === 'ja') {
+        const web = await webTranslate(word, lang)
+        if (web) {
+          translation = web.text
+          translationSource = web.source
+        }
+      }
+      if (!translation && lang !== 'en' && lang !== 'ja') {
         const gloss = wiktionaryGloss(wikitext, lang)
         if (gloss) {
           const ru = await wikiRuTitle(gloss)
@@ -747,8 +811,9 @@ export async function POST(req: NextRequest) {
       }
 
       // ── Шаг 2b: транскрипция в выбранном игроком стиле ──
-      // LLM вернул уже в нужном стиле; дальше — детерминированные источники
-      transcription = normalizeTranscription(llm?.transcription ?? '')
+      // Явная подсказка учителя («おはよう - охаё») — сильнее LLM; дальше —
+      // детерминированные источники
+      transcription = normalizeTranscription(transcriptionHint || llm?.transcription || '')
       if (transcriptionLang === 'en') {
         // Международная IPA: словарь (en) → локальный конвертер (es) → Викисловарь
         if (!transcription && dict.phonetic) transcription = normalizeTranscription(dict.phonetic)
@@ -759,10 +824,21 @@ export async function POST(req: NextRequest) {
       } else {
         // Русская практическая: LLM → локальный конвертер (es) → IPA → рус.
         if (!transcription && lang === 'es') transcription = spanishToRuPractical(word)
-        if (!transcription && lang !== 'es' && lang !== 'ru') {
+        if (!transcription && lang !== 'es' && lang !== 'ru' && lang !== 'ja') {
           let ipa = dict.phonetic // фонетика английского словаря
           if (!ipa) ipa = wiktionaryIpaFromWikitext(wikitext, lang) ?? ''
           if (ipa) transcription = ipaToRuPractical(ipa)
+        }
+      }
+      // ЯПОНСКИЙ: детерминированная кана → ромадзи/Поливанов БЕЗ сети и LLM
+      // (на Render LLM нет, а Викисловарь отдаёт IPA редко). おにいさん → «онисан»
+      // / oniisan. Кандзи конвертер не читает (чтений много) — там останется
+      // LLM/Викисловарь, иначе честное предупреждение «заполните вручную»
+      if (!transcription && lang === 'ja') {
+        if (transcriptionLang === 'en') {
+          transcription = kanaToRomaji(word) || romajiHint
+        } else {
+          transcription = japaneseToRuPractical(word) || (romajiHint ? romajiToRuPractical(romajiHint) : '')
         }
       }
       transcription = normalizeTranscription(transcription)
@@ -773,11 +849,13 @@ export async function POST(req: NextRequest) {
         transcription = fixSpanishRuTranscription(transcription)
       }
       // LLM иногда игнорирует «русскими буквами» и возвращает IPA («wʊd» вместо
-      // «вуд») — конвертируем на месте, если в ответе нет кириллицы; заодно
-      // приводим ударение к акуту («библиоте'ка» → «библиоте́ка»)
+      // «вуд») — конвертируем на месте, если в ответе нет кириллицы. Для японского
+      // в ответе может быть ромадзи («oniisan») — он конвертируется по Поливанову
+      // («онисан»), а не по IPA-таблице. Заодно ударение к акуту («библиоте'ка» →
+      // «библиоте́ка»)
       if (transcriptionLang === 'ru' && transcription) {
         if (!/[а-яё]/i.test(transcription)) {
-          const converted = ipaToRuPractical(transcription)
+          const converted = lang === 'ja' ? romajiToRuPractical(transcription) : ipaToRuPractical(transcription)
           if (/[а-яё]/i.test(converted)) transcription = normalizeTranscription(converted)
         }
         if (/[а-яё]/i.test(transcription)) transcription = normalizeRuStress(transcription)
