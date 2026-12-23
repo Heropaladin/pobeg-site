@@ -244,7 +244,7 @@ export function AuthScreen({ variant, open = false, onOpenChange, initialMode = 
         role="dialog"
         aria-modal="true"
         aria-label="Вход или регистрация"
-        className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1] px-4 py-8 sm:items-center"
+        className="shell-overlay-bg fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1] px-4 py-8 sm:items-center"
       >
         <div className="w-full max-w-md">
           <div className="text-center">

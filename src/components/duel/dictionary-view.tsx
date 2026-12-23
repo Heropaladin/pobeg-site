@@ -387,7 +387,7 @@ export function DictionaryView({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1] pb-[env(safe-area-inset-bottom)]">
+    <div className="shell-overlay-bg fixed inset-0 z-50 overflow-y-auto bg-gradient-to-b from-[#FFF8EA] via-[#FFF3E2] to-[#E7F6F1] pb-[env(safe-area-inset-bottom)]">
       <div className="mx-auto w-full max-w-2xl px-4 py-5">
         {/* Шапка: назад + заголовок + счётчик */}
         <div className="mb-4 flex items-center gap-3">
