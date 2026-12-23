@@ -33,13 +33,23 @@ export function fmtReportDate(iso: string): string {
 export function BugReportsSection() {
   const { toast } = useToast()
   const [reports, setReports] = useState<BugReportItem[] | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null) // честная ошибка вместо тихого «пусто»
   const [busyId, setBusyId] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     api
       .getBugReports()
-      .then((res) => setReports(res.reports))
-      .catch(() => setReports([]))
+      .then((res) => {
+        setReports(res.reports)
+        setLoadError(null)
+      })
+      .catch((e: unknown) => {
+        // Раньше ошибка молча превращалась в «Репортов пока нет» — учитель думал,
+        // что репортов нет, хотя список просто не загрузился (403 god-пароля,
+        // сеть, 500). Теперь честно показываем проблему и кнопке «Обновить».
+        setReports([])
+        setLoadError(e instanceof Error ? e.message : 'Не удалось загрузить репорты')
+      })
   }, [])
 
   useEffect(() => {
@@ -51,6 +61,8 @@ export function BugReportsSection() {
     try {
       await api.setBugReportStatus(id, status)
       setReports((cur) => cur?.map((r) => (r.id === id ? { ...r, status, fixedAt: status === 'fixed' ? new Date().toISOString() : null } : r)) ?? cur)
+      // Бейдж на «Настройках» пересчитывается сразу, а не через 30 секунд
+      window.dispatchEvent(new CustomEvent('galina:bugreports-badge-refresh'))
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось изменить статус', variant: 'destructive' })
     } finally {
@@ -63,6 +75,7 @@ export function BugReportsSection() {
     try {
       await api.deleteBugReport(id)
       setReports((cur) => cur?.filter((r) => r.id !== id) ?? cur)
+      window.dispatchEvent(new CustomEvent('galina:bugreports-badge-refresh'))
       toast({ title: 'Репорт удалён' })
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось удалить репорт', variant: 'destructive' })
@@ -94,6 +107,14 @@ export function BugReportsSection() {
       {reports === null ? (
         <div className="grid place-items-center py-6 text-amber-500">
           <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : loadError ? (
+        <div className="mt-3 rounded-2xl border border-red-200 bg-red-50 px-3 py-3 text-xs font-bold text-red-600">
+          {loadError.includes('только преподавателю') || loadError.includes('403') ? (
+            <>Список не загрузился: сохранённый пароль Li не подошёл. Выйдите из аккаунта и войдите заново — репорты появятся.</>
+          ) : (
+            <>Список не загрузился: {loadError}. Нажмите «Обновить» — если повторится, сервер недоступен.</>
+          )}
         </div>
       ) : list.length === 0 ? (
         <p className="py-4 text-center text-sm font-bold text-gray-400">Репортов пока нет — тишина и порядок.</p>

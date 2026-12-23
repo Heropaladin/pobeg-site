@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
 import { contentTotals, runContentSeed } from '@/lib/server/content-seed'
 
@@ -48,6 +49,107 @@ async function ensureNewTables(): Promise<void> {
   await db.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "LessonProgress_playerId_unitId_idx" ON "LessonProgress"("playerId", "unitId")`,
   )
+
+  // Баг-репорты (model BugReport) — быстрая кнопка «🐞» в игре. Без этой
+  // страховки репорты игроков на проде падали с 500 («table does not exist»),
+  // и обратная связь от учеников не доходила до преподавателя вообще.
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "BugReport" (
+      "id"          TEXT NOT NULL,
+      "playerId"    TEXT NOT NULL DEFAULT '',
+      "playerName"  TEXT NOT NULL DEFAULT '',
+      "message"     TEXT NOT NULL,
+      "contextView" TEXT NOT NULL DEFAULT '',
+      "contextUnit" TEXT NOT NULL DEFAULT '',
+      "contextTask" TEXT NOT NULL DEFAULT '',
+      "contextText" TEXT NOT NULL DEFAULT '',
+      "status"      TEXT NOT NULL DEFAULT 'new',
+      "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "fixedAt"     TIMESTAMP(3),
+      CONSTRAINT "BugReport_pkey" PRIMARY KEY ("id")
+    )
+  `)
+  await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_status_idx" ON "BugReport"("status")`)
+  await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_createdAt_idx" ON "BugReport"("createdAt")`)
+
+  // Домашние задания (model HomeworkSubmission) — сдача работ и ревью учителя
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "HomeworkSubmission" (
+      "id"               TEXT NOT NULL,
+      "blockId"          TEXT NOT NULL,
+      "unitId"           TEXT NOT NULL,
+      "unitTitle"        TEXT NOT NULL DEFAULT '',
+      "taskTitle"        TEXT NOT NULL DEFAULT '',
+      "taskInstructions" TEXT NOT NULL DEFAULT '',
+      "kind"             TEXT NOT NULL DEFAULT 'translation',
+      "studentId"        TEXT NOT NULL,
+      "studentName"      TEXT NOT NULL DEFAULT '',
+      "studentAvatar"    TEXT NOT NULL DEFAULT '',
+      "studentText"      TEXT NOT NULL DEFAULT '',
+      "reviewHtml"       TEXT NOT NULL DEFAULT '',
+      "reviewComment"    TEXT NOT NULL DEFAULT '',
+      "grade"            TEXT NOT NULL DEFAULT '',
+      "status"           TEXT NOT NULL DEFAULT 'submitted',
+      "teacherDeletedAt" TIMESTAMP(3),
+      "studentDeletedAt" TIMESTAMP(3),
+      "submittedAt"      TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "reviewedAt"       TIMESTAMP(3),
+      "studentReadAt"    TIMESTAMP(3),
+      "createdAt"        TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt"        TIMESTAMP(3) NOT NULL,
+      CONSTRAINT "HomeworkSubmission_pkey" PRIMARY KEY ("id"),
+      CONSTRAINT "HomeworkSubmission_blockId_studentId_key" UNIQUE ("blockId", "studentId")
+    )
+  `)
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "HomeworkSubmission_status_idx" ON "HomeworkSubmission"("status")`,
+  )
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "HomeworkSubmission_studentId_idx" ON "HomeworkSubmission"("studentId")`,
+  )
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "HomeworkSubmission_unitId_idx" ON "HomeworkSubmission"("unitId")`,
+  )
+}
+
+// ── Самолечение в рантайме: таблица может отсутствовать и ПОСЛЕ старта ──
+// Роуты /api/bugreport при ошибке P2021 («table does not exist») вызывают
+// ensureBugReportTable(): создаём недостающее и повторяем запрос. Кэш на процесс:
+// повторные вызовы после успеха — no-op, а гонка параллельных запросов сходится
+// на одном общем промисе.
+let bugTablePromise: Promise<void> | null = null
+export function ensureBugReportTable(): Promise<void> {
+  bugTablePromise ??= (async () => {
+    try {
+      await db.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS "BugReport" (
+          "id"          TEXT NOT NULL,
+          "playerId"    TEXT NOT NULL DEFAULT '',
+          "playerName"  TEXT NOT NULL DEFAULT '',
+          "message"     TEXT NOT NULL,
+          "contextView" TEXT NOT NULL DEFAULT '',
+          "contextUnit" TEXT NOT NULL DEFAULT '',
+          "contextTask" TEXT NOT NULL DEFAULT '',
+          "contextText" TEXT NOT NULL DEFAULT '',
+          "status"      TEXT NOT NULL DEFAULT 'new',
+          "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "fixedAt"     TIMESTAMP(3),
+          CONSTRAINT "BugReport_pkey" PRIMARY KEY ("id")
+        )
+      `)
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_status_idx" ON "BugReport"("status")`)
+      await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_createdAt_idx" ON "BugReport"("createdAt")`)
+    } catch (e) {
+      bugTablePromise = null // упало — следующий запрос попробует снова
+      throw e
+    }
+  })()
+  return bugTablePromise
+}
+
+/** true — ошибка «таблица не существует» (P2021): стоит создать и повторить */
+export function isMissingTableError(e: unknown): boolean {
+  return e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2021'
 }
 
 export async function runPersistenceRoutine(): Promise<void> {
@@ -73,7 +175,7 @@ export async function runPersistenceRoutine(): Promise<void> {
     schemaEnsured = true
     try {
       await ensureNewTables()
-      console.log('[db-persistence] схема новых таблиц проверена (LessonProgress на месте)')
+      console.log('[db-persistence] схема новых таблиц проверена (LessonProgress/BugReport/HomeworkSubmission на месте)')
     } catch (e) {
       schemaEnsured = false // повторим на следующем старте
       console.error('[db-persistence] страховочный DDL не удался:', e instanceof Error ? e.message : e)

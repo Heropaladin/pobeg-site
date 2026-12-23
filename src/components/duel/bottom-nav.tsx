@@ -59,13 +59,14 @@ interface BottomNavProps {
   friendRequests: number // входящие заявки в друзья — красный бейдж на пилюле
   jopaOnline: number // сколько из списка «Жопа» онлайн — значок пилюли становится ЖОПА-бейджем
   homeworkBadge: number // работы: ждут проверки у учителя / новые ревью у ученика — красный бейдж на «Домашке»
+  bugReportsBadge: number // новые баг-репорты игроков — красный бейдж на «Настройках» (только у учителя)
 }
 
 // ─── Нижняя навигация ─────────────────────────────────────────────────────────
 // Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
 // а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
 // вне зоны скролла — видна всегда, как просил игрок.
-export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline, homeworkBadge }: BottomNavProps) {
+export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline, homeworkBadge, bugReportsBadge }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
   const items = NAV_ORDER.filter((id) => navButtons[id]?.visible !== false).map((id) => ({
@@ -123,6 +124,13 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
             {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
             <Settings className="h-[18px] w-[18px] sm:h-5 sm:w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
             <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">Настройки</span>
+            {/* Бейдж новых баг-репортов (только у учителя): репорты из кнопки «🐞»
+                больше не молчат — учитель видит их число прямо на панели задач */}
+            {bugReportsBadge > 0 && (
+              <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
+                {bugReportsBadge > 99 ? '99+' : bugReportsBadge}
+              </span>
+            )}
           </button>
         </div>
 

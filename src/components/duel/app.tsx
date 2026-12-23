@@ -24,11 +24,12 @@ import { useFrogStatusPoll } from '@/lib/frog-status'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { initXpSync } from '@/lib/xp-sync'
 import { useHomeworkBadge } from '@/lib/homework-badge'
+import { useBugReportsBadge } from '@/lib/bug-reports-badge'
 import { XpSyncBanner } from './xp-sync-banner'
 import { BugReportButton } from './bug-report'
 import { resetBugContext } from '@/lib/bug-context'
 import { api } from '@/lib/api'
-import { syncGodAutoEnable } from '@/lib/god-mode'
+import { syncGodAutoEnable, isGodAccount } from '@/lib/god-mode'
 import {
   dismissAuthGate,
   isAuthGateDismissed,
@@ -86,6 +87,10 @@ export default function App() {
   // ревью. Звук уведомления — при заходе, если работы ждут, и при новых в онлайне
   const homeworkBadge = useHomeworkBadge(profileId)
   const homeworkBadgeCount = homeworkBadge.isTeacher ? homeworkBadge.pendingTeacher : homeworkBadge.newStudent
+  // Бейдж «Баг-репорты» (30с): только у учителя (god-аккаунт Li). Красный бейдж на
+  // значке «Настройки» + тост/звук — репорты учеников больше не лежат незамеченными
+  const isTeacherAccount = isGodAccount(auth?.username)
+  const bugReportsCount = useBugReportsBadge(isTeacherAccount)
 
   // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
   useFrogStatusPoll()
@@ -365,6 +370,7 @@ export default function App() {
           friendRequests={friendsBadge.requests}
           jopaOnline={friendsBadge.jopaOnline}
           homeworkBadge={homeworkBadgeCount}
+          bugReportsBadge={bugReportsCount}
         />
       )}
       {/* Панель «знакомы?» — плавающая над панелью задач (кроме режима игры во весь экран) */}
