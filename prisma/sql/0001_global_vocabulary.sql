@@ -8,9 +8,14 @@
 --   1) prisma db push                    — схема в prisma/schema.prisma уже содержит модель Vocabulary
 --   2) этот файл напрямую в Supabase SQL Editor или psql:
 --        psql "$DIRECT_URL" -f prisma/sql/0001_global_vocabulary.sql
+--
+-- ВАЖНО ПРО ТИП id: TEXT, а НЕ UUID — так его создаёт `prisma db push` (String
+-- в Prisma = TEXT в Postgres), и такой он на проде. От него зависит тип
+-- "vocabulary_id" в FK таблиц word_progress/deck_items (см. 0002): UUID здесь
+-- сломал бы внешние ключи. Значения id генерирует Prisma-клиент (@default(uuid())).
 
 CREATE TABLE IF NOT EXISTS "vocabulary" (
-  "id"            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  "id"            TEXT PRIMARY KEY,
   "word"          TEXT NOT NULL,
   "translation"   TEXT NOT NULL DEFAULT '',
   "transcription" TEXT NOT NULL DEFAULT '',

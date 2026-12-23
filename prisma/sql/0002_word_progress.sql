@@ -10,11 +10,16 @@
 --   1) prisma db push                    — модель WordProgress уже в prisma/schema.prisma
 --   2) этот файл напрямую в Supabase SQL Editor или psql:
 --        psql "$DIRECT_URL" -f prisma/sql/0002_word_progress.sql
+--
+-- ВАЖНО ПРО ТИП vocabulary_id: это TEXT, а НЕ UUID. На проде тип уже приведён
+-- к TEXT вручную: id в таблице vocabulary — TEXT (Prisma для String создаёт
+-- TEXT-колонку), а внешний ключ требует совпадения типов колонок. UUID здесь
+-- ломает FK («cannot be implemented» + дрейф при prisma db push).
 
 CREATE TABLE IF NOT EXISTS "word_progress" (
   "id"             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   "player_id"      TEXT NOT NULL,
-  "vocabulary_id"  UUID NOT NULL REFERENCES "vocabulary"("id") ON DELETE CASCADE,
+  "vocabulary_id"  TEXT NOT NULL REFERENCES "vocabulary"("id") ON DELETE CASCADE,
   "mastery_level"  INTEGER NOT NULL DEFAULT 1,
   "level_progress" INTEGER NOT NULL DEFAULT 0,
   "total_points"   INTEGER NOT NULL DEFAULT 0,

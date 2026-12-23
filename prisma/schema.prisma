@@ -14,6 +14,9 @@ datasource db {
 // «Карточки слов» хранятся только значения полей (audio_url и др.), поэтому
 // файлы больше не дублируются в бакете. Эквивалент SQL: prisma/sql/0001_global_vocabulary.sql
 model Vocabulary {
+  // TEXT, НЕ UUID (Prod-решение): String в Prisma = TEXT в Postgres — так и
+  // должно быть. UUID-тип в SQL-миграциях (0001/0002) сломал бы FK:
+  // vocabulary.id уже TEXT и на проде приведён вручную.
   id            String   @id @default(uuid())
   word          String   @unique // слово на изучаемом языке (напр. «hola»)
   translation   String   @default("") // перевод («привет»)
@@ -654,7 +657,7 @@ model DeckItem {
   id            String     @id @default(cuid())
   deckId        String     @map("deck_id")
   deck          Deck       @relation(fields: [deckId], references: [id], onDelete: Cascade)
-  vocabularyId  String     @map("vocabulary_id")
+  vocabularyId  String     @map("vocabulary_id") // TEXT (не UUID!): совпадает с типом vocabulary.id на проде
   vocabulary    Vocabulary @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
   srsDue        DateTime?  @map("srs_due") // когда пора показать (новым словам ставится момент создания)
   srsInterval   Int        @default(0) @map("srs_interval") // текущий интервал, СЕКУНДЫ (0 — новое слово)
@@ -680,7 +683,7 @@ model DeckItem {
 model WordProgress {
   id            String     @id @default(cuid())
   playerId      String     @map("player_id") // владелец прогресса (PlayerStats.id, без FK — как decks.userId)
-  vocabularyId  String     @map("vocabulary_id")
+  vocabularyId  String     @map("vocabulary_id") // TEXT (не UUID!): на проде тип приведён к TEXT под vocabulary.id — синхронизировано в prisma/sql/0002
   vocabulary    Vocabulary @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
   masteryLevel  Int        @default(1) @map("mastery_level") // уровень мастерства 1–5
   levelProgress Int        @default(0) @map("level_progress") // очки к следующему уровню
