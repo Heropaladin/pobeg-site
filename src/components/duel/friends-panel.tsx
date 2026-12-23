@@ -289,7 +289,11 @@ function PlayerRow({ id, name, avatar, online, lastSeen, activityKey, activityLa
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
       >
         <span className="relative shrink-0">
-          <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
+          {/* relative ОБЯЗАТЕЛЕН: картинка-аватар позиционируется absolute inset-0
+              относительно ближайшего позиционированного предка — без relative
+              здесь контейнер не был containing block, overflow-hidden не резал
+              углы, и картинка торчала КВАДРАТОМ из круглой плашки */}
+          <span className="relative grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
             <AvatarView avatar={avatar} fill={isImageAvatar(avatar)} />
           </span>
           {/* Лампочка онлайна: горит зелёным и пульсирует; офлайн — точки нет вовсе */}
@@ -601,7 +605,8 @@ function ChatView({ playerId, peer, onBack }: { playerId: string; peer: FriendDt
           <ArrowLeft className="h-5 w-5" aria-hidden />
         </button>
         <span className="relative shrink-0">
-          <span className="grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
+          {/* relative — см. комментарий в PlayerRow: без него квадратная аватарка */}
+          <span className="relative grid h-10 w-10 place-items-center overflow-hidden rounded-full bg-orange-50 text-2xl" aria-hidden>
             <AvatarView avatar={peerInfo.avatar} fill={isImageAvatar(peerInfo.avatar)} />
           </span>
           {peerInfo.online && (

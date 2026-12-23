@@ -577,6 +577,51 @@
   --dk-t500: #8b97ab;
   --dk-t400: #74809a;
   --dk-t300: #5a667f;
+
+  /* ── СИСТЕМНАЯ СТРАХОВКА: палитра Tailwind, бледные уровни ──
+     Tailwind v4 компилирует bg-orange-50/60 в
+     color-mix(in oklab, var(--color-orange-50) 60%, transparent),
+     а from-teal-100 — в var(--color-teal-100). Поэтому перекраска САМОЙ
+     ПЕРЕМЕННОЙ темнит все варианты прозрачности и градиентные стопы
+     автоматически — ровно те случаи, которые не перечислены в точечных
+     remap-правилах ниже (раньше bg-gray-50/60 оставался светло-серым
+     поверх ночи, и текст на таких плашках был нечитаем). Точечные
+     remap-правила (@layer utilities) имеют приоритет — тут подхватывается
+     только то, что забыли. НАСЫЩЕННЫЕ уровни (400-900) не трогаем:
+     они живут на кнопках и с белым текстом, а text-white не должен темнеть. */
+  --color-gray-50: var(--dk-tint);
+  --color-gray-100: var(--dk-tint-strong);
+  --color-gray-200: #2d3849;
+  --color-stone-200: #2d3849;
+  --color-slate-50: var(--dk-tint);
+  --color-orange-50: var(--dk-t50-orange);
+  --color-orange-100: var(--dk-t100-orange);
+  --color-amber-50: var(--dk-t50-amber);
+  --color-amber-100: var(--dk-t100-amber);
+  --color-teal-50: var(--dk-t50-teal);
+  --color-teal-100: var(--dk-t100-teal);
+  --color-cyan-50: var(--dk-t50-cyan);
+  --color-cyan-100: var(--dk-t100-cyan);
+  --color-sky-50: var(--dk-t50-sky);
+  --color-sky-100: var(--dk-t100-sky);
+  --color-emerald-50: var(--dk-t50-emerald);
+  --color-emerald-100: var(--dk-t100-emerald);
+  --color-green-50: var(--dk-t50-green);
+  --color-lime-50: var(--dk-t50-lime);
+  --color-lime-100: var(--dk-t100-lime);
+  --color-violet-50: var(--dk-t50-violet);
+  --color-violet-100: var(--dk-t100-violet);
+  --color-purple-50: var(--dk-t50-purple);
+  --color-purple-100: var(--dk-t100-violet);
+  --color-fuchsia-50: var(--dk-t50-fuchsia);
+  --color-fuchsia-100: var(--dk-t100-fuchsia);
+  --color-rose-50: var(--dk-t50-rose);
+  --color-rose-100: var(--dk-t100-rose);
+  --color-red-50: var(--dk-t50-red);
+  --color-indigo-50: var(--dk-t50-indigo);
+  --color-indigo-100: var(--dk-t100-indigo);
+  --color-yellow-50: var(--dk-t50-yellow);
+  --color-yellow-100: var(--dk-t100-yellow);
 }
 
 @layer utilities {
@@ -588,6 +633,9 @@
   .dark .bg-white\/95 { background-color: color-mix(in srgb, var(--dk-card) 95%, transparent); }
   .dark .bg-white\/50 { background-color: color-mix(in srgb, var(--dk-card) 50%, transparent); }
   .dark .bg-white\/40 { background-color: color-mix(in srgb, var(--dk-card) 40%, transparent); }
+  .dark .bg-white\/85 { background-color: color-mix(in srgb, var(--dk-card) 88%, transparent); }
+  .dark .bg-white\/60 { background-color: color-mix(in srgb, var(--dk-card) 65%, transparent); }
+  .dark .bg-white\/20 { background-color: rgba(255, 255, 255, 0.07); }
   .dark .bg-white\/25 { background-color: rgba(255, 255, 255, 0.08); }
   .dark .bg-white\/10 { background-color: rgba(255, 255, 255, 0.06); }
   .dark .bg-white\/5 { background-color: rgba(255, 255, 255, 0.04); }
@@ -624,6 +672,35 @@
   .dark .text-gray-500 { color: var(--dk-t500); }
   .dark .text-gray-400 { color: var(--dk-t400); }
   .dark .text-gray-300 { color: var(--dk-t300); }
+  .dark .text-slate-500 { color: var(--dk-t600); }
+  .dark .text-stone-600 { color: var(--dk-t600); }
+
+  /* ── Цветной текст на ставших тёмными бледных плашках: тёмные тона → светлые ──
+     bg-*-50/100 темнеют системно (переменные выше), а тёмный текст на них
+     (teal-800, purple-900…) без правки оставался бы нечитаемым. */
+  .dark .text-teal-500 { color: #2dd4bf; }
+  .dark .text-teal-600 { color: #2dd4bf; }
+  .dark .text-teal-800 { color: #99f6e4; }
+  .dark .text-teal-900 { color: #ccfbf1; }
+  .dark .text-teal-900\/70 { color: rgba(204, 251, 241, 0.7); }
+  .dark .text-purple-500 { color: #a78bfa; }
+  .dark .text-purple-600 { color: #a78bfa; }
+  .dark .text-purple-700 { color: #c4b5fd; }
+  .dark .text-purple-800 { color: #ddd6fe; }
+  .dark .text-purple-900 { color: #ddd6fe; }
+  .dark .text-amber-800 { color: #fcd34d; }
+  .dark .text-amber-900 { color: #fde68a; }
+  .dark .text-yellow-800 { color: #fde047; }
+  .dark .text-emerald-800 { color: #6ee7b7; }
+  .dark .text-emerald-900 { color: #a7f3d0; }
+  .dark .text-cyan-800 { color: #a5f3fc; }
+  .dark .text-cyan-900 { color: #cffafe; }
+  .dark .text-sky-800 { color: #bae6fd; }
+  .dark .text-rose-800 { color: #fda4af; }
+  .dark .text-rose-900 { color: #fecdd3; }
+  .dark .text-red-800 { color: #fca5a5; }
+  .dark .text-orange-500 { color: #fb923c; }
+  .dark .text-orange-800 { color: #fdba74; }
 
   /* ── Границы и кольца ── */
   .dark .border-orange-100 { border-color: rgba(251, 146, 60, 0.18); }
@@ -736,6 +813,8 @@
   .dark .bg-emerald-50 { background-color: var(--dk-t50-emerald); }
   .dark .bg-emerald-50\/60 { background-color: color-mix(in srgb, var(--dk-t50-emerald) 72%, transparent); }
   .dark .bg-emerald-100 { background-color: var(--dk-t100-emerald); }
+  .dark .bg-emerald-200, .dark .bg-emerald-300 { background-color: var(--dk-t100-emerald); }
+  .dark .bg-amber-200, .dark .bg-amber-200\/80 { background-color: var(--dk-t100-amber); }
   .dark .bg-sky-50\/60, .dark .bg-sky-50\/50, .dark .bg-sky-50\/30 { background-color: color-mix(in srgb, var(--dk-t50-sky) 72%, transparent); }
   .dark .bg-sky-100 { background-color: var(--dk-t100-sky); }
   .dark .bg-violet-50 { background-color: var(--dk-t50-violet); }
