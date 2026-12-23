@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { applySrs, type SrsRating } from '@/lib/srs'
+import { mirrorTrainerAnswer } from '@/lib/server/word-progress'
 
 // ─── ГалИНКИ: ответ на карточку (SRS) ────────────────────────────────────────────
 // POST /api/decks/[id]/answer { playerId, itemId, rating, lapseDrop? }
@@ -54,6 +55,10 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       },
       select: { id: true, masteryLevel: true, levelProgress: true, srsInterval: true, srsDue: true },
     })
+    // Единый прогресс слова: те же SRS-поля зеркалятся в word_progress игрока —
+    // словарь курса показывает уровни/баллы из всех систем (ГалИНКИ 1–3 балла
+    // по скорости, Побег +1). Не фатально для ответа тренажёра.
+    void mirrorTrainerAnswer(playerId, item.vocabularyId, updated, rating)
     return NextResponse.json({
       item: {
         id: saved.id,

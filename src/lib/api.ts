@@ -67,6 +67,19 @@ export interface DeckDto {
   due: number
 }
 
+// Единый прогресс слова у игрока (word_progress): уровни/баллы из «Побега»
+// (+1 за повтор) и «ГалИНКИ» (1–3 по скорости), срок следующего повтора, ошибки.
+// Показывается в словаре курса; у каждого игрока свой, чужой не виден.
+export interface WordProgressEntryDto {
+  masteryLevel: number
+  levelProgress: number
+  totalPoints: number
+  srsDue: string | null
+  srsInterval: number
+  corrects: number
+  mistakes: number
+}
+
 export interface SrsItemDto {
   masteryLevel: number // 1–5
   levelProgress: number // очки к следующему уровню
@@ -301,6 +314,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+
+  // Единый прогресс слов курса у ЭТОГО игрока (ключ — id слова юнита): уровни,
+  // баллы, срок повтора, ошибки. Личный — сервер отдаёт только свой прогресс.
+  getWordProgress: (playerId: string, courseId: string) =>
+    json<{ progress: Record<string, WordProgressEntryDto> }>(
+      `/api/word-progress?playerId=${encodeURIComponent(playerId)}&courseId=${encodeURIComponent(courseId)}`,
+    ),
 
   getDeck: (deckId: string, playerId: string) =>
     json<{ deck: Omit<DeckDto, 'total' | 'due'>; items: DeckItemDto[] }>(

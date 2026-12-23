@@ -26,6 +26,7 @@ model Vocabulary {
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
   deckItems     DeckItem[]
+  wordProgress  WordProgress[]
 
   @@index([language])
   @@index([folder])
@@ -665,6 +666,37 @@ model DeckItem {
   @@index([deckId])
   @@index([srsDue])
   @@map("deck_items")
+}
+
+// ─── ЕДИНЫЙ ПРОГРЕСС СЛОВА у игрока (словарь курса + Побег + ГалИНКИ) ───────────
+// Список слов общий (глобальный словарь vocabulary), прогресс у каждого игрока
+// СВОЙ (playerId + vocabularyId уникальны) — другие игроки его не видят.
+// Сюда сходят баллы из всех систем: верный повтор в «Побеге» = +1 балл, ответ в
+// тренажёре «ГалИНКИ» = 1–3 балла по скорости (см. RATING_POINTS в src/lib/srs.ts).
+// Порог очков уровня → уровень растёт (слово реже попадается), ошибка с шансом 50%
+// роняет уровень (см. applyPoints/punishWordMistake в src/lib/server/word-progress.ts).
+// srs_due управляет цветом в словаре: зелёный — пора не пришла, жёлтый — пора
+// повторить, серый — вообще не изучалось, красный — много ошибок.
+model WordProgress {
+  id            String     @id @default(cuid())
+  playerId      String     @map("player_id") // владелец прогресса (PlayerStats.id, без FK — как decks.userId)
+  vocabularyId  String     @map("vocabulary_id")
+  vocabulary    Vocabulary @relation(fields: [vocabularyId], references: [id], onDelete: Cascade)
+  masteryLevel  Int        @default(1) @map("mastery_level") // уровень мастерства 1–5
+  levelProgress Int        @default(0) @map("level_progress") // очки к следующему уровню
+  totalPoints   Int        @default(0) @map("total_points") // всего баллов за слово (видно в словаре)
+  srsInterval   Int        @default(0) @map("srs_interval") // текущий интервал, СЕКУНДЫ (≥ 86400 — «Повторение»)
+  srsDue        DateTime?  @map("srs_due") // когда пора повторить (null — ещё не изучалось)
+  corrects      Int        @default(0) // верных ответов всего
+  mistakes      Int        @default(0) // ошибок всего
+  lastSource    String     @default("") @map("last_source") // откуда последний ответ: frog | galinki
+  lastAnswered  DateTime?  @map("last_answered")
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+
+  @@unique([playerId, vocabularyId]) // один прогресс слова на игрока
+  @@index([playerId, srsDue])
+  @@map("word_progress")
 }
 
 // ─── Медиафайлы в БД: надёжный фолбэк хранения ─────────────────────────────────

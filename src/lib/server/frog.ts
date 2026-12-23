@@ -1,5 +1,6 @@
 import { db } from '@/lib/db'
 import { Prisma } from '@prisma/client'
+import { ensureWordStudied, creditWordRepeat, punishWordMistake } from './word-progress'
 import { ensurePlayer, toPublicPlayerDto, type PlayerStatsDto } from './players'
 import { frogLangByCode, FROG_EMOJIS } from '@/lib/frog-lang'
 import {
@@ -1932,6 +1933,9 @@ export async function applyCheckedWord(
         dailyNorm: freshDay.dailyNorm,
         dayNumber: freshDay.dayNumber,
       }
+      // Единый прогресс слова: скормленное слово появляется в словаре игрока
+      // (уровень 1, ближайший повтор через 30 сек). Не фатально для кормления.
+      void ensureWordStudied(check.playerId, current.lang, check.word)
       break
     }
   }
@@ -2362,6 +2366,8 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
     const nextPoolJson = nextPool.map((w) => ({ ru: w.ru, en: w.en, day: w.day, c: w.c ?? 0, w: w.w ?? 0, streak: w.streak ?? 0, due: w.due ?? current.dayNumber })) as unknown as Prisma.InputJsonValue
 
     if (!correct) {
+      // Единый прогресс слова: ошибка учтена, шанс 50% уронить уровень
+      void punishWordMistake(params.playerId, current.lang, presented.en)
       // Ошибка: повтор НЕ засчитан — даём ДРУГОЕ слово (ошибочное исключаем из
       // выбора, если есть альтернативы; вернётся уже сегодня позже или завтра)
       const next = pickRepeatWord(pool, current.dayNumber, presentedKey)
@@ -2413,6 +2419,9 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
         data: { xp: { increment: FROG_XP_PER_REPEAT }, totalXp: { increment: FROG_XP_PER_REPEAT }, lastSeen: new Date() },
       })
       .catch(() => undefined)
+    // Единый прогресс слова: верный повтор в «Побеге» = +1 балл (уровень растёт —
+    // слово реже попадается). Не фатально для повтора.
+    void creditWordRepeat(params.playerId, current.lang, presented.en)
     return {
       status: repeatsNowDone ? 'DONE' : 'CORRECT',
       message: repeatsNowDone ? `✅ Верно! Повторы на сегодня выполнены (${repeatedToday} из ${current.repeatGoal})!` : `✓ Верно! Повтор ${repeatedToday} из ${current.repeatGoal}.`,

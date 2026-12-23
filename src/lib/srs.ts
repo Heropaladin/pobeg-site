@@ -132,6 +132,40 @@ export function levelLabel(item: Pick<SrsFields, 'masteryLevel' | 'srsInterval'>
   return `Уровень ${item.masteryLevel}`
 }
 
+/**
+ * Начисление готовых очков БЕЗ оценки скорости — для систем вне тренажёра:
+ * верный повтор в «Побеге» даёт +1 балл, система с большей наградой передаёт
+ * больше (тренажёр «ГалИНКИ» пишет в прогресс сам, через applySrs).
+ * Логика порогов как в applySrs, но интервал растёт по базовому уровню ×1.
+ */
+export function applyPoints(item: SrsFields, points: number, nowMs: number): SrsFields {
+  if (isReview(item)) {
+    const intervalSec = nextReviewIntervalSec(item.srsInterval)
+    return { masteryLevel: item.masteryLevel, levelProgress: item.levelProgress, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+  }
+  const progress = item.levelProgress + Math.max(0, points)
+  const threshold = LEVEL_POINTS[item.masteryLevel] ?? 25
+  if (progress >= threshold) {
+    if (item.masteryLevel < MAX_LEVEL) {
+      const level = item.masteryLevel + 1
+      const intervalSec = LEVEL_INTERVALS_SEC[level] ?? LEVEL_INTERVALS_SEC[1]
+      return { masteryLevel: level, levelProgress: 0, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+    }
+    const intervalSec = REVIEW_SEQ_DAYS[0] * DAY_SEC // выпуск в долгосрочное повторение
+    return { masteryLevel: item.masteryLevel, levelProgress: 0, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+  }
+  const intervalSec = LEVEL_INTERVALS_SEC[item.masteryLevel] ?? LEVEL_INTERVALS_SEC[1]
+  return { masteryLevel: item.masteryLevel, levelProgress: progress, srsInterval: intervalSec, srsDue: nowMs + intervalSec * SEC_MS }
+}
+
+/**
+ * Провал вне тренажёра (ошибка повтора в «Побеге»): как applySrs('again') —
+ * прогресс в ноль, шанс 50% уронить уровень, быстрая перепроверка через 30 секунд.
+ */
+export function punishLapse(item: SrsFields, lapseDrop?: boolean): SrsFields {
+  return applySrs(item, 'again', Date.now(), lapseDrop)
+}
+
 /** Прогресс уровня для полоски: { набрано, нужно } (null — режим «Повторение», полоска не нужна) */
 export function masteryProgress(item: Pick<SrsFields, 'masteryLevel' | 'levelProgress' | 'srsInterval'>): { done: number; need: number } | null {
   if (isReview(item)) return null
