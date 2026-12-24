@@ -7,15 +7,17 @@
 //
 // Оценка автоматическая, по времени (см. src/lib/srs.ts):
 //   Легко <2 с (+3 очка, ×1.5) · Нормально 2–5 с (+2, ×1.0) ·
-//   Трудно 5–10 с (+1, ×0.8) · Опоздал >10 с — как «Не знаю» (прогресс в ноль).
+//   Трудно 5–30 с (+1, ×0.8) · Опоздал >30 с — как «Не знаю» (прогресс в ноль).
 // Над карточкой — ТАЙМЕР-ШКАЛА с цветными зонами: видно, в какую зону попал ответ.
-// На 10-й секунде шкала кончается — слово засчитывается как «Опоздал» само.
+// Панель таймера можно СКРЫТЬ (глазик справа от шкалы, запоминается) — без неё
+// оценку всё равно видно бейджем после ответа.
+// На 30-й секунде шкала кончается — слово засчитывается как «Опоздал» само.
 //
 // Картинка и озвучка показываются В КОНЦЕ (после ответа): вопрос — только слово,
 // чтобы медиа не подсказывали ответ. Клик по варианту: вспышка зелёным/красным,
 // картинка проявляется, аудио звучит — и авто-переход дальше, без кнопки «Далее».
 //
-// ИСКЛЮЧЕНИЕ — тишина дольше 10 секунд: человек мог отойти от компьютера.
+// ИСКЛЮЧЕНИЕ — тишина дольше 30 секунд: человек мог отойти от компьютера.
 // Тогда карточка НЕ листается сама: правильный ответ подсвечивается, картинка
 // проявляется, слово звучит — можно запомнить в спокойном темпе; кнопка «Далее»
 // под карточкой ждёт, пока игрок сам не решит продолжить (Enter/Space тоже работают).
@@ -36,7 +38,7 @@ import { loadDeckSnapshot, patchDeckSnapshotItem, saveDeckSnapshot, type DeckSna
 import { langLabel, speechLangFor } from '@/lib/langs'
 import { speak } from '@/lib/speech'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Eye, Loader2, Volume2, Zap } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, Loader2, Volume2, Zap } from 'lucide-react'
 
 type TrainItem = DeckTrainItemDto
 
@@ -45,10 +47,11 @@ interface Option {
   correct: boolean
 }
 
-const TIMEOUT_MS = 10_000 // вся шкала = 10 секунд, дальше «Опоздал»
+const TIMEOUT_MS = 30_000 // вся шкала = 30 секунд (последняя графа «трудно» продлена), дальше «Опоздал»
 const REVEAL_CORRECT_MS = 600 // вспышка и авто-переход: правильный ответ без медиа
 const REVEAL_WRONG_MS = 1600 // ошибка/«Не знаю»: время увидеть правильный ответ
 const REVEAL_MEDIA_MS = 2300 // есть картинка/аудио — даём увидеть и услышать
+const TIMER_HIDDEN_KEY = 'galinki.timerHidden' // скрытие панели таймера запоминается между сессиями
 
 /** 1 правильный перевод + 3 случайных дистрактора СТРОГО из слов того же языка */
 function buildOptions(correct: string, pool: { id: string; translation: string }[], seed: number): Option[] {
@@ -101,16 +104,18 @@ function FadeImg({ src, alt }: { src: string; alt: string }) {
   )
 }
 
-/** Таймер-шкала с цветными зонами: до 2 с — легко, 2–5 с — нормально, 5–10 с — трудно */
+/** Таймер-шкала с цветными зонами: до 2 с — легко, 2–5 с — нормально, 5–30 с — трудно.
+ *  Первые две зоны — узкие доли шкалы (2/30 и 3/30), подписи не привязаны к ширине
+ *  зон жёстко (текст не влезал бы в 6%), а располагаются слева/по центру/справа. */
 function TimerBar({ elapsedMs, frozen, timedOut }: { elapsedMs: number; frozen: boolean; timedOut: boolean }) {
   const pct = Math.min(100, (elapsedMs / TIMEOUT_MS) * 100)
   return (
     <div className="mx-auto w-full max-w-sm" aria-hidden>
       <div className="relative h-2.5 w-full overflow-hidden rounded-full">
-        {/* цветные зоны шкалы: 20% (2 с) / 30% (3 с) / 50% (5 с) от полных 10 секунд */}
+        {/* цветные зоны шкалы: 6.7% (2 с) / 10% (3 с) / 83.3% (25 с) от полных 30 секунд */}
         <div
           className="absolute inset-0"
-          style={{ background: 'linear-gradient(to right, #10B981 0%, #10B981 20%, #FBBF24 20%, #FBBF24 50%, #FB923C 50%, #FB923C 100%)' }}
+          style={{ background: 'linear-gradient(to right, #10B981 0%, #10B981 6.7%, #FBBF24 6.7%, #FBBF24 16.7%, #FB923C 16.7%, #FB923C 100%)' }}
         />
         {/* прошедшее время: ползёт слева направо, при ответе замирает на месте */}
         <div
@@ -119,9 +124,9 @@ function TimerBar({ elapsedMs, frozen, timedOut }: { elapsedMs: number; frozen: 
         />
       </div>
       <div className="mt-1 flex text-[9px] font-bold leading-none">
-        <span className="w-[20%] text-emerald-600">до 2 с · легко</span>
-        <span className="w-[30%] text-amber-600">2–5 с · нормально</span>
-        <span className="w-[50%] text-right text-orange-600">5–10 с · трудно</span>
+        <span className="text-emerald-600">до 2 с · легко</span>
+        <span className="flex-1 text-center text-amber-600">2–5 с · нормально</span>
+        <span className="text-orange-600">5–30 с · трудно</span>
       </div>
     </div>
   )
@@ -194,6 +199,8 @@ export function GalinkiTrainer({
   const [answered, setAnswered] = useState(0)
   const [againCount, setAgainCount] = useState(0)
   const [elapsed, setElapsed] = useState(0) // мс с показа карточки (шкала таймера)
+  // Панель таймера скрыта по желанию игрока (глазик рядом со шкалой, запоминается)
+  const [timerHidden, setTimerHidden] = useState(false)
   const shownAt = useRef(Date.now())
   const flashTimer = useRef<number | null>(null)
   const timeoutFiredRef = useRef(false)
@@ -275,6 +282,28 @@ export function GalinkiTrainer({
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 500)
     return () => window.clearInterval(t)
+  }, [])
+
+  // ── Скрытие панели таймера: читаем сохранённый выбор один раз при старте ──
+  // (в useState-инициализаторе нельзя — SSR/гидратация: localStorage недоступен)
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(TIMER_HIDDEN_KEY) === '1') setTimerHidden(true)
+    } catch {
+      /* приватный режим — просто показываем таймер */
+    }
+  }, [])
+
+  const toggleTimer = useCallback(() => {
+    setTimerHidden((h) => {
+      const next = !h
+      try {
+        window.localStorage.setItem(TIMER_HIDDEN_KEY, next ? '1' : '0')
+      } catch {
+        /* приватный режим — выбор живёт до перезагрузки */
+      }
+      return next
+    })
   }, [])
 
   useEffect(
@@ -389,14 +418,14 @@ export function GalinkiTrainer({
     answerCard('again', { chosen: -1, timedOut: false })
   }, [answerCard, current, flash, phase])
 
-  // 10 секунд тишины — человек мог отойти: замораживаем карточку с подсвеченным
+  // 30 секунд тишины — человек мог отойти: замораживаем карточку с подсвеченным
   // правильным ответом и медиа; «Опоздал» (Again) засчитываем сразу, но ДАЛЬШЕ
   // не листаем — игрок продолжит кнопкой «Далее» (или Enter/Space)
   const timedOutAnswer = useCallback(() => {
     answerCard('again', { chosen: -1, timedOut: true })
   }, [answerCard])
 
-  // ── Таймер-шкала: тикает 100 мс, на 10-й секунде засчитывает «Опоздал» ──
+  // ── Таймер-шкала: тикает 100 мс, на 30-й секунде засчитывает «Опоздал» ──
   useEffect(() => {
     if (phase !== 'playing' || flash !== null) return // во время вспышки шкала заморожена
     if (!current) {
@@ -456,12 +485,16 @@ export function GalinkiTrainer({
     })
   }, [flashCard, language])
 
-  // Клавиши 1–4 — как в мини-тестах уроков; Enter/Space/→ — «Далее» после таймаута
+  // Клавиши 1–4 — варианты, 5 — «Не знаю»; Enter/Space/→ — «Далее» после таймаута
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const n = Number(e.key)
       if (n >= 1 && n <= 4) {
         clickOption(n - 1)
+        return
+      }
+      if (n === 5) {
+        dontKnow()
         return
       }
       if (flash?.timedOut && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight')) {
@@ -471,7 +504,7 @@ export function GalinkiTrainer({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [clickOption, flash, advanceAfterTimeout])
+  }, [clickOption, dontKnow, flash, advanceAfterTimeout])
 
   // ── Экраны ──
   if (phase === 'loading') {
@@ -587,9 +620,27 @@ export function GalinkiTrainer({
             </div>
           )}
 
-          {/* Таймер-шкала с цветными зонами скорости */}
-          <div className="mb-2">
-            <TimerBar elapsedMs={elapsed} frozen={flash !== null} timedOut={flash?.timedOut ?? false} />
+          {/* Таймер-шкала с цветными зонами скорости + глазик «скрыть панель».
+              Панель можно убрать совсем (запоминается) — оценка всё равно видна
+              бейджем после ответа. Вместо шкалы — компактный глазик на том же месте. */}
+          <div className="mb-2 flex items-center gap-2">
+            {timerHidden ? (
+              <span className="flex-1" />
+            ) : (
+              <span className="min-w-0 flex-1">
+                <TimerBar elapsedMs={elapsed} frozen={flash !== null} timedOut={flash?.timedOut ?? false} />
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={toggleTimer}
+              aria-label={timerHidden ? 'Показать панель таймера' : 'Скрыть панель таймера'}
+              aria-pressed={timerHidden}
+              title={timerHidden ? 'Показать таймер' : 'Скрыть таймер (не влияет на оценку)'}
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-gray-300 transition hover:bg-gray-100 hover:text-gray-500"
+            >
+              {timerHidden ? <Eye className="h-4 w-4" aria-hidden /> : <EyeOff className="h-4 w-4" aria-hidden />}
+            </button>
           </div>
 
           {/* Карточка: в вопросе — только слово; картинка и звук — после ответа */}
@@ -618,7 +669,7 @@ export function GalinkiTrainer({
             </div>
           )}
 
-          {/* 4 варианта ответа (1–4 на клавиатуре) */}
+          {/* 4 варианта ответа (1–4 на клавиатуре) + 5-я кнопка «Не знаю» */}
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Варианты перевода">
             {viewOptions.map((o, i) => {
               const isCorrectBtn = flash !== null && i === flash.correctIndex
@@ -651,47 +702,60 @@ export function GalinkiTrainer({
                 </button>
               )
             })}
+
+            {/* 5-я кнопка ответа: «Не знаю» — правильный ответ показывается сразу,
+                баллы не начисляются (прогресс слова — как у провала: быстрый повтор
+                через 30 секунд, чтобы слово вернулось и запомнилось) */}
+            <button
+              type="button"
+              onClick={dontKnow}
+              disabled={flash !== null}
+              aria-label="Не знаю — показать ответ (без баллов)"
+              title="Показать ответ (без баллов) — слово вернётся через 30 секунд"
+              className={`col-span-full flex min-h-14 items-center gap-2 rounded-2xl border-2 border-dashed px-4 py-3 text-left text-[15px] font-bold transition-all duration-150 ${
+                flash !== null
+                  ? 'border-transparent bg-white text-gray-300 opacity-40'
+                  : 'border-gray-200 bg-white text-gray-500 hover:border-rose-300 hover:bg-rose-50/60 hover:text-rose-500'
+              }`}
+            >
+              <span
+                className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#FAF6EC] text-[11px] font-black text-gray-400"
+                aria-hidden
+              >
+                5
+              </span>
+              <Eye className="h-4 w-4 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 break-words">Не знаю — показать ответ</span>
+            </button>
           </div>
 
-          {/* Не знаю — мгновенный провал; после истёкшего времени — «Далее» вручную:
+          {/* После истёкшего времени — «Далее» вручную:
               человек мог отойти, даем запомнить слово в спокойном темпе */}
-          <div className="mt-3 flex flex-col items-center gap-2">
-            {flash?.timedOut ? (
-              <>
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  {viewCard.audioUrl && (
-                    <button
-                      type="button"
-                      onClick={replayAudio}
-                      className="flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-4 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#D9F2EC]"
-                    >
-                      <Volume2 className="h-4 w-4" aria-hidden />
-                      Послушать ещё раз
-                    </button>
-                  )}
-                  <Button
-                    onClick={advanceAfterTimeout}
-                    className="h-10 min-w-44 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]"
+          {flash?.timedOut && (
+            <div className="mt-3 flex flex-col items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {viewCard.audioUrl && (
+                  <button
+                    type="button"
+                    onClick={replayAudio}
+                    className="flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-4 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#D9F2EC]"
                   >
-                    Далее
-                  </Button>
-                </div>
-                <p className="max-w-sm text-center text-[11px] font-semibold leading-snug text-gray-400">
-                  Слово подождёт: рассмотрите его, запомните и продолжайте, когда будете готовы (Enter — тоже работает)
-                </p>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={dontKnow}
-                disabled={flash !== null}
-                className="flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold text-gray-400 transition hover:text-rose-500 disabled:opacity-40"
-              >
-                <Eye className="h-3.5 w-3.5" aria-hidden />
-                Не знаю
-              </button>
-            )}
-          </div>
+                    <Volume2 className="h-4 w-4" aria-hidden />
+                    Послушать ещё раз
+                  </button>
+                )}
+                <Button
+                  onClick={advanceAfterTimeout}
+                  className="h-10 min-w-44 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]"
+                >
+                  Далее
+                </Button>
+              </div>
+              <p className="max-w-sm text-center text-[11px] font-semibold leading-snug text-gray-400">
+                Слово подождёт: рассмотрите его, запомните и продолжайте, когда будете готовы (Enter — тоже работает)
+              </p>
+            </div>
+          )}
         </>
       )}
 
