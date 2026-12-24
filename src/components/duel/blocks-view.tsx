@@ -7,7 +7,7 @@
 // решены верно (onComplete), каждая ошибка уходит в прогресс юнита (onWrong).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Loader2, Mic, Play, RotateCcw, Square, Volume2, X } from 'lucide-react'
+import { Check, Link2, Loader2, Mic, Play, RotateCcw, Shuffle, Square, Volume2, X } from 'lucide-react'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { useMounted } from '@/lib/use-mounted'
 import { useEnterAction } from '@/hooks/use-enter-action'
@@ -16,6 +16,7 @@ import { usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { updateBugContext } from '@/lib/bug-context'
 import {
+  dictationIsCorrect,
   drillItemAnswerable,
   drillTopics,
   inlineQuestionAnswerable,
@@ -23,6 +24,7 @@ import {
   isPenaltyLessonBlock,
   isTaskLessonBlock,
   looseEquals,
+  matchingAnswerable,
   quizAcceptedAnswers,
   quizInputIsCorrect,
   quizOptionIsCorrect,
@@ -30,10 +32,13 @@ import {
   typingAnswerable,
   typingIsCorrect,
   type AssignmentBlock,
+  type DictationBlock,
   type DrillItem,
   type GalinkiBlock,
   type InfiniteDrillBlock,
   type InlineQuizQuestion,
+  type MatchPair,
+  type MatchingBlock,
   type PronunciationBlock,
   type TypingBlock,
   type WordAssemblyBlock,
@@ -2021,6 +2026,363 @@ function TypingView({
   )
 }
 
+// ── Блок «Диктант»: слушай и пиши ─────────────────────────────────────────────
+// Ученик слушает аудио (mp3 автора или синтез речи по тексту эталона) столько
+// раз, сколько нужно, и записывает услышанное. Проверка МЯГКАЯ (dictationIsCorrect):
+// регистр/пунктуация не важны, сокращения равны полным формам (i'm = i am), одна
+// опечатка в длинном слове прощается. Верно — зелёная плашка + эталон; неверно —
+// красная (ученик слушает ещё и исправляет; «Дальше» откроется верным ответом).
+function DictationView({
+  block,
+  lang,
+  rate,
+  initialSolved = false,
+  onSolvedChange,
+  onWrong,
+}: {
+  block: DictationBlock
+  lang: string
+  rate: number
+  /** Страница уже пройдена (ученик вернулся к решённому диктанту) — сразу успех */
+  initialSolved?: boolean
+  /** Сообщаем наверх: диктант записан верно / сброшен — это блокирует «Дальше» страницы */
+  onSolvedChange?: (solved: boolean) => void
+  /** Неверная запись — ошибка уходит в прогресс юнита и в очередь штрафных */
+  onWrong?: () => void
+}) {
+  const soundOn = usePlayer((s) => s.settings.sound)
+  const [typed, setTyped] = useState('')
+  const [solvedBefore, setSolvedBefore] = useState(initialSolved)
+  const [wrongState, setWrongState] = useState(false)
+  const [revealed, setRevealed] = useState(false) // «Показать эталон» после нескольких неудач не блокируем — но честно помечаем
+
+  const solved = solvedBefore
+  const text = block.text.trim()
+
+  const reportRef = useSyncedRef(onSolvedChange)
+  useEffect(() => {
+    reportRef.current?.(solved)
+  }, [solved, reportRef])
+
+  const listen = () => {
+    // mp3 автора или синтез речи по эталону (язык блока важнее языка курса)
+    playQuestionAudio({ audioUrl: block.audioUrl, audioText: text }, block.lang.trim() || lang, rate)
+  }
+
+  const check = () => {
+    if (solved || !typed.trim()) return
+    if (dictationIsCorrect(block, typed)) {
+      setWrongState(false)
+      setSolvedBefore(true)
+    } else {
+      setWrongState(true)
+      if (soundOn) sfx.wrong()
+      onWrong?.()
+    }
+  }
+
+  if (!text) return null
+
+  return (
+    <div
+      className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${
+        solved ? 'border-teal-300 bg-teal-50/30' : wrongState ? 'border-red-300 bg-red-50/40' : 'border-emerald-200'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black uppercase tracking-wider ${
+            solved ? 'bg-teal-100 text-teal-700' : wrongState ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'
+          }`}
+        >
+          <span aria-hidden>🎧</span> Диктант — слушай и пиши
+        </span>
+        <AudioChip audioUrl={block.audioUrl} text={text} lang={block.lang.trim() || lang} rate={rate} />
+      </div>
+
+      {/* Картинка-контекст + подсказка */}
+      <div className="flex flex-wrap items-center gap-3">
+        {block.imageUrl?.trim() && (
+          <img src={block.imageUrl} alt={block.hint || 'Диктант'} className="h-24 w-24 shrink-0 rounded-2xl border border-emerald-100 bg-emerald-50 object-cover" />
+        )}
+        {block.hint.trim() && (
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Подсказка</div>
+            <div className="text-lg font-black leading-snug text-gray-900">{block.hint}</div>
+          </div>
+        )}
+      </div>
+
+      {/* Большая кнопка «Прослушать»: основной режим диктанта — слушать снова и снова */}
+      {!solved && (
+        <button
+          type="button"
+          onClick={listen}
+          className="mx-auto flex h-14 w-full max-w-sm cursor-pointer items-center justify-center gap-2.5 rounded-2xl bg-emerald-500 px-6 text-sm font-black text-white shadow-md shadow-emerald-200/60 transition hover:bg-emerald-600"
+        >
+          <Volume2 className="h-5 w-5" aria-hidden />
+          Прослушать{wrongState ? ' ещё раз' : ''}
+        </button>
+      )}
+
+      {!solved && (
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <textarea
+            value={typed}
+            onChange={(e) => {
+              setTyped(e.target.value)
+              setWrongState(false)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                check()
+              }
+            }}
+            placeholder="Запиши то, что услышал…"
+            aria-label="Твой диктант"
+            rows={2}
+            className="min-h-12 flex-1 resize-y rounded-2xl border-2 border-emerald-200 bg-white px-4 py-3 text-[15px] font-bold text-gray-800 outline-none transition focus:border-teal-400"
+          />
+          <button
+            type="button"
+            onClick={check}
+            disabled={!typed.trim()}
+            className="h-12 shrink-0 cursor-pointer rounded-2xl bg-teal-500 px-6 text-sm font-black text-white transition hover:bg-teal-600 disabled:opacity-40 sm:mt-0"
+          >
+            Проверить
+          </button>
+        </div>
+      )}
+
+      {/* Верно: зелёная плашка + эталон + озвучка */}
+      {solved && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3">
+          <Check className="h-5 w-5 shrink-0 text-teal-600" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-teal-900">Верно записано!</div>
+            <div className="text-xs font-semibold text-teal-700">{text}</div>
+          </div>
+          <AudioChip audioUrl={block.audioUrl} text={text} lang={block.lang.trim() || lang} rate={rate} />
+        </div>
+      )}
+
+      {/* Ошибка: красная плашка висит, пока не исправят */}
+      {wrongState && !solved && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-red-300 bg-red-50 px-4 py-3" role="alert">
+          <X className="h-5 w-5 shrink-0 text-red-500" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <div className="text-sm font-black text-red-700">Пока не то — послушай ещё раз и исправь!</div>
+            <div className="text-xs font-semibold text-red-600">Регистр, пунктуация и форма не важны: «i’m» и «i am» — одинаково верно. Одна опечатка в длинном слове простится.</div>
+          </div>
+        </div>
+      )}
+
+      {!solved && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-gray-400">
+            Слушай столько раз, сколько нужно. Сокращения можно писать и полностью: «i’m» = «i am».
+          </p>
+          {wrongState && (
+            <button
+              type="button"
+              onClick={() => setRevealed(true)}
+              className="text-xs font-bold text-gray-400 underline-offset-2 transition hover:text-gray-600 hover:underline"
+            >
+              Показать эталон
+            </button>
+          )}
+        </div>
+      )}
+      {revealed && !solved && (
+        <p className="rounded-2xl bg-gray-50 px-4 py-2.5 text-sm font-bold text-gray-600">
+          Эталон: <span className="font-black text-gray-900">{text}</span> — исправь запись и проверь ещё раз.
+        </p>
+      )}
+    </div>
+  )
+}
+
+// ── Блок «Сопоставление»: соединить пары ────────────────────────────────────
+// Слева — пары в порядке учителя, справа — те же варианты ПЕРЕМЕШАНЫ.
+// Тап слева выбирает вариант, тап справа проверяет пару: верная — зелёная и
+// блокируется, неверная — красная вспышка (ошибка → очередь штрафных).
+// Все пары соединены — задание решено.
+function MatchingView({
+  block,
+  initialSolved = false,
+  onSolvedChange,
+  onWrong,
+}: {
+  block: MatchingBlock
+  initialSolved?: boolean
+  onSolvedChange?: (solved: boolean) => void
+  onWrong?: () => void
+}) {
+  const soundOn = usePlayer((s) => s.settings.sound)
+  const pairs = useMemo(() => block.pairs.filter((p) => p.left.trim() && p.right.trim()), [block.pairs])
+
+  // Перемешанная правая колонка — ЧИСТАЯ производная (useMemo): стабильна в рамках
+  // показа задания, пересобирается при смене пар учителем или по кнопке «Заново»
+  // (nonce). Никаких setState в эффектах — шаффл не «дрожит» на рендерах.
+  const [shuffleNonce, setShuffleNonce] = useState(0)
+  const shuffledRight = useMemo(() => {
+    const arr = [...pairs]
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[arr[i], arr[j]] = [arr[j], arr[i]]
+    }
+    return arr
+  }, [pairs, shuffleNonce])
+  const [selectedLeft, setSelectedLeft] = useState<string | null>(null)
+  const [matched, setMatched] = useState<Set<string>>(new Set()) // id пары (left id)
+  const [wrongFlash, setWrongFlash] = useState<{ left: string | null; right: string | null } | null>(null)
+  const [solvedBefore, setSolvedBefore] = useState(initialSolved)
+  const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+    },
+    [],
+  )
+
+  // «Заново»: перемешать правую колонку заново и сбросить ход (клик-обработчик,
+  // не эффект — setState здесь разрешён)
+  const reshuffle = () => {
+    setShuffleNonce((n) => n + 1)
+    setSelectedLeft(null)
+    setMatched(new Set())
+    setWrongFlash(null)
+  }
+
+  // Решено: учитель пометил ранее ИЛИ все пары соединены (every — чтобы
+  // несуществующие id удалённых пар не считались за решённые)
+  const solved = solvedBefore || (pairs.length >= 2 && pairs.every((p) => matched.has(p.id)))
+
+  const reportRef = useSyncedRef(onSolvedChange)
+  useEffect(() => {
+    reportRef.current?.(solved)
+  }, [solved, reportRef])
+
+  const tryMatch = (rightId: string) => {
+    if (!selectedLeft || solved) return
+    if (rightId === selectedLeft) {
+      // Верная пара: блокируем зелёным
+      const nextMatched = new Set(matched)
+      nextMatched.add(rightId)
+      setMatched(nextMatched)
+      setSelectedLeft(null)
+      setWrongFlash(null)
+      if (soundOn) sfx.correct()
+      if (nextMatched.size === pairs.length) setSolvedBefore(true)
+    } else {
+      // Неверная пара: красная вспышка на обоих вариантах
+      setWrongFlash({ left: selectedLeft, right: rightId })
+      if (soundOn) sfx.wrong()
+      onWrong?.()
+      if (flashTimer.current) clearTimeout(flashTimer.current)
+      flashTimer.current = setTimeout(() => {
+        setWrongFlash(null)
+        setSelectedLeft(null)
+      }, 700)
+    }
+  }
+
+  if (pairs.length < 2) return null
+
+  const cellCls = (id: string, side: 'left' | 'right') => {
+    const isMatched = matched.has(id)
+    const isWrong = wrongFlash && (side === 'left' ? wrongFlash.left === id : wrongFlash.right === id)
+    const isSelected = side === 'left' && selectedLeft === id
+    if (isWrong) return 'border-red-400 bg-red-500 text-white shadow-md'
+    if (isMatched) return 'border-emerald-300 bg-emerald-50 text-emerald-700'
+    if (isSelected) return 'border-teal-400 bg-teal-500 text-white shadow-md'
+    return 'border-[#EFECE6] bg-white text-gray-800 hover:border-teal-300 hover:bg-[#FAF6EC]/60'
+  }
+
+  return (
+    <div
+      className={`space-y-4 rounded-3xl border-2 bg-white p-4 shadow-sm transition sm:p-5 ${
+        solved ? 'border-teal-300 bg-teal-50/30' : 'border-fuchsia-200'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black uppercase tracking-wider ${
+            solved ? 'bg-teal-100 text-teal-700' : 'bg-fuchsia-100 text-fuchsia-700'
+          }`}
+        >
+          <Link2 className="h-3.5 w-3.5" aria-hidden /> Сопоставление
+        </span>
+        {!solved && (
+          <button
+            type="button"
+            onClick={reshuffle}
+            className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-3 py-1.5 text-xs font-bold text-gray-500 transition hover:bg-gray-200"
+            title="Перемешать правую колонку и начать заново"
+          >
+            <Shuffle className="h-3.5 w-3.5" aria-hidden /> Заново
+          </button>
+        )}
+      </div>
+
+      {block.hint.trim() && !solved && (
+        <div className="rounded-2xl bg-fuchsia-50/60 px-4 py-2.5 text-sm font-black text-fuchsia-900">{block.hint}</div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2 sm:gap-3">
+        {/* Левая колонка: в порядке учителя */}
+        <div className="space-y-2 sm:space-y-3" role="group" aria-label="Левая колонка">
+          {pairs.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => {
+                if (matched.has(p.id) || solved) return
+                setSelectedLeft(p.id)
+                setWrongFlash(null)
+              }}
+              disabled={solved || matched.has(p.id)}
+              aria-pressed={selectedLeft === p.id}
+              className={`flex min-h-14 w-full items-center gap-2 rounded-2xl border-2 px-3 py-2.5 text-left text-[14px] font-bold transition-all duration-150 disabled:cursor-default ${cellCls(p.id, 'left')}`}
+            >
+              <span className="min-w-0 flex-1 break-words">{p.left}</span>
+              {matched.has(p.id) && <Check className="h-4 w-4 shrink-0" aria-hidden />}
+            </button>
+          ))}
+        </div>
+        {/* Правая колонка: перемешана */}
+        <div className="space-y-2 sm:space-y-3" role="group" aria-label="Правая колонка (перемешана)">
+          {shuffledRight.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => tryMatch(p.id)}
+              disabled={solved || matched.has(p.id)}
+              className={`flex min-h-14 w-full items-center gap-2 rounded-2xl border-2 px-3 py-2.5 text-left text-[14px] font-bold transition-all duration-150 disabled:cursor-default ${cellCls(p.id, 'right')}`}
+            >
+              <span className="min-w-0 flex-1 break-words">{p.right}</span>
+              {matched.has(p.id) && <Check className="h-4 w-4 shrink-0" aria-hidden />}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {solved ? (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-3">
+          <Check className="h-5 w-5 shrink-0 text-teal-600" aria-hidden />
+          <div className="text-sm font-black text-teal-900">Все пары соединены верно!</div>
+        </div>
+      ) : (
+        <p className="text-xs font-semibold text-gray-400">
+          Тапни вариант слева, затем его пару справа. Неверная пара мигнёт красным — попробуй другую.
+        </p>
+      )}
+    </div>
+  )
+}
+
 // ── Блок «Бесконечный тренажер»: выбор тем → бесконечный цикл вопросов ─────────
 // Клик по варианту — мгновенная проверка (без «Проверить»/«Далее»), через
 // 0.6–1 с автоматически показывается следующий вопрос; вопросы кончились —
@@ -2272,7 +2634,7 @@ function InfiniteDrillView({ block }: { block: InfiniteDrillBlock; lang: string;
 // решёнными считаются только ПОЛНОСТЬЮ завершённые задания, и после
 // перезагрузки страницы ученик продолжает ровно с того же места.
 
-const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'pronunciation', 'infinite_drill', 'galinki', 'assignment'])
+const INTERACTIVE_PAGE_TYPES = new Set(['quiz', 'word_assembly', 'typing', 'dictation', 'matching', 'pronunciation', 'infinite_drill', 'galinki', 'assignment'])
 
 function paginateLessonBlocks(blocks: LessonBlock[]): LessonBlock[][] {
   const interactiveCount = blocks.filter((b) => INTERACTIVE_PAGE_TYPES.has(b.type)).length
@@ -2305,7 +2667,18 @@ export interface StepProgressBinding {
 
 /** Эмодзи-иконка типа задания (под-тема на странице ученика) */
 function TaskTypeIcon({ type }: { type: LessonBlockType }) {
-  const glyph = type === 'quiz' ? '🎯' : type === 'word_assembly' ? '🧩' : type === 'pronunciation' ? '🎙️' : '⌨️'
+  const glyph =
+    type === 'quiz'
+      ? '🎯'
+      : type === 'word_assembly'
+        ? '🧩'
+        : type === 'dictation'
+          ? '🎧'
+          : type === 'matching'
+            ? '🔗'
+            : type === 'pronunciation'
+              ? '🎙️'
+              : '⌨️'
   return <span aria-hidden>{glyph}</span>
 }
 
@@ -2627,6 +3000,32 @@ export function LessonContentView({
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
               // Слово введено верно — стрик «работы над ошибками» +1
               if (value && (block as TypingBlock).word.trim()) markWordCorrect((block as TypingBlock).word)
+            }}
+            onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'dictation':
+        return (
+          <DictationView
+            key={block.id}
+            block={block as DictationBlock}
+            lang={speechLang}
+            rate={speechRate}
+            initialSolved={Boolean(taskDone[block.id])}
+            onSolvedChange={(value) => {
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+            }}
+            onWrong={() => handleWrong(block)}
+          />
+        )
+      case 'matching':
+        return (
+          <MatchingView
+            key={block.id}
+            block={block as MatchingBlock}
+            initialSolved={Boolean(taskDone[block.id])}
+            onSolvedChange={(value) => {
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
             }}
             onWrong={() => handleWrong(block)}
           />

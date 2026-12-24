@@ -19,6 +19,8 @@ export type LessonBlockType =
   | 'media'
   | 'word_assembly'
   | 'typing'
+  | 'dictation'
+  | 'matching'
   | 'pronunciation'
   | 'infinite_drill'
   | 'galinki'
@@ -341,6 +343,57 @@ export interface DrillItem {
   topic: string
 }
 
+// ── Диктант: слушай и пиши ──────────────────────────────────────────────────
+// Ученик слушает аудио (mp3 автора; без него — синтез речи по text) и пишет
+// то, что услышал. Проверка МЯГКАЯ (запрос: «система не должна быть слишком
+// строгой, чтобы можно было писать оба варианта и i am и i'm»):
+//   • регистр, знаки препинания, лишние пробелы и ё/е не важны;
+//   • сокращения равны полным формам: i'm = i am, don't = do not,
+//     they're = they are… (эталон разворачивается так же, как ответ);
+//   • в слове длиной 5+ букв прощается одна опечатка (расстояние ≤1) —
+//     «hear» vs «hears» не прощается, а «happy» vs «hapy» — прощается.
+export interface DictationBlock extends BlockBase {
+  type: 'dictation'
+  /** Эталонный текст под диктовку (по нему же звучит синтез речи без mp3) */
+  text: string
+  /** mp3 диктовки; пусто — синтез речи по text */
+  audioUrl: string
+  /** Подсказка-спойлер (перевод или описание ситуации: «диалог в кафе») */
+  hint: string
+  /** Картинка-контекст (необязательная) */
+  imageUrl: string
+  /** Язык озвучки TTS (код курса: en|es|…); пусто — язык курса из плеера */
+  lang: string
+  /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
+  penalty?: boolean
+  /** Название под-темы задания в навигации; пусто — метка типа */
+  taskTitle?: string
+}
+
+// ── Сопоставление: соедини пары ───────────────────────────────────────────
+// Две колонки: слева пары в порядке учителя, справа те же варианты ПЕРЕМЕШАНЫ.
+// Ученик тапает вариант слева, затем его пару справа: верная пара блокируется
+// зелёным, неверная — красная вспышка (и очередь штрафных как в других заданиях).
+export interface MatchPair {
+  id: string
+  /** Левая колонка (слово/фраза изучаемого языка, определение…) */
+  left: string
+  /** Правая колонка (перевод/соответствие) */
+  right: string
+}
+
+export interface MatchingBlock extends BlockBase {
+  type: 'matching'
+  /** Пары «левое ↔ правое»; для игры нужно минимум 2 непустые пары */
+  pairs: MatchPair[]
+  /** Подсказка-спойлер (необязательная) */
+  hint: string
+  /** Штрафной блок уровня шага (за ошибку в обычном задании шага) */
+  penalty?: boolean
+  /** Название под-темы задания в навигации; пусто — метка типа */
+  taskTitle?: string
+}
+
 // Слово тренажёра «ГалИНКИ» внутри юнита: снимок слова юнита на момент вставки
 // блока (или после «Собрать слова юнита заново»)
 export interface GalinkiWord {
@@ -415,6 +468,8 @@ export type LessonBlock =
   | MediaLessonBlock
   | WordAssemblyBlock
   | TypingBlock
+  | DictationBlock
+  | MatchingBlock
   | PronunciationBlock
   | InfiniteDrillBlock
   | GalinkiBlock
@@ -422,14 +477,14 @@ export type LessonBlock =
 
 // ── Задания шага (гейты «Дальше», очередь штрафных, серверная валидация) ──────
 
-/** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод/произношение) */
+/** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод/диктант/сопоставление/произношение) */
 export interface InteractiveTaskRef {
   blockId: string
-  type: 'quiz' | 'word_assembly' | 'typing' | 'pronunciation'
+  type: 'quiz' | 'word_assembly' | 'typing' | 'dictation' | 'matching' | 'pronunciation'
   /** Штрафной блок — потребляется за ошибки, не входит в базовый минимум */
   penalty: boolean
   /** id задач, которые должны быть решены (вопросы quiz — по id вопроса;
-   *  сборка/ввод/произношение — id самого блока). Пусто у штрафного quiz без вопросов. */
+   *  сборка/ввод/диктант/сопоставление/произношение — id самого блока). Пусто у штрафного quiz без вопросов. */
   taskIds: string[]
 }
 
@@ -444,6 +499,12 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
       if (b.word.trim()) out.push({ blockId: b.id, type: 'word_assembly', penalty: b.penalty === true, taskIds: [b.id] })
     } else if (b.type === 'typing') {
       if (typingAnswerable(b)) out.push({ blockId: b.id, type: 'typing', penalty: b.penalty === true, taskIds: [b.id] })
+    } else if (b.type === 'dictation') {
+      // Диктант — задание с гейтом: есть эталонный текст — блок решаем
+      if (b.text.trim()) out.push({ blockId: b.id, type: 'dictation', penalty: b.penalty === true, taskIds: [b.id] })
+    } else if (b.type === 'matching') {
+      // Сопоставление — минимум 2 полные пары
+      if (matchingAnswerable(b)) out.push({ blockId: b.id, type: 'matching', penalty: b.penalty === true, taskIds: [b.id] })
     } else if (b.type === 'pronunciation') {
       // Тренажёр произношения — задание с мягкой проверкой: достаточно ввести
       // эталон. Решение — кнопкой «Дальше» после записи/прослушивания себя.
@@ -453,9 +514,12 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
   return out
 }
 
-/** Штрафной блок уровня шага (quiz / word_assembly / typing с флагом penalty) */
+/** Штрафной блок уровня шага (quiz / word_assembly / typing / dictation / matching с флагом penalty) */
 export function isPenaltyLessonBlock(b: LessonBlock): boolean {
-  return (b.type === 'quiz' || b.type === 'word_assembly' || b.type === 'typing') && b.penalty === true
+  return (
+    (b.type === 'quiz' || b.type === 'word_assembly' || b.type === 'typing' || b.type === 'dictation' || b.type === 'matching') &&
+    b.penalty === true
+  )
 }
 
 // ── Под-темы шага: задания, прикреплённые к теории ────────────────────────────
@@ -463,7 +527,7 @@ export function isPenaltyLessonBlock(b: LessonBlock): boolean {
 // они — под-темы шага-теории. В навигации редактора они выводятся вложенно под
 // своим шагом, у каждого задания есть необязательное имя (taskTitle).
 
-const TASK_BLOCK_TYPES: LessonBlockType[] = ['quiz', 'word_assembly', 'typing', 'pronunciation']
+const TASK_BLOCK_TYPES: LessonBlockType[] = ['quiz', 'word_assembly', 'typing', 'dictation', 'matching', 'pronunciation']
 
 /** Решаемое задание (тест / сборка слова / ввод слова) — кандидат в под-темы */
 export function isTaskLessonBlock(b: LessonBlock): boolean {
@@ -546,6 +610,112 @@ export function typingIsCorrect(b: Pick<TypingBlock, 'word' | 'variants'>, input
   const accepted = typingAcceptedAnswers(b)
   const given = answerNorm(input)
   return accepted.length > 0 && given.length > 0 && accepted.includes(given)
+}
+
+// ── Диктант: мягкая сверка «услышал — написал» ────────────────────────────────
+// Сокращения → полные формы (применяются И к эталону, И к ответу ученика,
+// поэтому «i'm» в эталоне = «i am» в ответе и наоборот). Применяем итеративно
+// (после разворота могла появиться новая сокращённая форма — не бывает, но
+// дёшево и надёжно).
+const DICTATION_CONTRACTIONS: [RegExp, string][] = [
+  [/\bcan'?not\b/g, 'can not'],
+  [/\bi'm\b/gi, 'i am'], [/\bi've\b/gi, 'i have'], [/\bi'll\b/gi, 'i will'], [/\bi'd\b/gi, 'i would'],
+  [/\byou're\b/gi, 'you are'], [/\byou've\b/gi, 'you have'], [/\byou'll\b/gi, 'you will'], [/\byou'd\b/gi, 'you would'],
+  [/\bwe're\b/gi, 'we are'], [/\bwe've\b/gi, 'we have'], [/\bwe'll\b/gi, 'we will'], [/\bwe'd\b/gi, 'we would'],
+  [/\bthey're\b/gi, 'they are'], [/\bthey've\b/gi, 'they have'], [/\bthey'll\b/gi, 'they will'], [/\bthey'd\b/gi, 'they would'],
+  [/\blet's\b/gi, 'let us'],
+  [/\bdon't/gi, 'do not'], [/\bdoesn't/gi, 'does not'], [/\bdidn't/gi, 'did not'],
+  [/\bisn't/gi, 'is not'], [/\baren't/gi, 'are not'], [/\bwasn't/gi, 'was not'], [/\bweren't/gi, 'were not'],
+  [/\bwon't/gi, 'will not'], [/\bwouldn't/gi, 'would not'], [/\bshan't/gi, 'shall not'],
+  [/\bcan't/gi, 'can not'], [/\bcouldn't/gi, 'could not'], [/\bshouldn't/gi, 'should not'],
+  [/\bmustn't/gi, 'must not'], [/\bhasn't/gi, 'has not'], [/\bhaven't/gi, 'have not'], [/\bhadn't/gi, 'had not'],
+  [/\bgonna\b/gi, 'going to'], [/\bwanna\b/gi, 'want to'],
+]
+
+// Двусмысленное ’s (he's/she's/it's/that's/what's/who's/there's/here's):
+// может значить и «is», и «has» (he's got = he has got, he's here = he is here).
+// Эталон и ответ разворачиваются в ОБОИХ вариантах — совпадёт любая честная трактовка.
+const AMBIGUOUS_S_RE = /\b(he|she|it|that|what|who|there|here)'s\b/gi
+
+function expandContractions(s: string, sAsHas = false): string {
+  let out = s
+  for (const [re, to] of DICTATION_CONTRACTIONS) out = out.replace(re, to)
+  return out.replace(AMBIGUOUS_S_RE, (_m, p1: string) => `${p1.toLowerCase()} ${sAsHas ? 'has' : 'is'}`)
+}
+
+/** Нормализация диктанта: регистр/пунктуация/пробелы не важны, сокращения развёрнуты */
+function dictationNorm(s: string, sAsHas = false): string {
+  let out = s
+    .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
+    .toLowerCase()
+    .replaceAll('ё', 'е')
+  for (const [re, to] of SYNONYM_TOKEN_RE) out = out.replace(re, to)
+  out = expandContractions(out, sAsHas)
+  // Пунктуация (включая оставшиеся апострофы) → пробел, схлопывание пробелов
+  return out
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Расстояние Левенштейна (для прощения одиночной опечатки в длинном слове) */
+function smallEditDistance(a: string, b: string): number {
+  if (a === b) return 0
+  const m = a.length
+  const n = b.length
+  if (Math.abs(m - n) > 1) return 2
+  let prev = Array.from({ length: n + 1 }, (_, i) => i)
+  for (let i = 1; i <= m; i++) {
+    const cur = [i]
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[n]
+}
+
+/** Точная или мягкая сверка одной пары нормализованных строк */
+function dictationMatchLoose(expected: string, given: string): boolean {
+  if (!expected || !given) return false
+  if (expected === given) return true
+  const expTokens = expected.split(' ')
+  const givenTokens = given.split(' ')
+  if (expTokens.length !== givenTokens.length) return false // пропустил/добавил слово — не то
+  let forgiven = 0
+  for (let i = 0; i < expTokens.length; i++) {
+    if (expTokens[i] === givenTokens[i]) continue
+    // Прощаем ТОЛЬКО одиночную опечатку в длинном слове (и только одну на текст)
+    if (expTokens[i].length >= 5 && givenTokens[i].length >= 5 && smallEditDistance(expTokens[i], givenTokens[i]) <= 1) {
+      forgiven += 1
+      if (forgiven > 1) return false
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+/**
+ * Мягкая проверка диктанта (запрос: «не слишком строго — можно писать и i am, и i'm»):
+ * точное совпадение после нормализации/разворота сокращений — верно; иначе одна
+ * опечатка в слове длиной 5+ букв (Levenshtein ≤ 1, максимум одна во всём тексте)
+ * тоже засчитывается — короткие слова (hear/here) строго, опечатка в длинном — прощена.
+ * Двусмысленное ’s (he's/she's/it's/…) трактуется и как «is», и как «has» — засчитается
+ * любая честная интерпретация («he's got a key» = «he has got a key»). */
+export function dictationIsCorrect(b: Pick<DictationBlock, 'text'>, input: string): boolean {
+  for (const eHas of [false, true]) {
+    for (const gHas of [false, true]) {
+      if (dictationMatchLoose(dictationNorm(b.text, eHas), dictationNorm(input, gHas))) return true
+    }
+  }
+  return false
+}
+
+/** Сопоставление можно решать: минимум 2 пары с обеими непустыми сторонами */
+export function matchingAnswerable(b: Pick<MatchingBlock, 'pairs'>): boolean {
+  const full = b.pairs.filter((p) => p.left.trim() && p.right.trim())
+  return full.length >= 2
 }
 
 // ── Шаги и юнит ────────────────────────────────────────────────────────────────
@@ -635,6 +805,22 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       return { id: newId('blk'), type: 'word_assembly', word: '', hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
     case 'typing':
       return { id: newId('blk'), type: 'typing', word: '', variants: [], hint: '', imageUrl: '', audioUrl: '', taskTitle: '' }
+    case 'dictation':
+      // Язык озвучки подставит редактор (язык курса); фабрика возвращает пусто —
+      // плеер тогда берёт язык курса из своих пропсов
+      return { id: newId('blk'), type: 'dictation', text: '', audioUrl: '', hint: '', imageUrl: '', lang: '', taskTitle: '' }
+    case 'matching':
+      // Две пустые пары для старта: учителю сразу видно структуру «левое ↔ правое»
+      return {
+        id: newId('blk'),
+        type: 'matching',
+        pairs: [
+          { id: newId('mp'), left: '', right: '' },
+          { id: newId('mp'), left: '', right: '' },
+        ],
+        hint: '',
+        taskTitle: '',
+      }
     case 'pronunciation':
       // Дефолтный язык конкретного курса подставит редактор (course.speechLang);
       // фабрика не знает курс — безопасный дефолт en-US, режим «слово»
@@ -866,6 +1052,35 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
         audioUrl: str(b.audioUrl, 2000),
         imageUrl: str(b.imageUrl, 2000),
         mode: b.mode === 'phrase' ? 'phrase' : 'word',
+        taskTitle: str(b.taskTitle, 120),
+      }
+    case 'dictation':
+      return {
+        id,
+        type: 'dictation',
+        text: str(b.text, 1000),
+        audioUrl: str(b.audioUrl, 2000),
+        hint: str(b.hint, 500),
+        imageUrl: str(b.imageUrl, 2000),
+        lang: str(b.lang, 10),
+        penalty: b.penalty === true,
+        taskTitle: str(b.taskTitle, 120),
+      }
+    case 'matching':
+      return {
+        id,
+        type: 'matching',
+        pairs: arr(b.pairs, (p) => {
+          const pair = obj(p)
+          if (!pair) return null
+          return {
+            id: str(pair.id, 60) || newId('mp'),
+            left: str(pair.left, 300),
+            right: str(pair.right, 300),
+          }
+        }),
+        hint: str(b.hint, 500),
+        penalty: b.penalty === true,
         taskTitle: str(b.taskTitle, 120),
       }
     case 'infinite_drill': {
@@ -1343,6 +1558,8 @@ export const LESSON_BLOCK_TYPES: {
   { type: 'pronunciation', title: 'Произношение', desc: 'Послушай эталон — повтори вслух — мягкая проверка записи', icon: '🎙️', color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
   { type: 'word_assembly', title: 'Сборка слова из букв', desc: 'Ученик кликами собирает слово из перемешанных букв', icon: '🧩', color: 'bg-violet-50 text-violet-600 border-violet-200' },
   { type: 'typing', title: 'Ввод слова вручную', desc: 'Ученик печатает слово целиком; можно задать несколько принятых вариантов', icon: '⌨️', color: 'bg-cyan-50 text-cyan-600 border-cyan-200' },
+  { type: 'dictation', title: 'Диктант (слушай и пиши)', desc: 'Ученик слушает аудио и записывает услышанное; мягкая проверка: i am = i’m', icon: '🎧', color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
+  { type: 'matching', title: 'Сопоставление (соедини пары)', desc: 'Две колонки: слева варианты, справа перемешанные — ученик соединяет пары', icon: '🔗', color: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем и бесконечный цикл вопросов со статистикой', icon: '⚡', color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
 ]
 
@@ -1355,6 +1572,8 @@ export const LESSON_BLOCK_LABEL: Record<LessonBlockType, string> = {
   media: 'Медиа',
   word_assembly: 'Сборка слова',
   typing: 'Ввод слова',
+  dictation: 'Диктант',
+  matching: 'Сопоставление',
   pronunciation: 'Произношение',
   infinite_drill: 'Тренажер',
   galinki: 'ГалИНКИ',
