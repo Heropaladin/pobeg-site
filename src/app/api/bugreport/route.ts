@@ -4,17 +4,34 @@ import { ensureBugReportTable, isMissingTableError } from '@/lib/server/db-persi
 import { isAuthorizedGod } from '@/lib/server/god'
 
 // ─── Баг-репорты: быстрая кнопка «🐞» в игре ─────────────────────────────────────
-// POST /api/bugreport  { playerId?, playerName?, message, context?{view,unitTitle,taskTitle,prompt} }
+// POST /api/bugreport  { playerId?, playerName?, message, context?{…}, screenshot? }
 //   — отправка репорта любым игроком (в том числе гостем), контекст прикладывается
-//     автоматически из useBugContext (вкладка/юнит/задание/вопрос).
+//     автоматически из useBugContext (вкладка/юнит/задание/вопрос). Скриншот —
+//     НЕОБЯЗАТЕЛЬНЫЙ data-URL картинки, сжатой на клиенте до ~150 КБ (canvas:
+//     ≤1100px, JPEG) — сервер только проверяет формат/размер и складывает в ту же
+//     строку репорта: удаление репорта удаляет и скриншот, отдельного хранения нет.
 // GET  /api/bugreport — список (только god, заголовки x-god-user/x-god-pass):
-//   новые сверху, ?status=new|fixed|all (по умолчанию все).
+//   новые сверху, ?status=new|fixed|all (по умолчанию все). Скриншоты в список НЕ
+//   входят (только флаг hasScreenshot) — список остаётся лёгким, картинка
+//   подгружается отдельно: GET /api/bugreport/[id]/screenshot.
 //
 // САМОЛЕЧЕНИЕ: если таблицы BugReport в базе ещё нет (деплой уехал раньше
 // `prisma db push`), запрос не падает — таблица создаётся на месте и запрос
 // повторяется. Репорты игроков больше не теряются из-за схемы.
 
 export const dynamic = 'force-dynamic'
+
+// Лимит data-URL скриншота: ~200 КБ base64 ≈ 150 КБ binary — после клиентского
+// сжатия столько и получается; большие картинки клиент не должен присылать вовсе
+const MAX_SCREENSHOT_LEN = 200_000
+
+/** Скриншот репорта: строка data-URL JPEG/PNG/WebP или пусто */
+function normalizeScreenshot(v: unknown): string {
+  const s = typeof v === 'string' ? v : ''
+  if (!s) return ''
+  if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) return '' // чужой/битый формат — молча отбрасываем
+  return s.length <= MAX_SCREENSHOT_LEN ? s : '' // слишком жирный — лучше без скриншота, чем без репорта
+}
 
 function serialize(row: {
   id: string
@@ -25,6 +42,7 @@ function serialize(row: {
   contextUnit: string
   contextTask: string
   contextText: string
+  screenshot: string
   status: string
   createdAt: Date
   fixedAt: Date | null
@@ -40,6 +58,9 @@ function serialize(row: {
       taskTitle: row.contextTask,
       prompt: row.contextText,
     },
+    // Сама картинка не едет в списке — только флаг (список из сотни репортов
+    // с данными тянул бы мегабайты на каждый опрос бейджа)
+    hasScreenshot: Boolean(row.screenshot),
     status: row.status === 'fixed' ? ('fixed' as const) : ('new' as const),
     createdAt: row.createdAt.toISOString(),
     fixedAt: row.fixedAt ? row.fixedAt.toISOString() : null,
@@ -62,6 +83,7 @@ export async function POST(req: NextRequest) {
       contextUnit: String(ctx.unitTitle ?? '').slice(0, 300),
       contextTask: String(ctx.taskTitle ?? '').slice(0, 300),
       contextText: String(ctx.prompt ?? '').slice(0, 600),
+      screenshot: normalizeScreenshot(body.screenshot),
     }
     let report: { id: string }
     try {

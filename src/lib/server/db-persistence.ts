@@ -53,6 +53,8 @@ async function ensureNewTables(): Promise<void> {
   // Баг-репорты (model BugReport) — быстрая кнопка «🐞» в игре. Без этой
   // страховки репорты игроков на проде падали с 500 («table does not exist»),
   // и обратная связь от учеников не доходила до преподавателя вообще.
+  // Скриншот репорта — data-URL в самой строке (удаление репорта удаляет и его);
+  // колонка добивается аддитивно для баз, созданных до появления скриншотов.
   await db.$executeRawUnsafe(`
     CREATE TABLE IF NOT EXISTS "BugReport" (
       "id"          TEXT NOT NULL,
@@ -63,12 +65,16 @@ async function ensureNewTables(): Promise<void> {
       "contextUnit" TEXT NOT NULL DEFAULT '',
       "contextTask" TEXT NOT NULL DEFAULT '',
       "contextText" TEXT NOT NULL DEFAULT '',
+      "screenshot"  TEXT NOT NULL DEFAULT '',
       "status"      TEXT NOT NULL DEFAULT 'new',
       "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "fixedAt"     TIMESTAMP(3),
       CONSTRAINT "BugReport_pkey" PRIMARY KEY ("id")
     )
   `)
+  await db.$executeRawUnsafe(
+    `ALTER TABLE "BugReport" ADD COLUMN IF NOT EXISTS "screenshot" TEXT NOT NULL DEFAULT ''`,
+  )
   await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_status_idx" ON "BugReport"("status")`)
   await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_createdAt_idx" ON "BugReport"("createdAt")`)
 
@@ -131,12 +137,17 @@ export function ensureBugReportTable(): Promise<void> {
           "contextUnit" TEXT NOT NULL DEFAULT '',
           "contextTask" TEXT NOT NULL DEFAULT '',
           "contextText" TEXT NOT NULL DEFAULT '',
+          "screenshot"  TEXT NOT NULL DEFAULT '',
           "status"      TEXT NOT NULL DEFAULT 'new',
           "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
           "fixedAt"     TIMESTAMP(3),
           CONSTRAINT "BugReport_pkey" PRIMARY KEY ("id")
         )
       `)
+      // База, созданная до появления скриншотов: добиваем колонку безболезненно
+      await db.$executeRawUnsafe(
+        `ALTER TABLE "BugReport" ADD COLUMN IF NOT EXISTS "screenshot" TEXT NOT NULL DEFAULT ''`,
+      )
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_status_idx" ON "BugReport"("status")`)
       await db.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "BugReport_createdAt_idx" ON "BugReport"("createdAt")`)
     } catch (e) {

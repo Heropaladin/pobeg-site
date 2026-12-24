@@ -496,6 +496,12 @@ model BugReport {
   contextUnit String   @default("") // юнит, если известен
   contextTask String   @default("") // задание/шаг, если известен
   contextText String   @default("") // текст вопроса/слова, с которым игрок был
+  // Скриншот в виде data-URL («data:image/jpeg;base64,…»): клиент сжимает картинку
+  // до ~150 КБ ещё ДО отправки (canvas: ≤1100px, JPEG 0.72) — сервер не нагружается.
+  // Хранится В САМОЙ строке репорта: удаление репорта удаляет скриншот автоматически,
+  // отдельного бакета/файлов не нужно. В списке отдаётся только флаг hasScreenshot —
+  // саму картинку учитель подгружает отдельно (GET /api/bugreport/[id]/screenshot).
+  screenshot  String   @default("") @map("screenshot")
   status      String   @default("new") // new | fixed
   createdAt   DateTime @default(now())
   fixedAt     DateTime?

@@ -430,16 +430,20 @@ export const api = {
   // ─── Баг-репорты (быстрая кнопка «🐞») ───────────────────────────────────────
 
   // Отправка репорта любым игроком (в том числе гостем): текст + автоконтекст
-  // экрана (вкладка/юнит/задание/вопрос — из useBugContext)
+  // экрана (вкладка/юнит/задание/вопрос — из useBugContext) + опциональный
+  // скриншот-DataURL (клиент сжимает до ~150 КБ: ≤1100px, JPEG 0.72)
   submitBugReport: (data: {
     playerId?: string
     playerName?: string
     message: string
     context?: { view?: string; unitTitle?: string; taskTitle?: string; prompt?: string }
+    screenshot?: string
   }) =>
     json<{ ok: boolean; id: string }>('/api/bugreport', { method: 'POST', body: JSON.stringify(data) }),
 
-  // Список репортов (god, заголовки Li прикладываются сами): новые сверху
+  // Список репортов (god, заголовки Li прикладываются сами): новые сверху.
+  // Скриншоты в списке — только флагом hasScreenshot: поллинг бейджа не таскает
+  // мегабайты картинок; сама картинка — getBugReportScreenshot(id)
   getBugReports: () =>
     json<{
       reports: {
@@ -448,12 +452,17 @@ export const api = {
         playerName: string
         message: string
         context: { view: string; unitTitle: string; taskTitle: string; prompt: string }
+        hasScreenshot: boolean
         status: 'new' | 'fixed'
         createdAt: string
         fixedAt: string | null
       }[]
       newCount: number
     }>(`/api/bugreport?t=${Date.now()}`),
+
+  // Скриншот репорта (god): data-URL по явному запросу
+  getBugReportScreenshot: (id: string) =>
+    json<{ dataUrl: string }>(`/api/bugreport/${encodeURIComponent(id)}/screenshot`),
 
   // Пометить репорт исправленным / вернуть в новые (god)
   setBugReportStatus: (id: string, status: 'new' | 'fixed') =>

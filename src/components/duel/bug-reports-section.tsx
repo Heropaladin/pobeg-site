@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useToast } from '@/hooks/use-toast'
-import { Bug, Check, Loader2, RotateCcw, Trash2 } from 'lucide-react'
+import { Bug, Check, Image as ImageIcon, Loader2, RotateCcw, Trash2 } from 'lucide-react'
 
 interface BugReportItem {
   id: string
@@ -17,6 +17,7 @@ interface BugReportItem {
   playerName: string
   message: string
   context: { view: string; unitTitle: string; taskTitle: string; prompt: string }
+  hasScreenshot: boolean
   status: 'new' | 'fixed'
   createdAt: string
   fixedAt: string | null
@@ -35,6 +36,10 @@ export function BugReportsSection() {
   const [reports, setReports] = useState<BugReportItem[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null) // честная ошибка вместо тихого «пусто»
   const [busyId, setBusyId] = useState<string | null>(null)
+  // Скриншоты: подгружаются ТОЛЬКО по клику (список/поллинг картинки не таскают);
+  // тут хранятся уже загруженные data-URL по id репорта
+  const [shots, setShots] = useState<Record<string, string>>({})
+  const [shotLoadingId, setShotLoadingId] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     api
@@ -75,12 +80,41 @@ export function BugReportsSection() {
     try {
       await api.deleteBugReport(id)
       setReports((cur) => cur?.filter((r) => r.id !== id) ?? cur)
+      // Скриншот хранится В строке репорта — удалился вместе с сообщением
+      setShots((cur) => {
+        if (!(id in cur)) return cur
+        const next = { ...cur }
+        delete next[id]
+        return next
+      })
       window.dispatchEvent(new CustomEvent('galina:bugreports-badge-refresh'))
-      toast({ title: 'Репорт удалён' })
+      toast({ title: 'Репорт удалён (скриншот — тоже)' })
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось удалить репорт', variant: 'destructive' })
     } finally {
       setBusyId(null)
+    }
+  }
+
+  // Показать/спрятать скриншот репорта: подгрузка по требованию (god-заголовки
+  // прикладываются сами), повторный клик — снова прячет
+  const toggleShot = async (id: string) => {
+    if (shots[id]) {
+      setShots((cur) => {
+        const next = { ...cur }
+        delete next[id]
+        return next
+      })
+      return
+    }
+    setShotLoadingId(id)
+    try {
+      const res = await api.getBugReportScreenshot(id)
+      setShots((cur) => ({ ...cur, [id]: res.dataUrl }))
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить скриншот', variant: 'destructive' })
+    } finally {
+      setShotLoadingId(null)
     }
   }
 
@@ -147,6 +181,30 @@ export function BugReportsSection() {
                       {r.context.unitTitle && <div>📦 {r.context.unitTitle}</div>}
                       {r.context.taskTitle && <div>🎯 {r.context.taskTitle}</div>}
                       {r.context.prompt && <div className="truncate">❓ {r.context.prompt}</div>}
+                    </div>
+                  )}
+                  {/* Скриншот: чип-кнопка «показать» → картинка; повторный клик прячет.
+                      Картинка лежит в строке репорта и удаляется вместе с ним */}
+                  {r.hasScreenshot && (
+                    <div className="mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void toggleShot(r.id)}
+                        disabled={shotLoadingId === r.id}
+                        aria-expanded={Boolean(shots[r.id])}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-bold text-gray-500 transition hover:bg-gray-200 disabled:opacity-50"
+                      >
+                        {shotLoadingId === r.id ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : <ImageIcon className="h-3 w-3" aria-hidden />}
+                        {shots[r.id] ? 'Скрыть скриншот' : 'Показать скриншот'}
+                      </button>
+                      {shots[r.id] && (
+                        <img
+                          src={shots[r.id]}
+                          alt="Скриншот баг-репорта"
+                          onClick={() => void toggleShot(r.id)}
+                          className="nice-scroll mt-1.5 max-h-64 w-full max-w-sm cursor-zoom-out overflow-y-auto rounded-xl border border-gray-200 bg-white object-contain"
+                        />
+                      )}
                     </div>
                   )}
                 </div>
