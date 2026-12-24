@@ -351,9 +351,15 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       {/* Ширина в vw (не rem): модалка не «сдувается» при уменьшении масштаба
-          страницы — занимает одну и ту же долю окна при любом зуме (17" ноутбук) */}
-      <DialogContent className="flex max-h-[88vh] w-[min(94vw,1200px)] flex-col overflow-hidden rounded-3xl sm:max-w-[min(94vw,1200px)]">
-        <DialogHeader>
+          страницы — занимает одну и ту же долю окна при любом зуме (17" ноутбук).
+          МОБИЛЬНАЯ ПОЛИТКА СКРОЛЛА (фикс «список не листается» на телефоне):
+          на маленьких экранах скроллится САМА модалка (overflow-y-auto на контенте)
+          — единственный скролл-контейнер работает на iOS Safari гарантированно;
+          внутренние скроллы внутри центрированного fixed-родителя с transform
+          на iOS часто «проглатывают» тач. На sm+ поведение прежнее: модалка
+          фиксированной высоты, список скроллится внутри. */}
+      <DialogContent className="flex max-h-[88vh] w-[min(94vw,1200px)] flex-col overflow-y-auto rounded-3xl supports-[height:100dvh]:max-h-[92dvh] sm:max-w-[min(94vw,1200px)] sm:overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2 text-lg font-black text-gray-900">
             <BookMarked className="h-5 w-5 text-teal-600" aria-hidden />
             Слова курса «{courseName}»
@@ -372,7 +378,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
         ) : (
           <>
             {/* Управление выбором */}
-            <div className="flex flex-wrap items-center gap-2 border-b border-orange-100 pb-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-orange-100 pb-2">
               <Button size="sm" variant="outline" onClick={() => setAll(true)} className="h-7 rounded-full px-3 text-xs font-bold">
                 Выделить все
               </Button>
@@ -405,7 +411,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
             </div>
 
             {/* Быстрый выбор по СТАТУСАМ: пора повторить / проблемные / новые / изученные */}
-            <div className="mt-2 flex flex-wrap items-center gap-1.5" role="group" aria-label="Быстрый выбор по статусу">
+            <div className="mt-2 flex shrink-0 flex-wrap items-center gap-1.5" role="group" aria-label="Быстрый выбор по статусу">
               <span className="text-[11px] font-black uppercase tracking-wide text-gray-400">Статусы:</span>
               {ALL_WORD_STATUSES.map((s) => {
                 const active = isStatusChipActive(s)
@@ -428,7 +434,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
             </div>
 
             {/* Быстрый выбор по УРОВНЯМ: галочка «Ур. 1, 2, 4» выделяет слова этих уровней */}
-            <div className="mt-1.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Выделить по уровню">
+            <div className="mt-1.5 flex shrink-0 flex-wrap items-center gap-1.5" role="group" aria-label="Выделить по уровню">
               <span className="text-[11px] font-black uppercase tracking-wide text-gray-400">Уровни:</span>
               {LEVEL_CHIP_KEYS.map((key) => {
                 const active = isLevelChipActive(key)
@@ -449,8 +455,10 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
               })}
             </div>
 
-            {/* Слова: по юнитам (топикам) или плоско по уровню */}
-            <div className="max-h-[46vh] overflow-y-auto pr-1">
+            {/* Слова: по юнитам (топикам) или плоско по уровню.
+                На телефоне высота естественная — скроллит сама модалка; на sm+
+                список ограничен и скроллится внутри (шапка/кнопки всегда видны) */}
+            <div className="nice-scroll pr-1 sm:min-h-0 sm:max-h-[46vh] sm:flex-1 sm:overflow-y-auto">
               {sortByLevel ? (
                 <ul className="mt-2 space-y-0.5">{levelSorted.map(renderWordRow)}</ul>
               ) : (
@@ -507,7 +515,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
             {/* Низ: скачивание Anki + создание колоды ГалИНКИ в один ряд —
                 компактнее на 17" ноутбуке (пользователь: «кнопки слишком большие,
                 расстояние слишком большое») */}
-            <div className="mt-2 flex flex-col gap-2 border-t border-orange-100 pt-2 sm:flex-row">
+            <div className="mt-2 flex shrink-0 flex-col gap-2 border-t border-orange-100 pt-2 sm:flex-row">
               <Button
                 onClick={download}
                 disabled={checked.size === 0 || downloading}
@@ -540,7 +548,7 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
             </div>
 
             {/* Низ: создать колоду ГалИНКИ (интервальное повторение по времени ответа) */}
-            <div className="mt-2 pb-1">
+            <div className="mt-2 shrink-0 pb-1">
               {galinkiInputOpen ? (
                 <form
                   onSubmit={(e) => {

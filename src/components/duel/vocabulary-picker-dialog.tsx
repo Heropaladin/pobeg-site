@@ -597,9 +597,12 @@ export function VocabularyPickerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] overflow-hidden rounded-3xl border-[#EFECE6] p-0 sm:max-w-lg">
-        <div className="flex max-h-[92vh] flex-col">
-          <DialogHeader className="border-b border-[#EFECE6] px-5 pb-3 pt-5 text-left">
+      {/* Фикс «список не листается на телефоне»: на маленьких экранах скроллится
+          САМА модалка (единый скролл-контейнер — iOS Safari не глотает тач);
+          на sm+ модалка фиксированной высоты, список скроллится внутри */}
+      <DialogContent className="max-h-[92vh] overflow-y-auto rounded-3xl border-[#EFECE6] p-0 supports-[height:100dvh]:max-h-[92dvh] sm:max-w-lg sm:overflow-hidden">
+        <div className="flex flex-col sm:max-h-[92dvh]">
+          <DialogHeader className="shrink-0 border-b border-[#EFECE6] px-5 pb-3 pt-5 text-left">
             <DialogTitle className="flex items-center gap-2 text-lg font-black">
               <BookOpen className="h-5 w-5 text-[#00B49D]" aria-hidden />
               Выбрать из словаря
@@ -617,7 +620,7 @@ export function VocabularyPickerDialog({
 
           {creating || editing ? (
             // ── Форма нового слова / правки существующего прямо в модалке ──
-            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+            <div className="px-5 py-4 sm:min-h-0 sm:flex-1 sm:overflow-y-auto">
               <div className="mb-3 flex items-center justify-between">
                 <span className="text-sm font-black text-gray-800">
                   {editing ? `Правка: ${editing.word}` : 'Новое слово словаря'}
@@ -653,9 +656,9 @@ export function VocabularyPickerDialog({
               />
             </div>
           ) : (
-            <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex flex-col sm:min-h-0 sm:flex-1">
               {/* Поисковая строка */}
-              <div className="relative px-5 pt-4">
+              <div className="relative shrink-0 px-5 pt-4">
                 <Search className="pointer-events-none absolute left-8 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-300" aria-hidden />
                 <Input
                   value={query}
@@ -667,8 +670,9 @@ export function VocabularyPickerDialog({
                 />
               </div>
 
-              {/* Результаты: топики юнитов (без поиска) или плоский список */}
-              <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-3">
+              {/* Результаты: топики юнитов (без поиска) или плоский список.
+                  На телефоне высота естественная — скроллит сама модалка */}
+              <div className="space-y-2 px-5 py-3 sm:min-h-0 sm:flex-1 sm:overflow-y-auto">
                 {words === null ? (
                   <div className="grid place-items-center py-10 text-[#00B49D]">
                     <Loader2 className="h-6 w-6 animate-spin" />
@@ -712,7 +716,7 @@ export function VocabularyPickerDialog({
               </div>
 
               {/* Подвал: создать новое слово + счётчик */}
-              <div className="flex items-center justify-between gap-3 border-t border-[#EFECE6] bg-[#FAF6EC]/50 px-5 py-3">
+              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#EFECE6] bg-[#FAF6EC]/50 px-5 py-3">
                 <span className="text-[11px] text-gray-400">
                   {words === null ? '' : `${words.length} слов в словаре`}
                 </span>
