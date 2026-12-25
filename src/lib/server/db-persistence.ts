@@ -116,6 +116,72 @@ async function ensureNewTables(): Promise<void> {
   await db.$executeRawUnsafe(
     `CREATE INDEX IF NOT EXISTS "HomeworkSubmission_unitId_idx" ON "HomeworkSubmission"("unitId")`,
   )
+
+  // Попытки юнитов + экзамены на языковой уровень (prisma/sql/0003 — то же самое
+  // для ручного применения на проде). Названия таблиц — @@map из schema.prisma.
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "unit_attempts" (
+      "id"         TEXT NOT NULL,
+      "player_id"  TEXT NOT NULL,
+      "unit_id"    TEXT NOT NULL,
+      "correct"    INTEGER NOT NULL DEFAULT 0,
+      "wrong"      INTEGER NOT NULL DEFAULT 0,
+      "percent"    INTEGER NOT NULL DEFAULT 0,
+      "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "unit_attempts_pkey" PRIMARY KEY ("id")
+    )
+  `)
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "unit_attempts_player_id_unit_id_idx" ON "unit_attempts"("player_id", "unit_id")`,
+  )
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "exams" (
+      "id"             TEXT NOT NULL,
+      "language"       TEXT NOT NULL DEFAULT '',
+      "code"           TEXT NOT NULL DEFAULT '',
+      "title"          TEXT NOT NULL DEFAULT '',
+      "description"    TEXT NOT NULL DEFAULT '',
+      "unit_ids"       JSONB NOT NULL DEFAULT '[]',
+      "min_words"      INTEGER NOT NULL DEFAULT 80,
+      "min_word_level" INTEGER NOT NULL DEFAULT 2,
+      "question_ids"   JSONB NOT NULL DEFAULT '[]',
+      "pass_percent"   INTEGER NOT NULL DEFAULT 80,
+      "order"          INTEGER NOT NULL DEFAULT 0,
+      "created_at"     TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "exams_pkey" PRIMARY KEY ("id"),
+      CONSTRAINT "exams_language_code_key" UNIQUE ("language", "code")
+    )
+  `)
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "exam_attempts" (
+      "id"         TEXT NOT NULL,
+      "exam_id"    TEXT NOT NULL,
+      "player_id"  TEXT NOT NULL,
+      "correct"    INTEGER NOT NULL DEFAULT 0,
+      "total"      INTEGER NOT NULL DEFAULT 0,
+      "percent"    INTEGER NOT NULL DEFAULT 0,
+      "passed"     BOOLEAN NOT NULL DEFAULT false,
+      "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "exam_attempts_pkey" PRIMARY KEY ("id")
+    )
+  `)
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "exam_attempts_exam_id_player_id_idx" ON "exam_attempts"("exam_id", "player_id")`,
+  )
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "exam_attempts_player_id_idx" ON "exam_attempts"("player_id")`,
+  )
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "player_language_levels" (
+      "id"         TEXT NOT NULL,
+      "player_id"  TEXT NOT NULL,
+      "language"   TEXT NOT NULL,
+      "level"      TEXT NOT NULL DEFAULT '',
+      "updated_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "player_language_levels_pkey" PRIMARY KEY ("id"),
+      CONSTRAINT "player_language_levels_player_id_language_key" UNIQUE ("player_id", "language")
+    )
+  `)
 }
 
 // ── Самолечение в рантайме: таблица может отсутствовать и ПОСЛЕ старта ──

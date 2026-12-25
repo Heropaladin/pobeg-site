@@ -169,7 +169,7 @@ const BLOCK_PALETTE: {
   { type: 'dictation', title: 'Диктант (слушай и пиши)', desc: 'Ученик слушает аудио и записывает услышанное; мягкая проверка: i am = i’m', icon: <Headphones className="h-4 w-4" />, color: 'bg-emerald-50 text-emerald-600 border-emerald-200' },
   { type: 'matching', title: 'Сопоставление (соедини пары)', desc: 'Две колонки: слева варианты, справа перемешанные — ученик соединяет пары', icon: <Link2 className="h-4 w-4" />, color: 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200' },
   { type: 'infinite_drill', title: 'Бесконечный тренажер', desc: 'Выбор тем, бесконечный цикл вопросов и живая статистика', icon: <Zap className="h-4 w-4" />, color: 'bg-yellow-50 text-yellow-600 border-yellow-200' },
-  { type: 'galinki', title: 'Тренажёр «ГалИНКИ»', desc: 'Карточки SRS со ВСЕМИ словами юнита — снимок берётся сразу при добавлении', icon: <Gamepad2 className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
+  { type: 'galinki', title: 'Тренажёр «ГалИНКИ»', desc: 'SRS-карточки: слова юнита или свои из словаря; цель «5 минут / 30 баллов» — Дальше загорается по цели, тренажёры юнита связаны', icon: <Gamepad2 className="h-4 w-4" />, color: 'bg-teal-50 text-teal-600 border-teal-200' },
   { type: 'assignment', title: 'Домашнее задание', desc: 'Форма «сочинение / перевод текста»: ученик пишет работу и отправляет на проверку', icon: <ClipboardList className="h-4 w-4" />, color: 'bg-fuchsia-50 text-fuchsia-600 border-fuchsia-200' },
 ]
 
@@ -3187,9 +3187,14 @@ function InfiniteDrillBlockBody({ block, onUpdate, speechLang }: BlockBodyProps 
 function GalinkiBlockBody({
   block,
   onUpdate,
+  speechLang,
   unitWords,
   showToast,
 }: BlockBodyProps & { block: GalinkiBlock; unitWords: UnitDetail['words'] }) {
+  // Язык курса для пикера: в модалке показываем только слова этого языка
+  const courseLang = langFromSpeechLang(speechLang)
+  const [pickerOpen, setPickerOpen] = useState(false)
+
   // Актуальные слова юнита (kind=WORD, без фраз-карточек)
   const collectWords = () =>
     unitWords
@@ -3201,6 +3206,39 @@ function GalinkiBlockBody({
     onUpdate({ ...block, words })
     showToast(words.length > 0 ? `Слова юнита собраны: ${words.length}` : 'В юните пока нет слов-строк')
   }
+
+  // Слово из модалки → карточка тренажёра: поля и медиа приезжают из словаря
+  const pickWord = (entry: VocabularyEntryDto) => {
+    if (block.words.some((w) => w.term.trim().toLowerCase() === entry.word.trim().toLowerCase())) return
+    onUpdate({
+      ...block,
+      words: [
+        ...block.words,
+        { id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl },
+      ],
+    })
+  }
+
+  /** Массовый выбор в пикере (топик юнита одним кликом) */
+  const pickManyWords = (entries: VocabularyEntryDto[]) => {
+    const existing = new Set(block.words.map((w) => w.term.trim().toLowerCase()))
+    const fresh = entries.filter((e) => e.word.trim() && !existing.has(e.word.trim().toLowerCase()))
+    if (fresh.length === 0) return
+    onUpdate({
+      ...block,
+      words: [
+        ...block.words,
+        ...fresh.map((entry) => ({ id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl })),
+      ],
+    })
+  }
+
+  const removeWord = (id: string) => onUpdate({ ...block, words: block.words.filter((w) => w.id !== id) })
+
+  // Цель тренажёра: свободный / время / баллы (тренажёры с целью гейтят «Дальше»)
+  const goal = block.goal ?? ''
+  const setGoal = (g: '' | 'time' | 'points') =>
+    onUpdate({ ...block, goal: g, goalMinutes: block.goalMinutes ?? 5, goalPoints: block.goalPoints ?? 30 })
 
   return (
     <div className="space-y-3">
@@ -3216,34 +3254,133 @@ function GalinkiBlockBody({
         />
       </div>
 
+      {/* Цель тренажёра-задания: без цели — свободная тренировка; время/баллы —
+          «Дальше» в уроке загорается, только когда цель достигнута. Ставьте один
+          тренажёр в начало юнита и один в конец — они связаны: проблемные слова
+          (ошибки/мало баллов) во втором показываются чаще. */}
+      <div className="rounded-2xl border border-teal-200 bg-teal-50/50 p-3">
+        <div className="mb-2 text-xs font-bold text-teal-800">Цель тренажёра (ученик идёт дальше, только достигнув её)</div>
+        <div className="inline-flex flex-wrap rounded-xl border border-[#EFECE6] bg-[#FAF6EC] p-1" role="group" aria-label="Цель тренажёра">
+          <button
+            type="button"
+            onClick={() => setGoal('')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${goal === '' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            Без цели
+          </button>
+          <button
+            type="button"
+            onClick={() => setGoal('time')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${goal === 'time' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            ⏱ На время
+          </button>
+          <button
+            type="button"
+            onClick={() => setGoal('points')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${goal === 'points' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            ⚡ На баллы
+          </button>
+        </div>
+        {goal === 'time' && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <label className="text-xs font-bold text-gray-500" htmlFor={`galinki-min-${block.id}`}>
+              Минут тренировки
+            </label>
+            <input
+              id={`galinki-min-${block.id}`}
+              type="number"
+              min={1}
+              max={60}
+              value={block.goalMinutes ?? 5}
+              onChange={(e) => {
+                const n = Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 5)))
+                onUpdate({ ...block, goalMinutes: n })
+              }}
+              className="w-20 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm font-bold text-gray-800 outline-none focus:border-teal-400"
+            />
+            <span className="text-xs font-semibold text-gray-400">по умолчанию 5</span>
+          </div>
+        )}
+        {goal === 'points' && (
+          <div className="mt-2.5 flex items-center gap-2">
+            <label className="text-xs font-bold text-gray-500" htmlFor={`galinki-pts-${block.id}`}>
+              Баллов набрать
+            </label>
+            <input
+              id={`galinki-pts-${block.id}`}
+              type="number"
+              min={5}
+              max={500}
+              step={5}
+              value={block.goalPoints ?? 30}
+              onChange={(e) => {
+                const n = Math.max(5, Math.min(500, Math.round(Number(e.target.value) || 30)))
+                onUpdate({ ...block, goalPoints: n })
+              }}
+              className="w-20 rounded-xl border border-[#EFECE6] bg-white px-3 py-1.5 text-sm font-bold text-gray-800 outline-none focus:border-teal-400"
+            />
+            <span className="text-xs font-semibold text-gray-400">быстрый ответ +3, обычный +2, медленный +1</span>
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-teal-200 bg-teal-50/50 px-3.5 py-2.5">
         <div className="text-xs font-bold text-teal-800">
-          🎴 Слова юнита: <b>{block.words.length}</b> — карточки SRS с таймером, прогресс ученика хранится локально
+          🎴 Слова тренажёра: <b>{block.words.length}</b>
         </div>
-        <button
-          type="button"
-          onClick={refresh}
-          title="Заново снять список слов юнита (после добавления/удаления слов)"
-          className="inline-flex items-center gap-1.5 rounded-full bg-teal-100 px-3 py-1.5 text-xs font-bold text-teal-700 transition hover:bg-teal-500 hover:text-white"
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Собрать слова юнита заново
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPickerOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#00B49D] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#009682]"
+          >
+            <Plus className="h-3.5 w-3.5" /> Выбрать из словаря
+          </button>
+          <button
+            type="button"
+            onClick={refresh}
+            title="Заново снять список слов юнита (после добавления/удаления слов)"
+            className="inline-flex items-center gap-1.5 rounded-full bg-teal-100 px-3 py-1.5 text-xs font-bold text-teal-700 transition hover:bg-teal-500 hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Собрать слова юнита
+          </button>
+        </div>
       </div>
 
       {block.words.length === 0 ? (
         <p className="rounded-2xl border-2 border-dashed border-teal-200 bg-teal-50/30 p-4 text-center text-xs text-gray-500">
-          В юните пока нет слов-строк. Добавьте слова в юнит и нажмите «Собрать слова юнита заново».
+          Слова не выбраны: нажмите «Выбрать из словаря» или «Собрать слова юнита».
         </p>
       ) : (
         <div className="nice-scroll max-h-44 space-y-1 overflow-y-auto rounded-2xl bg-white p-2.5">
           {block.words.map((w) => (
             <div key={w.id} className="flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-sm">
               <span className="min-w-0 truncate font-black text-gray-800">{w.term}</span>
-              <span className="min-w-0 truncate text-right text-xs font-semibold text-gray-400">{w.translation}</span>
+              <span className="min-w-0 flex-1 truncate text-right text-xs font-semibold text-gray-400">{w.translation}</span>
+              <button
+                type="button"
+                onClick={() => removeWord(w.id)}
+                aria-label={`Убрать слово ${w.term}`}
+                title="Убрать слово из тренажёра"
+                className="shrink-0 rounded-full p-1 text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           ))}
         </div>
       )}
+
+      <VocabularyPickerDialog
+        open={pickerOpen}
+        language={courseLang}
+        onOpenChange={(open) => setPickerOpen(open)}
+        pickedWords={block.words.map((w) => w.term)}
+        onPick={pickWord}
+        onPickMany={pickManyWords}
+      />
     </div>
   )
 }

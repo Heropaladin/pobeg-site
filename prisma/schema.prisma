@@ -725,3 +725,76 @@ model MediaFile {
 
   @@map("media_files")
 }
+
+// ─── Попытки прохождения юнита ─────────────────────────────────────────────────
+// Одна запись на завершение урока: сколько ответов верных/неверных и процент.
+// Экран завершения юнита сравнивает с ЛУЧШЕЙ прошлой попыткой: лучше — зелёная
+// подсветка, хуже — красная, поровну — серая.
+model UnitAttempt {
+  id        String   @id @default(cuid())
+  playerId  String   @map("player_id") // PlayerStats.id, без FK (как в UnitProgress)
+  unitId    String   @map("unit_id")
+  correct   Int      @default(0) // верных ответов за попытку
+  wrong     Int      @default(0) // неверных ответов за попытку
+  percent   Int      @default(0) // процент верных (0–100)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([playerId, unitId])
+  @@map("unit_attempts")
+}
+
+// ─── Экзамены на языковой уровень ──────────────────────────────────────────────
+// Лестница уровней языка (pre-A1, A1-, A1, pre-A2 … C2) — src/lib/language-levels.ts.
+// Экзамен привязан к языку и уровню; условия допуска: порог слов уровня
+// minWordLevel+ (minWords шт.) и закрытые обязательные юниты (unitIds).
+// Вопросы — из банков вопросов обязательных юнитов (questionIds). Сдал ≥
+// passPercent% — игроку присваивается уровень языка (PlayerLanguageLevel).
+model Exam {
+  id           String        @id @default(cuid())
+  language     String        @default("") // код языка курса: es|en|ja|…
+  code         String        @default("") // код уровня: PRE_A1 | A1_MINUS | A1 | …
+  title        String        @default("")
+  description  String        @default("")
+  unitIds      Json          @default("[]") // обязательные юниты (допуск: все закрыты)
+  minWords     Int           @default(80) // порог слов в изучении
+  minWordLevel Int           @default(2) // уровень слова, засчитываемого в порог
+  questionIds  Json          @default("[]") // вопросы экзамена (id из банков юнитов)
+  passPercent  Int           @default(80) // порог сдачи, %
+  order        Int           @default(0)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  attempts     ExamAttempt[]
+
+  @@unique([language, code])
+  @@map("exams")
+}
+
+// Попытка экзамена: сколько ответов верных, процент, сдан ли. Лучшая попытка
+// хранится как максимум percent — сравнение с подсветкой на экране результата.
+model ExamAttempt {
+  id        String   @id @default(cuid())
+  examId    String   @map("exam_id")
+  exam      Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
+  playerId  String   @map("player_id") // PlayerStats.id, без FK
+  correct   Int      @default(0)
+  total     Int      @default(0)
+  percent   Int      @default(0)
+  passed    Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([examId, playerId])
+  @@index([playerId])
+  @@map("exam_attempts")
+}
+
+// Языковой уровень игрока — отдельно на каждый изучаемый язык. Присваивается
+// автоматически при сдаче экзамена (уровень только повышается: max из имеющегося).
+model PlayerLanguageLevel {
+  id        String   @id @default(cuid())
+  playerId  String   @map("player_id") // PlayerStats.id, без FK
+  language  String // код языка: es|en|ja|…
+  level     String   @default("") // код уровня: PRE_A1 | A1_MINUS | …
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([playerId, language])
+  @@map("player_language_levels")
+}

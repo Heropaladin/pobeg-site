@@ -38,7 +38,7 @@ import { loadDeckSnapshot, patchDeckSnapshotItem, saveDeckSnapshot, type DeckSna
 import { langLabel, speechLangFor } from '@/lib/langs'
 import { speak } from '@/lib/speech'
 import { Button } from '@/components/ui/button'
-import { ArrowLeft, Eye, EyeOff, Loader2, Volume2, Zap } from 'lucide-react'
+import { ArrowLeft, CheckCircle2, Eye, EyeOff, LayoutGrid, Loader2, Pause, Play, Rows3, Volume2, Zap } from 'lucide-react'
 
 type TrainItem = DeckTrainItemDto
 
@@ -52,6 +52,17 @@ const REVEAL_CORRECT_MS = 600 // вспышка и авто-переход: пр
 const REVEAL_WRONG_MS = 1600 // ошибка/«Не знаю»: время увидеть правильный ответ
 const REVEAL_MEDIA_MS = 2300 // есть картинка/аудио — даём увидеть и услышать
 const TIMER_HIDDEN_KEY = 'galinki.timerHidden' // скрытие панели таймера запоминается между сессиями
+const LAYOUT_KEY = 'galinki.answerLayout' // компоновка ответов: 'grid' — по 2 в строке, 'column' — столбиком
+
+/** Компоновка вариантов ответа: по 2 в строке (сетка, «Не знаю» посредине под ними)
+ *  или столбиком (один ответ — одна строка, «Не знаю» в общем столбце) */
+type AnswerLayout = 'grid' | 'column'
+
+/** «3:24» для цели-времени */
+function mmss(ms: number): string {
+  const total = Math.floor(ms / 1000)
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
 
 /** 1 правильный перевод + 3 случайных дистрактора СТРОГО из слов того же языка */
 function buildOptions(correct: string, pool: { id: string; translation: string }[], seed: number): Option[] {
@@ -161,6 +172,12 @@ export interface GalinkiInlineSource {
   pool?: { id: string; translation: string }[]
 }
 
+/** Цель тренажёра-задания: тренироваться либо value минут, либо набрать value баллов */
+export interface GalinkiGoal {
+  kind: 'time' | 'points'
+  value: number
+}
+
 export function GalinkiTrainer({
   deckId,
   playerId,
@@ -168,6 +185,10 @@ export function GalinkiTrainer({
   inline,
   onWrongWord,
   onCorrectWord,
+  goal,
+  priorityWords,
+  onGoalReached,
+  onAnswerResult,
 }: {
   deckId: string
   playerId: string
@@ -182,6 +203,20 @@ export function GalinkiTrainer({
   onWrongWord?: (word: string, translation: string) => void
   /** Верно отвеченное слово — стрик «работы над ошибками» +1 */
   onCorrectWord?: (word: string) => void
+  /**
+   * Цель тренажёра-задания (блок юнита с goal): набрать value баллов (по скорости
+   * ответа) или провести в тренировке value минут (без учёта паузы). Пока цель
+   * не достигнута, слова циклически возвращаются; по достижении — банер «цель
+   * достигнута», тренироваться можно и дальше.
+   */
+  goal?: GalinkiGoal | null
+  /** Слова, которые нужно показывать чаще (проблемные из связанного тренажёра юнита):
+   * при старте поднимаются в очередь SRS — первые карточки будут именно они */
+  priorityWords?: string[]
+  /** Достигнута цель — загорается «Дальше» страницы (один раз) */
+  onGoalReached?: () => void
+  /** Каждый ответ для сводки тренажёров в конце юнита (rating — оценка скорости) */
+  onAnswerResult?: (correct: boolean, word: string, rating: SrsRating) => void
 }) {
   const [phase, setPhase] = useState<'loading' | 'playing' | 'error'>('loading')
   const [error, setError] = useState('')
@@ -192,6 +227,11 @@ export function GalinkiTrainer({
   const [now, setNow] = useState(() => Date.now())
   const [cardNonce, setCardNonce] = useState(0)
   const [flash, setFlash] = useState<FlashState | null>(null)
+  // ── Цель тренажёра-задания ──
+  // Баллы сессии (по скорости ответа) и активное время тренировки (без паузы)
+  const [sessionPoints, setSessionPoints] = useState(0)
+  const [activeMs, setActiveMs] = useState(0)
+  const [goalDone, setGoalDone] = useState(false)
   // Карточка, на которую только что ответили: держим её на экране всю паузу показа.
   // Без этого оптимистичное обновление сразу делало «current» следующую карточку —
   // вспышка от отвеченной рендерилась поверх следующей (чужой правильный ответ зелёным).
@@ -201,16 +241,34 @@ export function GalinkiTrainer({
   const [elapsed, setElapsed] = useState(0) // мс с показа карточки (шкала таймера)
   // Панель таймера скрыта по желанию игрока (глазик рядом со шкалой, запоминается)
   const [timerHidden, setTimerHidden] = useState(false)
+  // Компоновка вариантов ответа: 'grid' — по 2 в строке (по умолчанию), 'column' — столбиком.
+  // Выбор запоминается между сессиями (localStorage), кнопка — в шапке рядом с паузой.
+  const [answerLayout, setAnswerLayout] = useState<AnswerLayout>('grid')
+  // Пауза: останавливает шкалу времени (ответ не «сгорает»), авто-переход после
+  // вспышки и очередь слов; варианты не кликабельны. Возобновление корректирует
+  // точку отсчёта ответа — пауза не портит оценку скорости.
+  const [paused, setPaused] = useState(false)
   const shownAt = useRef(Date.now())
   const flashTimer = useRef<number | null>(null)
   const timeoutFiredRef = useRef(false)
   const audioCurrentRef = useRef<HTMLAudioElement | null>(null)
+  // Рефы паузы: синхронное зеркало state (интервалы видят актуальное значение),
+  // момент ухода на паузу и точка, до которой был запланирован авто-переход вспышки
+  const pausedRef = useRef(false)
+  const pausedAtRef = useRef<number | null>(null)
+  const flashEndAtRef = useRef<number | null>(null)
+  // Зеркало elapsed для возобновления шкалы с того же места (не с нуля)
+  const elapsedRef = useRef(0)
 
   // ── Загрузка колоды: сервер → IndexedDB; без сети играем из кэша ──
   // Встроенный режим (inline): слова приходят списком от блока юнита, сервер не
   // вызывается вовсе; SRS-поля дополняются из локального снапшота ( IndexedDB),
   // чтобы прогресс слов переживал перезагрузки урока.
   const inlineKey = inline ? inline.items.map((i) => i.id).join(',') : ''
+  // Проблемные слова связанного тренажёра юнита: множим в Set для быстрого поиска;
+  // при загрузке они поднимаются в очередь SRS (показываются первыми и чаще)
+  const priorityKey = (priorityWords ?? []).join(',')
+  const prioritySet = useMemo(() => new Set(priorityWords ?? []), [priorityKey])
   useEffect(() => {
     if (inline) {
       let alive = true
@@ -218,10 +276,15 @@ export function GalinkiTrainer({
         const snap = await loadDeckSnapshot(deckId)
         const byId = new Map((snap?.items ?? []).map((i) => [i.id, i]))
         const now = Date.now()
-        // Слова блока + сохранённые SRS-поля; слова, выпавшие из блока, дропаем
+        // Слова блока + сохранённые SRS-поля; слова, выпавшие из блока, дропаем.
+        // Проблемные слова (ошибки/мало баллов в связанном тренажёре юнита)
+        // поднимаются: srsDue = сейчас — они первые в очереди карточек
         const merged: TrainItem[] = inline.items.map((i) => {
           const old = byId.get(i.id)
-          return old ? { ...i, masteryLevel: old.masteryLevel || 1, levelProgress: old.levelProgress || 0, srsInterval: old.srsInterval || 0, srsDue: old.srsDue || now } : i
+          const base = old
+            ? { ...i, masteryLevel: old.masteryLevel || 1, levelProgress: old.levelProgress || 0, srsInterval: old.srsInterval || 0, srsDue: old.srsDue || now }
+            : i
+          return prioritySet.has(base.word) ? { ...base, srsDue: Math.min(base.srsDue, now) } : base
         })
         if (!alive) return
         setDeckName(inline.name)
@@ -279,18 +342,72 @@ export function GalinkiTrainer({
   }, [deckId, playerId, inlineKey])
 
   // ── Тик 0.5 сек: слова с подошедшим сроком возвращаются в очередь ──
+  // На паузе очередь замораживается: время ожидания слов не тикает.
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 500)
+    const t = window.setInterval(() => {
+      if (!pausedRef.current) setNow(Date.now())
+    }, 500)
     return () => window.clearInterval(t)
   }, [])
 
-  // ── Скрытие панели таймера: читаем сохранённый выбор один раз при старте ──
-  // (в useState-инициализаторе нельзя — SSR/гидратация: localStorage недоступен)
+  // ── Цель «время»: активное время тренировки (тикает раз в секунду, пауза не считается) ──
+  const doneAllNow = items.length > 0 && items.every((i) => i.srsDue > Date.now())
+  useEffect(() => {
+    if (!goal || goal.kind !== 'time' || goalDone) return
+    if (phase !== 'playing') return
+    const t = window.setInterval(() => {
+      if (!pausedRef.current && !doneAllNow) setActiveMs((ms) => ms + 1000)
+    }, 1000)
+    return () => window.clearInterval(t)
+  }, [goal, goalDone, phase, doneAllNow])
+
+  // ── Цель достигнута: сообщаем наверх один раз (страница загорает «Дальше») ──
+  const onGoalReachedRef = useRef(onGoalReached)
+  onGoalReachedRef.current = onGoalReached
+  const goalReachedRef = useRef(false)
+  const goalReached = goal
+    ? goal.kind === 'points'
+      ? sessionPoints >= goal.value
+      : activeMs >= goal.value * 60_000
+    : false
+  useEffect(() => {
+    if (goal && goalReached && !goalReachedRef.current) {
+      goalReachedRef.current = true
+      setGoalDone(true)
+      onGoalReachedRef.current?.()
+    }
+  }, [goal, goalReached])
+
+  // ── Автоцикл слов под цель: все карточки ушли на повтор — слова возвращаются
+  // сразу (SRS-уровни сохраняются), тренировка продолжается, пока цель не набрана ──
+  const recycledRef = useRef(false)
+  useEffect(() => {
+    if (!goal || goalDone || phase !== 'playing') return
+    if (!doneAllNow || flashCard) {
+      recycledRef.current = false
+      return
+    }
+    if (recycledRef.current) return
+    recycledRef.current = true
+    const t = window.setTimeout(() => {
+      const nowMs = Date.now()
+      setItems((prev) => prev.map((i) => ({ ...i, srsDue: Math.min(i.srsDue, nowMs) })))
+      setCardNonce((n) => n + 1)
+    }, 600)
+    return () => window.clearTimeout(t)
+  }, [goal, goalDone, phase, doneAllNow, flashCard])
+
+
+  // ── Скрытие панели таймера + компоновка ответов: читаем сохранённый выбор ──
+  // один раз при старте (в useState-инициализаторе нельзя — SSR/гидратация:
+  // localStorage недоступен)
   useEffect(() => {
     try {
       if (window.localStorage.getItem(TIMER_HIDDEN_KEY) === '1') setTimerHidden(true)
+      const savedLayout = window.localStorage.getItem(LAYOUT_KEY)
+      if (savedLayout === 'grid' || savedLayout === 'column') setAnswerLayout(savedLayout)
     } catch {
-      /* приватный режим — просто показываем таймер */
+      /* приватный режим — просто показываем таймер и сетку */
     }
   }, [])
 
@@ -304,6 +421,52 @@ export function GalinkiTrainer({
       }
       return next
     })
+  }, [])
+
+  /** Переключение компоновки ответов: сетка 2×2 (по 2 в строке) или столбик */
+  const toggleLayout = useCallback(() => {
+    setAnswerLayout((l) => {
+      const next: AnswerLayout = l === 'grid' ? 'column' : 'grid'
+      try {
+        window.localStorage.setItem(LAYOUT_KEY, next)
+      } catch {
+        /* приватный режим — выбор живёт до перезагрузки */
+      }
+      return next
+    })
+  }, [])
+
+  /** Пауза тренировки: замораживает шкалу времени, очередь слов и авто-переход.
+   *  Возобновление сдвигает точку отсчёта ответа — время паузы не портит оценку
+   *  скорости, и досчитывает остаток вспышки, если она была прервана. */
+  const togglePause = useCallback(() => {
+    const next = !pausedRef.current
+    pausedRef.current = next
+    if (next) {
+      // Уходим на паузу: останавливаем авто-переход вспышки (остаток досчитаем позже)
+      pausedAtRef.current = Date.now()
+      if (flashTimer.current) {
+        window.clearTimeout(flashTimer.current)
+        flashTimer.current = null
+      }
+    } else {
+      // Возобновляем: сдвигаем начало отсчёта ответа на длительность паузы,
+      // завершаем прерванную вспышку остатком времени
+      const pausedMs = pausedAtRef.current ? Math.max(0, Date.now() - pausedAtRef.current) : 0
+      pausedAtRef.current = null
+      shownAt.current += pausedMs
+      if (flashEndAtRef.current !== null) {
+        const delay = Math.max(0, flashEndAtRef.current - Date.now())
+        flashEndAtRef.current = Date.now() + delay
+        flashTimer.current = window.setTimeout(() => {
+          flashEndAtRef.current = null
+          setFlash(null)
+          setFlashCard(null)
+          setCardNonce((n) => n + 1)
+        }, delay)
+      }
+    }
+    setPaused(next)
   }, [])
 
   useEffect(
@@ -331,21 +494,12 @@ export function GalinkiTrainer({
   const viewCard = viewCardRaw ? (items.find((i) => i.id === viewCardRaw.id) ?? viewCardRaw) : null
   const viewOptions = flashCard?.options ?? options
 
-  // Начало отсчёта времени ответа — при показе каждой новой карточки
-  // (после того как ушла вспышка предыдущей)
-  useEffect(() => {
-    shownAt.current = Date.now()
-  }, [flashCard, cardNonce])
-
   // ── Единый обработчик ответа: SRS + вспышка + авто-переход ──
   const answerCard = useCallback(
     (rating: SrsRating, info: { chosen: number; timedOut: boolean }) => {
-      if (flash || !current || phase !== 'playing') return
+      if (flash || !current || phase !== 'playing' || pausedRef.current) return
       const correctIndex = options.findIndex((o) => o.correct)
       const correct = info.chosen === correctIndex
-      // Жребий понижения уровня при провале: монета бросается здесь и уезжает на
-      // сервер — оптимистичный показ совпадает с серверной правдой
-      const lapseDrop = rating === 'again' ? Math.random() < 0.5 : undefined
       // Замораживаем отвеченную карточку с её вариантами на паузу показа
       setFlashCard({ item: current, options })
       const updated = applySrs(
@@ -357,7 +511,6 @@ export function GalinkiTrainer({
         },
         rating,
         Date.now(),
-        lapseDrop,
       )
       // Оптимистичное обновление локального состояния + кэш; сервер в фоне —
       // только в обычном режиме колод (встроенный тренажёр юнита живёт локально)
@@ -367,13 +520,16 @@ export function GalinkiTrainer({
       else onCorrectWord?.(current.word)
       if (!inline) {
         api
-          .answerDeckItem(deckId, playerId, current.id, rating, lapseDrop)
+          .answerDeckItem(deckId, playerId, current.id, rating)
           .catch(() => {
             /* фон: сеть моргнула — серверная правда подтянется при следующем запуске */
           })
       }
       setAnswered((a) => a + 1)
       if (rating === 'again') setAgainCount((c) => c + 1)
+      // Цель «баллы»: очки за скорость копятся в сессии; сводка тренажёров юнита
+      setSessionPoints((p) => (rating === 'again' ? p : p + RATING_POINTS[rating]))
+      onAnswerResult?.(rating !== 'again', current.word, rating)
 
       const levelUp = updated.masteryLevel > current.masteryLevel
       const graduated = !isReview(current) && isReview(updated)
@@ -385,7 +541,9 @@ export function GalinkiTrainer({
       const hasMedia = Boolean(current.audioUrl || current.imageUrl)
       if (info.timedOut) return // карточка остаётся на экране до нажатия «Далее»
       const pause = hasMedia ? REVEAL_MEDIA_MS : correct ? REVEAL_CORRECT_MS : REVEAL_WRONG_MS
+      flashEndAtRef.current = Date.now() + pause // если игрок уйдёт на паузу — досчитаем остаток после возобновления
       flashTimer.current = window.setTimeout(() => {
+        flashEndAtRef.current = null
         setFlash(null)
         setFlashCard(null)
         setCardNonce((n) => n + 1)
@@ -397,7 +555,7 @@ export function GalinkiTrainer({
   // «Далее» после истёкшего времени: SRS «Опоздал» уже применён при заморозке —
   // просто убираем вспышку и показываем следующую карточку
   const advanceAfterTimeout = useCallback(() => {
-    if (!flash?.timedOut) return
+    if (!flash?.timedOut || pausedRef.current) return
     setFlash(null)
     setFlashCard(null)
     setCardNonce((n) => n + 1)
@@ -405,7 +563,7 @@ export function GalinkiTrainer({
 
   const clickOption = useCallback(
     (index: number) => {
-      if (flash || !current || phase !== 'playing') return
+      if (flash || !current || phase !== 'playing' || pausedRef.current) return
       const latency = Date.now() - shownAt.current
       const rating = ratingFromLatency(latency, false)
       answerCard(rating, { chosen: index, timedOut: false })
@@ -414,7 +572,7 @@ export function GalinkiTrainer({
   )
 
   const dontKnow = useCallback(() => {
-    if (flash || !current || phase !== 'playing') return
+    if (flash || !current || phase !== 'playing' || pausedRef.current) return
     answerCard('again', { chosen: -1, timedOut: false })
   }, [answerCard, current, flash, phase])
 
@@ -425,30 +583,44 @@ export function GalinkiTrainer({
     answerCard('again', { chosen: -1, timedOut: true })
   }, [answerCard])
 
-  // ── Таймер-шкала: тикает 100 мс, на 30-й секунде засчитывает «Опоздал» ──
+  // Начало отсчёта времени ответа — при показе каждой новой карточки (после того
+  // как ушла вспышка предыдущей). Объявлен ДО эффекта шкалы: на новом карточке
+  // elapsedRef/shownAt сначала сбрасываются, и только потом шкала стартует с нуля
+  // (порядок эффектов важен — оба срабатывают в одном коммите).
   useEffect(() => {
-    if (phase !== 'playing' || flash !== null) return // во время вспышки шкала заморожена
+    elapsedRef.current = 0
+    shownAt.current = Date.now()
+  }, [flashCard, cardNonce])
+
+  // ── Таймер-шкала: тикает 100 мс, на 30-й секунде засчитывает «Опоздал» ──
+  // На паузе шкала замирает: elapsed не растёт, «Опоздал» не сработает.
+  // Возобновление продолжает с того же места: started = «сейчас» − elapsed.
+  useEffect(() => {
+    if (phase !== 'playing' || flash !== null || paused) return // во время вспышки/паузы шкала заморожена
     if (!current) {
       setElapsed(0)
+      elapsedRef.current = 0
       return
     }
     timeoutFiredRef.current = false
-    setElapsed(0)
-    const started = performance.now()
+    setElapsed(elapsedRef.current)
+    const started = performance.now() - elapsedRef.current
     const t = window.setInterval(() => {
       const e = performance.now() - started
       if (e >= TIMEOUT_MS) {
+        elapsedRef.current = TIMEOUT_MS
         setElapsed(TIMEOUT_MS)
         if (!timeoutFiredRef.current) {
           timeoutFiredRef.current = true
           timedOutAnswer()
         }
       } else {
+        elapsedRef.current = e
         setElapsed(e)
       }
     }, 100)
     return () => window.clearInterval(t)
-  }, [phase, flash, current, timedOutAnswer])
+  }, [phase, flash, current, timedOutAnswer, paused])
 
   // ── Медиа в конце раунда: картинка проявляется, слово звучит ──
   useEffect(() => {
@@ -545,9 +717,10 @@ export function GalinkiTrainer({
   const badge = flash ? ratingBadge(flash) : null
 
   return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col px-4 pb-8">
-      {/* Шапка: выход, название, осталось (встроенный режим — без кнопки выхода) */}
-      <header className="mb-3 flex items-center gap-3">
+    <div className="relative mx-auto flex w-full max-w-2xl flex-col px-4 pb-8">
+      {/* Шапка: выход, название, осталось (встроенный режим — без кнопки выхода).
+          Справа — пауза и переключатель компоновки ответов. */}
+      <header className="mb-3 flex items-center gap-2 sm:gap-3">
         {onExit && (
           <Button size="icon" variant="outline" onClick={onExit} aria-label="Выйти из тренировки" className="h-10 w-10 shrink-0 rounded-full">
             <ArrowLeft className="h-4 w-4" />
@@ -559,6 +732,30 @@ export function GalinkiTrainer({
             {language ? langLabel(language) : ''} {remaining > 0 ? `· осталось ${remaining}` : '· всё повторено'}
           </p>
         </div>
+        {/* Пауза: замораживает шкалу времени и очередь слов — можно отойти и продолжиться */}
+        <button
+          type="button"
+          onClick={togglePause}
+          aria-label={paused ? 'Продолжить тренировку' : 'Пауза тренировки'}
+          aria-pressed={paused}
+          title={paused ? 'Продолжить' : 'Пауза (шкала времени остановится)'}
+          className={`grid h-8 w-8 shrink-0 place-items-center rounded-full transition ${
+            paused ? 'bg-amber-100 text-amber-600' : 'bg-[#FAF6EC] text-gray-400 hover:bg-[#F3EDE0] hover:text-gray-600'
+          }`}
+        >
+          {paused ? <Play className="h-4 w-4" aria-hidden /> : <Pause className="h-4 w-4" aria-hidden />}
+        </button>
+        {/* Компоновка ответов: по 2 в строке (сетка) или столбиком (одна строка — один ответ) */}
+        <button
+          type="button"
+          onClick={toggleLayout}
+          aria-label={answerLayout === 'grid' ? 'Переключить на столбик (один ответ в строке)' : 'Переключить на сетку (по 2 в строке)'}
+          aria-pressed={answerLayout === 'column'}
+          title={answerLayout === 'grid' ? 'Сейчас по 2 в строке — переключить на столбик' : 'Сейчас столбиком — переключить на сетку 2×2'}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#FAF6EC] text-gray-400 transition hover:bg-[#F3EDE0] hover:text-gray-600"
+        >
+          {answerLayout === 'grid' ? <LayoutGrid className="h-4 w-4" aria-hidden /> : <Rows3 className="h-4 w-4" aria-hidden />}
+        </button>
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#E6F7F4] text-[#009682]">
           <Zap className="h-4 w-4" aria-hidden />
         </span>
@@ -575,6 +772,42 @@ export function GalinkiTrainer({
           aria-valuemax={100}
         />
       </div>
+
+      {/* Цель тренажёра-задания: набрать баллы или потренироваться время.
+          До достижения — полоска прогресса; после — банер: можно идти дальше,
+          но тренироваться можно и дальше. */}
+      {goal && (
+        <div className="mb-2 flex flex-col items-center gap-1">
+          {goalDone ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-4 py-1.5 text-xs font-black text-emerald-700">
+              <CheckCircle2 className="h-4 w-4" aria-hidden />
+              {goal.kind === 'points'
+                ? `Цель достигнута: ${sessionPoints} из ${goal.value} баллов`
+                : `Цель достигнута: ${mmss(activeMs)} из ${goal.value} мин`}
+              — можно идти дальше
+            </span>
+          ) : (
+            <>
+              <div className="h-2 w-44 overflow-hidden rounded-full bg-gray-200">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round(((goal.kind === 'points' ? sessionPoints : activeMs / 60_000) / goal.value) * 100),
+                    )}%`,
+                  }}
+                />
+              </div>
+              <span className="text-[10px] font-bold text-gray-400">
+                {goal.kind === 'points'
+                  ? `Цель: ${goal.value} баллов · набрано ${sessionPoints}`
+                  : `Цель: ${goal.value} мин · ${mmss(activeMs)}`}
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {done ? (
         // ── Всё повторено ──
@@ -656,12 +889,12 @@ export function GalinkiTrainer({
           {badge && (
             <div className="mb-1 flex flex-wrap items-center justify-center gap-2" aria-live="polite">
               <span className={`rounded-full px-3 py-1 text-xs font-black ${badge.cls}`}>{badge.text}</span>
-              {flash.levelUp && (
+              {flash?.levelUp && (
                 <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-black text-violet-700">
                   Уровень {viewCard.masteryLevel}!
                 </span>
               )}
-              {flash.graduated && (
+              {flash?.graduated && (
                 <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-black text-violet-700">
                   Долгосрочное повторение — через 1 день
                 </span>
@@ -669,8 +902,15 @@ export function GalinkiTrainer({
             </div>
           )}
 
-          {/* 4 варианта ответа (1–4 на клавиатуре) + 5-я кнопка «Не знаю» */}
-          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Варианты перевода">
+          {/* 4 варианта ответа (1–4 на клавиатуре) + 5-я кнопка «Не знаю».
+              Компоновка на выбор игрока: сетка (по 2 в строке, «Не знаю» посредине
+              под сеткой) или столбик (один ответ — одна строка, «Не знаю» в общем
+              столбце). Выбор запоминается между сессиями. */}
+          <div
+            className={`mt-2 grid grid-cols-1 gap-2 ${answerLayout === 'grid' ? 'sm:grid-cols-2' : ''}`}
+            role="group"
+            aria-label="Варианты перевода"
+          >
             {viewOptions.map((o, i) => {
               const isCorrectBtn = flash !== null && i === flash.correctIndex
               const isWrongChosen = flash !== null && flash.reveal === false && i === flash.chosen && !flash.correct
@@ -705,14 +945,18 @@ export function GalinkiTrainer({
 
             {/* 5-я кнопка ответа: «Не знаю» — правильный ответ показывается сразу,
                 баллы не начисляются (прогресс слова — как у провала: быстрый повтор
-                через 30 секунд, чтобы слово вернулось и запомнилось) */}
+                через 30 секунд, чтобы слово вернулось и запомнилось).
+                В сетке (по 2 в строке) — ПОСРЕДИНЕ под сеткой, шириной в одну колонку;
+                в столбике — во всю ширину, как остальные ответы. */}
             <button
               type="button"
               onClick={dontKnow}
               disabled={flash !== null}
               aria-label="Не знаю — показать ответ (без баллов)"
               title="Показать ответ (без баллов) — слово вернётся через 30 секунд"
-              className={`col-span-full flex min-h-14 items-center gap-2 rounded-2xl border-2 border-dashed px-4 py-3 text-left text-[15px] font-bold transition-all duration-150 ${
+              className={`col-span-full mx-auto flex min-h-14 w-full items-center gap-2 rounded-2xl border-2 border-dashed px-4 py-3 text-left text-[15px] font-bold transition-all duration-150 ${
+                answerLayout === 'grid' ? 'max-w-[calc(50%-0.25rem)]' : ''
+              } ${
                 flash !== null
                   ? 'border-transparent bg-white text-gray-300 opacity-40'
                   : 'border-gray-200 bg-white text-gray-500 hover:border-rose-300 hover:bg-rose-50/60 hover:text-rose-500'
@@ -762,6 +1006,28 @@ export function GalinkiTrainer({
       {/* Аудио текущего и следующего слова: preload="auto" — прозвучит без задержек в конце раунда */}
       <audio ref={audioCurrentRef} src={viewCard?.audioUrl || undefined} preload="auto" className="hidden" aria-hidden />
       <audio src={nextPreload?.audioUrl || undefined} preload="auto" className="hidden" aria-hidden />
+
+      {/* Оверлей паузы: закрывает весь тренажёр — ответы не кликабельны,
+          шкала заморожена, время паузы не учитывается в оценке скорости */}
+      {paused && (
+        <div className="absolute inset-0 z-30 grid place-items-center rounded-3xl bg-white/80 backdrop-blur-sm" role="dialog" aria-label="Пауза">
+          <div className="flex flex-col items-center gap-4">
+            <span className="grid h-16 w-16 place-items-center rounded-full bg-amber-100 text-amber-600" aria-hidden>
+              <Pause className="h-7 w-7" />
+            </span>
+            <p className="text-xl font-black text-gray-900">Пауза</p>
+            <p className="max-w-xs text-center text-xs font-semibold leading-snug text-gray-500">
+              Тренажёр заморожен: таймер стоит, слово не сгорит. Продолжайте, когда будете готовы
+            </p>
+            <Button
+              onClick={togglePause}
+              className="h-12 min-w-44 rounded-full bg-[#00B49D] px-8 font-black text-white hover:bg-[#009682]"
+            >
+              <Play className="mr-2 h-4 w-4" aria-hidden /> Продолжить
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

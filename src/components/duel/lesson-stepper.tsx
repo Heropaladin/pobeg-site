@@ -2618,6 +2618,23 @@ export function LessonStepper({
   const [current, setCurrent] = useState(initial.current)
   const [completed, setCompleted] = useState<number[]>(initial.completed)
   const [quizResults, setQuizResults] = useState<Record<number, { correct: number; total: number }>>({})
+  // ── Сводка тренажёров «ГалИНКИ» (порядка «на первом столько правильных, на втором столько») ──
+  const [trainerResults, setTrainerResults] = useState<Record<string, { id: string; title: string; correct: number; wrong: number }>>({})
+  const handleTrainerAnswer = useCallback((b: { id: string; title: string }, correct: boolean) => {
+    setTrainerResults((prev) => {
+      const cur = prev[b.id] ?? { id: b.id, title: b.title, correct: 0, wrong: 0 }
+      return { ...prev, [b.id]: { ...cur, title: b.title, correct: cur.correct + (correct ? 1 : 0), wrong: cur.wrong + (correct ? 0 : 1) } }
+    })
+  }, [])
+  // ── Статистика попытки юнита: результат + лучшая прошлая попытка (для подсветки) ──
+  const [attemptStats, setAttemptStats] = useState<{ attempt: { correct: number; wrong: number; percent: number }; prevBest: { correct: number; wrong: number; percent: number } | null } | null>(null)
+  // Зеркало quizResults для finishLesson (замыкание не устаревает — бипки и попытка
+  // сохраняются с актуальными результатами всех тестов юнита). Синхронизация в
+  // эффекте: на момент завершения урока все результаты тестов уже внутри.
+  const quizResultsRef = useRef(quizResults)
+  useEffect(() => {
+    quizResultsRef.current = quizResults
+  }, [quizResults])
 
   // ── Детальный прогресс урока на сервере (перезагрузка не сбрасывает задания) ──
   // Сервер — источник правды: грузим ДО рендера урока, чтобы шаги восстановились
@@ -2725,6 +2742,26 @@ export function LessonStepper({
         }
         // Прогресс юнита: урок полностью пройден (для меню юнитов)
         void api.saveUnitProgress({ playerId: p.id, unitId: unit.id, completed: true }).catch(() => undefined)
+        // ── Статистика попытки: сумма результатов всех проверок юнита (тесты,
+        // тест слов, тест-блоки). Тренажёры «ГалИНКИ» считаются отдельно —
+        // они показываются в сводке тренажёров и не смешиваются с ответами.
+        let runCorrect = 0
+        let runWrong = 0
+        for (const r of Object.values(quizResultsRef.current)) {
+          runCorrect += r.correct
+          runWrong += Math.max(0, r.total - r.correct)
+        }
+        if (runCorrect + runWrong > 0) {
+          void api
+            .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong })
+            .then((att) => {
+              setAttemptStats({
+                attempt: { correct: att.attempt.correct, wrong: att.attempt.wrong ?? 0, percent: att.attempt.percent },
+                prevBest: att.prevBest ? { correct: att.prevBest.correct, wrong: att.prevBest.wrong ?? 0, percent: att.prevBest.percent } : null,
+              })
+            })
+            .catch(() => undefined)
+        }
         return api
           .recordStudyDay({ ...dayPayload, name: p.name, avatar: p.avatar })
           .then((res2) => {
@@ -2964,6 +3001,62 @@ export function LessonStepper({
                 .join(' · ')}
             </div>
           )}
+
+          {/* ── Статистика попытки: правильно/неправильно/процент + прошлая лучшая.
+              Подсветка против прошлой лучшей попытки: лучше — зелёный,
+              хуже — красный, поровну — серый; первой попытке — нейтральный ── */}
+          {attemptStats && (() => {
+            const prev = attemptStats.prevBest
+            const cmp = (now: number, before?: number) =>
+              before === undefined ? 'text-gray-800' : now > before ? 'text-emerald-600' : now < before ? 'text-rose-600' : 'text-gray-400'
+            return (
+              <div className="mx-auto mt-4 max-w-md rounded-3xl border border-[#EFECE6] bg-[#FAF6EC]/60 p-4">
+                <div className="text-sm font-black text-gray-700">Статистика попытки</div>
+                <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                  <div>
+                    <div className={`text-2xl font-black ${cmp(attemptStats.attempt.correct, prev?.correct)}`}>{attemptStats.attempt.correct}</div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-gray-400">правильно</div>
+                  </div>
+                  <div>
+                    <div className={`text-2xl font-black ${cmp(attemptStats.attempt.wrong, prev?.wrong)}`}>{attemptStats.attempt.wrong}</div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-gray-400">неправильно</div>
+                  </div>
+                  <div>
+                    <div className={`text-2xl font-black ${cmp(attemptStats.attempt.percent, prev?.percent)}`}>{attemptStats.attempt.percent}%</div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-gray-400">верных ответов</div>
+                  </div>
+                </div>
+                <p className="mt-2 text-[11px] font-semibold leading-snug text-gray-400">
+                  {prev ? (
+                    <>
+                      Прошлая лучшая попытка: правильно {prev.correct}, неправильно {prev.wrong}, {prev.percent}%.{' '}
+                      <span className="text-emerald-500">Зелёный — лучше</span> · <span className="text-rose-500">красный — хуже</span> · <span>серый — поровну</span>
+                    </>
+                  ) : (
+                    'Это ваша первая попытка — следующий результат сравним с этим.'
+                  )}
+                </p>
+              </div>
+            )
+          })()}
+
+          {/* ── Сводка тренажёров «ГалИНКИ» юнита: на первом столько правильных, на втором столько ── */}
+          {Object.keys(trainerResults).length > 0 && (
+            <div className="mx-auto mt-3 max-w-md rounded-3xl border border-amber-200 bg-amber-50/70 p-4 text-left">
+              <div className="text-sm font-black text-amber-800">🎴 Тренажёры юнита</div>
+              <div className="mt-1.5 space-y-1">
+                {Object.values(trainerResults).map((t) => (
+                  <div key={t.id} className="flex items-center justify-between gap-3 text-sm font-bold text-gray-700">
+                    <span className="min-w-0 truncate">«{t.title}»</span>
+                    <span className="shrink-0">
+                      правильно <span className="text-emerald-600">{t.correct}</span> · ошибок <span className="text-rose-500">{t.wrong}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {bunAwarded && (
             <div className="mx-auto mt-4 max-w-sm rounded-3xl border-2 border-orange-300 bg-orange-50 p-4">
               <img
@@ -3045,6 +3138,8 @@ export function LessonStepper({
                     stepId: step.id,
                     persist: (data: StoredStepProgress) => persistStep(step.id, data),
                   }}
+                  // Ответы в тренажёрах «ГалИНКИ»: сводка на экране завершения юнита
+                  onTrainerAnswer={handleTrainerAnswer}
                   onComplete={() => {
                     markCompleted(current)
                     window.scrollTo({ top: 0, behavior: 'smooth' })

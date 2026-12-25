@@ -8,7 +8,7 @@ import { applyPoints, punishLapse, type SrsFields, type SrsRating } from '@/lib/
 // Точки входа:
 //   ensureWordStudied   — слово скормлено лягушке: появляется в прогрессе (серый → изучается)
 //   creditWordRepeat    — верный повтор в «Побеге»: +1 балл (уровень растёт по порогам)
-//   punishWordMistake   — ошибка в «Побеге»: ошибка учтена, шанс 50% уронить уровень
+//   punishWordMistake   — ошибка в «Побеге»: очки в ноль, при нуле уровень −1 (и 6 очков)
 //   mirrorTrainerAnswer — ответ в тренажёре «ГалИНКИ»: SRS-поля колоды зеркалятся в прогресс
 //   progressMapFor      — карта прогресса по списку слов (для словаря курса)
 //
@@ -129,13 +129,8 @@ export async function creditWordRepeat(playerId: string, lang: string, word: str
   }
 }
 
-/** Ошибка в «Побеге»: ошибка учтена, шанс 50% уронить уровень (lapseDrop — заранее брошенный жребий). */
-export async function punishWordMistake(
-  playerId: string,
-  lang: string,
-  word: string,
-  lapseDrop?: boolean,
-): Promise<void> {
+/** Ошибка в «Побеге»: детерминированный провал — очки в ноль, а ошибка при нуле роняет уровень. */
+export async function punishWordMistake(playerId: string, lang: string, word: string): Promise<void> {
   try {
     const vocabularyId = await resolveVocabularyId(lang, word)
     if (!vocabularyId) return
@@ -143,7 +138,7 @@ export async function punishWordMistake(
       .findUnique({ where: { playerId_vocabularyId: { playerId, vocabularyId } } })
       .catch(() => null)
     if (!row) return // ещё не изучалось (прогресса нет) — ронять нечего
-    const next = punishLapse(fieldsOf(row), lapseDrop)
+    const next = punishLapse(fieldsOf(row))
     await writeProgress(playerId, vocabularyId, next, { mistake: true, source: 'frog' })
   } catch {
     // прогресс не критичен для повтора

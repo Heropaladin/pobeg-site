@@ -33,6 +33,7 @@ import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
 import { WordsDeckDialog } from './words-deck-dialog'
 import { WordMistakesDialog } from './word-mistakes-dialog'
+import { ExamsView } from './exams-view'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { langFromSpeechLang } from '@/lib/langs'
@@ -85,7 +86,40 @@ interface UnitProgressInfo {
   wordsDone: string[]
 }
 
+/** Переключатель под-вкладок «Обучения»: курсы с юнитами и экзамены на уровень языка */
+function StudyTabSwitcher({ tab, onChange }: { tab: 'courses' | 'exams'; onChange: (t: 'courses' | 'exams') => void }) {
+  const tabs: { id: 'courses' | 'exams'; label: string; icon: '📘' | '🎓' }[] = [
+    { id: 'courses', label: 'Курсы', icon: '📘' },
+    { id: 'exams', label: 'Экзамены', icon: '🎓' },
+  ]
+  return (
+    <div className="mx-auto flex w-full max-w-xs rounded-full bg-white p-1 shadow-sm" role="tablist" aria-label="Курсы или экзамены">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={tab === t.id}
+          onClick={() => onChange(t.id)}
+          className={`flex-1 rounded-full px-4 py-2 text-sm font-black transition ${
+            tab === t.id ? 'bg-teal-500 text-white shadow' : 'text-gray-500 hover:text-gray-700'
+          }`}
+        >
+          <span className="mr-1" aria-hidden>
+            {t.icon}
+          </span>
+          {t.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPractice }: StudyViewProps) {
+  // ── Под-вкладка «Обучения»: «Курсы» (юниты) или «Экзамены» (уровни языка).
+  // Клик по юниту/курсу всегда возвращает на «Курсы» — переключение не мешает
+  // существующей навигации.
+  const [studyTab, setStudyTab] = useState<'courses' | 'exams'>('courses')
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [courseDialogOpen, setCourseDialogOpen] = useState(false)
@@ -265,7 +299,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     return <div className="mx-auto max-w-md px-4 py-10 text-center font-semibold text-red-500">{loadError}</div>
   }
 
-  // ─── Страница юнита рендерится отдельно (unit-view) ───
+  // ─── Страница юнита рендерится отдельно (unit-view) — всегда на вкладке «Курсы» ───
   if (courseId && unitId) {
     return (
       <UnitPageWrapper
@@ -281,6 +315,25 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     )
   }
 
+  // ─── Вкладка «Экзамены» — уровни языка (компонент экзаменов) ───
+  if (studyTab === 'exams' && !courseId) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 pb-6">
+        <div className="mb-4 flex items-center justify-center gap-3">
+          <GameLogo size={56} className="rounded-2xl shadow-md" />
+          <div>
+            <h1 className="text-2xl font-black leading-tight text-gray-900">Битва за булочки Галлины</h1>
+            <p className="text-sm text-gray-500">Обучение · экзамены на языковой уровень</p>
+          </div>
+        </div>
+        <StudyTabSwitcher tab={studyTab} onChange={setStudyTab} />
+        <div className="mt-4">
+          <ExamsView playerId={playerId} isGod={isGod} />
+        </div>
+      </div>
+    )
+  }
+
   // ─── Список курсов ───
   if (!courseId) {
     return (
@@ -292,7 +345,8 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
             <p className="text-sm text-gray-500">Обучение · выберите курс: урок, затем практика</p>
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <StudyTabSwitcher tab={studyTab} onChange={setStudyTab} />
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {courses!.map((c) => {
             const questions = c.units.reduce((acc, u) => acc + u.questionsCount, 0)
             return (

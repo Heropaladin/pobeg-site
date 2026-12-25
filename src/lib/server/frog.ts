@@ -2366,7 +2366,7 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
     const nextPoolJson = nextPool.map((w) => ({ ru: w.ru, en: w.en, day: w.day, c: w.c ?? 0, w: w.w ?? 0, streak: w.streak ?? 0, due: w.due ?? current.dayNumber })) as unknown as Prisma.InputJsonValue
 
     if (!correct) {
-      // Единый прогресс слова: ошибка учтена, шанс 50% уронить уровень
+      // Единый прогресс слова: детерминированный провал (очки в ноль / уровень −1)
       void punishWordMistake(params.playerId, current.lang, presented.en)
       // Ошибка: повтор НЕ засчитан — даём ДРУГОЕ слово (ошибочное исключаем из
       // выбора, если есть альтернативы; вернётся уже сегодня позже или завтра)

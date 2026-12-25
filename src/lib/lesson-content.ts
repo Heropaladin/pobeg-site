@@ -405,14 +405,25 @@ export interface GalinkiWord {
   audioUrl: string
 }
 
-// Тренажёр «ГалИНКИ» как блок юнита: при добавлении учителем в юнит блок
-// НАПОЛНЯЕТСЯ всеми словами ЭТОГО юнита (kind=WORD). В уроке — полноценный
-// SRS-тренажёр с таймером (прогресс хранится локально по id блока), ошибённые
-// слова уходят в «Работу над ошибками»
+// Тренажёр «ГалИНКИ» как блок юнита: учитель выбирает слова (по умолчанию — все
+// слова юнита, можно править пикером словаря). В уроке — полноценный
+// SRS-тренажёр с таймером (прогресс хранится локально по id юнита), ошибённые
+// слова уходят в «Работу над ошибками».
+// ЦЕЛЬ (goal): тренажёр-задание в начале/конце юнита — ученик может идти дальше,
+// только когда набрал goalPoints баллов (по скорости ответа) или провёл в
+// тренировке goalMinutes минут. Все тренажёры с целью ОДНОГО юнита связаны:
+// общий SRS-прогресс слов + проблемные слова (ошибки/малые баллы) показываются
+// чаще (см. src/lib/galinki-goal.ts). '' — свободный тренажёр без цели.
 export interface GalinkiBlock extends BlockBase {
   type: 'galinki'
   title: string
   words: GalinkiWord[]
+  /** Цель тренажёра: '' — свободный (без гейта), 'time' — минуты, 'points' — баллы */
+  goal?: '' | 'time' | 'points'
+  /** Минут тренировки для goal='time' (по умолчанию 5) */
+  goalMinutes?: number
+  /** Баллов набрать для goal='points' (по умолчанию 30) */
+  goalPoints?: number
 }
 
 // Домашнее задание (форма-заготовка): сочинение или перевод текста. Учитель
@@ -480,7 +491,7 @@ export type LessonBlock =
 /** Решаемое задание внутри блока: вопросы quiz или сам блок (сборка/ввод/диктант/сопоставление/произношение) */
 export interface InteractiveTaskRef {
   blockId: string
-  type: 'quiz' | 'word_assembly' | 'typing' | 'dictation' | 'matching' | 'pronunciation'
+  type: 'quiz' | 'word_assembly' | 'typing' | 'dictation' | 'matching' | 'pronunciation' | 'galinki_goal'
   /** Штрафной блок — потребляется за ошибки, не входит в базовый минимум */
   penalty: boolean
   /** id задач, которые должны быть решены (вопросы quiz — по id вопроса;
@@ -509,6 +520,14 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
       // Тренажёр произношения — задание с мягкой проверкой: достаточно ввести
       // эталон. Решение — кнопкой «Дальше» после записи/прослушивания себя.
       if (b.targetText.trim()) out.push({ blockId: b.id, type: 'pronunciation', penalty: false, taskIds: [b.id] })
+    } else if (b.type === 'galinki') {
+      // Тренажёр «ГалИНКИ» с ЦЕЛЬЮ (время/баллы) — задание с гейтом: «Дальше»
+      // загорается, когда цель набрана (продолжить тренировку можно и дальше).
+      // Свободный тренажёр (без цели) гейтом не является.
+      const hasWords = b.words.some((w) => w.term.trim() && w.translation.trim())
+      if ((b.goal === 'time' || b.goal === 'points') && hasWords) {
+        out.push({ blockId: b.id, type: 'galinki_goal', penalty: false, taskIds: [b.id] })
+      }
     }
   }
   return out
@@ -846,8 +865,10 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
       }
     case 'galinki':
       // Слова заполняются редактором сразу при вставке (снимок слов юнита):
-      // фабрика не знает юнит — возвращает пустой список, наполнение в редакторе
-      return { id: newId('blk'), type: 'galinki', title: '', words: [] }
+      // фабрика не знает юнит — возвращает пустой список, наполнение в редакторе.
+      // Новый блок по умолчанию — тренажёр-задание на 30 баллов (цель правится
+      // в редакторе); goal='' — свободный тренажёр без гейта
+      return { id: newId('blk'), type: 'galinki', title: '', words: [], goal: 'points', goalPoints: 30, goalMinutes: 5 }
     case 'assignment':
       return { id: newId('blk'), type: 'assignment', kind: 'translation', title: '', instructions: '' }
   }
@@ -1104,7 +1125,12 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
       })
       return { id, type: 'infinite_drill', title: str(b.title, 300), items }
     }
-    case 'galinki':
+    case 'galinki': {
+      const goal = b.goal === 'time' || b.goal === 'points' ? b.goal : ''
+      const clampInt = (v: unknown, min: number, max: number, fallback: number) => {
+        const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : fallback
+        return Math.min(max, Math.max(min, n))
+      }
       return {
         id,
         type: 'galinki',
@@ -1121,7 +1147,11 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
             audioUrl: str(word.audioUrl, 2000),
           }
         }),
+        goal,
+        goalMinutes: clampInt(b.goalMinutes, 1, 60, 5),
+        goalPoints: clampInt(b.goalPoints, 5, 500, 30),
       }
+    }
     case 'assignment':
       return {
         id,

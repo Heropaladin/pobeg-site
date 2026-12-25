@@ -2,10 +2,13 @@
 
 // ─── Блоки урока: «Тренажёр ГалИНКИ» и «Задание» (домашнее задание) ──────────────
 // Оба блока живут в Unit.content JSONB (модель src/lib/lesson-content.ts):
-//   • galinki — полноценный SRS-тренажёр «ГалИНКИ» со словами ЮНИТА: учитель
-//     вставляет блок в урок, редактор сразу снимает список слов юнита; в уроке
-//     тренажёр работает локально (прогресс SRS в IndexedDB), ошибённые слова
-//     уходят в «Работу над ошибками».
+//   • galinki — полноценный SRS-тренажёр «ГалИНКИ» со словами ЮНИТА (учитель
+//     может править список пикером словаря): свободный (без цели) или
+//     тренажёр-задание с целью «время/баллы». Тренажёры с целью одного юнита
+//     СВЯЗАНЫ: общий SRS-прогресс слов (один снапшот IndexedDB) и общая
+//     статистика проблем (src/lib/galinki-goal.ts) — во втором тренажёре
+//     проблемные слова показываются чаще. Цель достигнута → «Дальше» страницы
+//     загорается, тренироваться можно и дальше.
 //   • assignment — форма-заготовка (сочинение или перевод текста): ученик пишет
 //     работу и жмёт «Отправить на проверку» — она уезжает в папку «Домашка»
 //     преподавателя (аккаунт Li); после проверки на этой же странице появляется
@@ -20,7 +23,9 @@ import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
 import { refreshHomeworkBadge } from '@/lib/homework-badge'
 import { sanitizeRichHtml } from '@/lib/rich-text'
-import { GalinkiTrainer, type GalinkiInlineSource } from './galinki-trainer'
+import { galinkiPriorityWords, recordGalinkiAnswer } from '@/lib/galinki-goal'
+import type { SrsRating } from '@/lib/srs'
+import { GalinkiTrainer, type GalinkiGoal, type GalinkiInlineSource } from './galinki-trainer'
 import type { AssignmentBlock, GalinkiBlock } from '@/lib/lesson-content'
 import type { DeckTrainItemDto } from '@/lib/api'
 
@@ -30,14 +35,28 @@ export function GalinkiBlockView({
   block,
   lang,
   unitMeta,
+  onSolvedChange,
+  onTrainerAnswer,
 }: {
   block: GalinkiBlock
   lang: string
   unitMeta?: { id: string; title: string }
+  /** Цель достигнута (только у тренажёра-задания) — страница загорает «Дальше» */
+  onSolvedChange?: (solved: boolean) => void
+  /** Каждый ответ — для сводки тренажёров в конце юнита */
+  onTrainerAnswer?: (block: { id: string; title: string }, correct: boolean) => void
 }) {
   const playerId = usePlayer((s) => s.profile.id)
   const addWordMistake = usePlayer((s) => s.addWordMistake)
   const markWordCorrect = usePlayer((s) => s.markWordCorrect)
+
+  const goal: GalinkiGoal | null =
+    block.goal === 'time'
+      ? { kind: 'time', value: block.goalMinutes ?? 5 }
+      : block.goal === 'points'
+        ? { kind: 'points', value: block.goalPoints ?? 30 }
+        : null
+  const isGoalTrainer = goal !== null
 
   // Слова блока → карточки тренажёра (выводим из данных, без эффекта/state).
   // Пересоздание объекта inline не перезапускает загрузку: тренажёр ключуется
@@ -65,6 +84,26 @@ export function GalinkiBlockView({
     }
   }, [block.words, block.title, lang])
 
+  // Проблемные слова юнита по общей статистике goal-тренажёров: читается ОДИН раз
+  // при монтировании тренажёра (useState-инициализатор) — статистика растёт во
+  // время сессии, но приоритет фиксируется на старте, иначе загрузка слов
+  // перезапускалась бы на каждом ответе и сбрасывала прогресс
+  const unitIdKey = unitMeta?.id ?? 'x'
+  const [priorityWords] = useState<string[]>(() =>
+    isGoalTrainer ? galinkiPriorityWords(unitIdKey, block.words.filter((w) => w.term.trim()).map((w) => w.term)) : [],
+  )
+
+  // Каждый ответ: в общую статистику юнита (связка тренажёров) + наверх для сводки
+  const handleAnswer = useCallback(
+    (correct: boolean, word: string, rating: SrsRating) => {
+      recordGalinkiAnswer(unitIdKey, word, rating)
+      onTrainerAnswer?.({ id: block.id, title: block.title.trim() || 'Тренажёр «ГалИНКИ»' }, correct)
+    },
+    [unitIdKey, block.id, block.title, onTrainerAnswer],
+  )
+
+  const handleGoalReached = useCallback(() => onSolvedChange?.(true), [onSolvedChange])
+
   if (!inline) {
     return (
       <div className="rounded-2xl border-2 border-dashed border-amber-200 bg-amber-50/40 p-4 text-center text-sm text-gray-500">
@@ -72,6 +111,11 @@ export function GalinkiBlockView({
       </div>
     )
   }
+
+  // Тренажёры-задания (с целью) одного юнита делят ОДИН снапшот SRS: слова,
+  // с которыми были проблемы в первом тренажёре, приходят во второй уже
+  // «проблемными» (ниже уровень — чаще возвращаются).
+  const deckId = isGoalTrainer ? `unit-galinki-goal:${unitIdKey}` : `unit-galinki:${unitIdKey}:${block.id}`
 
   return (
     <div className="overflow-hidden rounded-3xl border border-amber-200/80 bg-gradient-to-b from-amber-50/70 to-white shadow-sm">
@@ -81,14 +125,21 @@ export function GalinkiBlockView({
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-black text-amber-900">{block.title.trim() || 'Тренажёр «ГалИНКИ»'}</div>
-          <div className="text-[11px] font-semibold text-amber-700/70">{inline.items.length} слов юнита · SRS с таймером</div>
+          <div className="text-[11px] font-semibold text-amber-700/70">
+            {inline.items.length} слов · SRS с таймером
+            {goal ? (goal.kind === 'points' ? ` · цель: ${goal.value} баллов` : ` · цель: ${goal.value} мин`) : ''}
+          </div>
         </div>
         <BookOpenCheck className="h-4 w-4 shrink-0 text-amber-600/60" aria-hidden />
       </div>
       <GalinkiTrainer
-        deckId={`unit-galinki:${unitMeta?.id ?? 'x'}:${block.id}`}
+        deckId={deckId}
         playerId={playerId}
         inline={inline}
+        goal={goal}
+        priorityWords={priorityWords}
+        onGoalReached={handleGoalReached}
+        onAnswerResult={handleAnswer}
         // Ошибка в тренажёре — та же «работа над ошибками», что и в тесте слов;
         // верный ответ поднимает стрик исправления
         onWrongWord={(word, translation) => {
@@ -99,7 +150,7 @@ export function GalinkiBlockView({
             unitTitle: unitMeta?.title,
           })
         }}
-        onCardCorrect={(word) => {
+        onCorrectWord={(word) => {
           if (word.trim()) markWordCorrect(word)
         }}
       />

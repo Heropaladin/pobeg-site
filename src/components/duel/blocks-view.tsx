@@ -2705,6 +2705,7 @@ export function LessonContentView({
   onWrong,
   progress,
   unitMeta,
+  onTrainerAnswer,
 }: {
   blocks: LessonBlock[]
   speechLang: string
@@ -2715,6 +2716,8 @@ export function LessonContentView({
   progress?: StepProgressBinding
   /** Юнит-владелец шага: ошибки заданий уходят в «Работу над ошибками» с его id */
   unitMeta?: { id: string; title: string }
+  /** Ответ в тренажёре «ГалИНКИ» — для сводки тренажёров в конце юнита */
+  onTrainerAnswer?: (block: { id: string; title: string }, correct: boolean) => void
 }) {
   const addWordMistake = usePlayer((s) => s.addWordMistake)
   const markWordCorrect = usePlayer((s) => s.markWordCorrect)
@@ -3045,7 +3048,19 @@ export function LessonContentView({
       case 'infinite_drill':
         return <InfiniteDrillView key={block.id} block={block as InfiniteDrillBlock} lang={speechLang} rate={speechRate} />
       case 'galinki':
-        return <GalinkiBlockView key={block.id} block={block as GalinkiBlock} lang={speechLang} unitMeta={unitMeta} />
+        return (
+          <GalinkiBlockView
+            key={block.id}
+            block={block as GalinkiBlock}
+            lang={speechLang}
+            unitMeta={unitMeta}
+            // Тренажёр-задание (с целью): цель достигнута — страница решена
+            onSolvedChange={(value) => {
+              setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
+            }}
+            onTrainerAnswer={onTrainerAnswer}
+          />
+        )
       case 'assignment':
         return <AssignmentBlockView key={block.id} block={block as AssignmentBlock} unitMeta={unitMeta} />
       default:
@@ -3191,6 +3206,8 @@ export function StepBlocksView(props: {
   progress?: StepProgressBinding
   /** Юнит-владелец шага: ошибки заданий уходят в «Работу над ошибками» */
   unitMeta?: { id: string; title: string }
+  /** Ответ в тренажёре «ГалИНКИ» — для сводки тренажёров в конце юнита */
+  onTrainerAnswer?: (block: { id: string; title: string }, correct: boolean) => void
 }) {
   const isGemini =
     Boolean(props.body) &&
@@ -3208,6 +3225,7 @@ export function StepBlocksView(props: {
         onWrong={props.onWrong}
         progress={props.progress}
         unitMeta={props.unitMeta}
+        onTrainerAnswer={props.onTrainerAnswer}
       />
     )
   }

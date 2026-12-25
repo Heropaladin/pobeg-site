@@ -105,6 +105,81 @@ export interface DeckTrainItemDto {
   imageUrl: string
 }
 
+// ─── Экзамены на языковой уровень + попытки юнитов ─────────────────────────────
+// Лестница уровней — src/lib/language-levels.ts (pre-A1, A1-, A1 … C2).
+export interface ExamAdmissionDto {
+  wordsKnown: number
+  minWords: number
+  minWordLevel: number
+  units: { id: string; title: string; done: boolean }[]
+  missingUnits: string[]
+  eligible: boolean
+  passedAlready: boolean
+  myLevel: string
+  myLevelLabel: string
+}
+
+export interface ExamDto {
+  id: string
+  language: string
+  code: string
+  title: string
+  description: string
+  unitIdList: string[]
+  minWords: number
+  minWordLevel: number
+  questionCount: number
+  passPercent: number
+  order: number
+  admission: ExamAdmissionDto
+}
+
+export interface LanguageLevelDefDto {
+  code: string
+  label: string
+}
+
+export interface ExamQuestionDto {
+  id: string
+  type: string
+  topic: string
+  prompt: string
+  options: string[] | null
+  correctAnswer: string
+  explanation: string
+  audioText: string
+  audioUrl: string
+  imageUrl: string
+}
+
+// Результат попытки (юнит или экзамен): правильно/неправильно/процент.
+// prevBest — лучшая ПРОШЛАЯ попытка (для подсветки лучше/хуже/поровну).
+export interface AttemptResultDto {
+  id: string
+  correct: number
+  wrong?: number
+  total?: number
+  percent: number
+  passed?: boolean
+  createdAt: string
+}
+
+export interface PrevBestDto {
+  correct: number
+  wrong?: number
+  total?: number
+  percent: number
+  passed?: boolean
+}
+
+export interface LanguageStatsDto {
+  levels: { language: string; level: string; label: string }[]
+  languages: {
+    language: string
+    counts: { 1: number; 2: number; 3: number; 4: number; 5: number; review: number; total: number }
+  }[]
+}
+
 // ─── Домашние задания: работа ученика + ревью преподавателя ──────────────────────
 // История в ОДНОЙ записи: текст ученика (studentText) + правки/комментарий/
 // оценка учителя (reviewHtml/reviewComment/grade) показываются на одной странице.
@@ -352,19 +427,11 @@ export const api = {
     ),
 
   // Ответ на карточку: rating уже посчитан клиентом из времени ответа
-  // (ratingFromLatency). lapseDrop — жребий понижения уровня при провале (клиент
-  // бросает монету и присылает её, чтобы оптимистичный показ совпал с БД).
-  // Уходит фоном (fire-and-forget) — серверная правда.
-  answerDeckItem: (
-    deckId: string,
-    playerId: string,
-    itemId: string,
-    rating: 'again' | 'hard' | 'good' | 'easy',
-    lapseDrop?: boolean,
-  ) =>
+  // (ratingFromLatency). Уходит фоном (fire-and-forget) — серверная правда.
+  answerDeckItem: (deckId: string, playerId: string, itemId: string, rating: 'again' | 'hard' | 'good' | 'easy') =>
     json<{ item: SrsItemDto }>(`/api/decks/${encodeURIComponent(deckId)}/answer`, {
       method: 'POST',
-      body: JSON.stringify({ playerId, itemId, rating, lapseDrop }),
+      body: JSON.stringify({ playerId, itemId, rating }),
     }),
 
   // Payload тренировки одним запросом: карточки + SRS + пул дистракторов языка
@@ -711,6 +778,59 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
+
+  // ─── Попытка юнита (статистика на экране завершения + прошлая лучшая) ────
+  saveUnitAttempt: (data: { playerId: string; unitId: string; correct: number; wrong: number }) =>
+    json<{ attempt: import('./api').AttemptResultDto; prevBest: import('./api').PrevBestDto | null }>(
+      '/api/player/unit-attempt',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
+  // ─── Экзамены на языковой уровень ─────────────────────────────────────────
+  listExams: (playerId: string, language?: string) =>
+    json<{ exams: import('./api').ExamDto[]; levels: import('./api').LanguageLevelDefDto[] }>(
+      `/api/exams?playerId=${encodeURIComponent(playerId)}${language ? `&language=${encodeURIComponent(language)}` : ''}`,
+    ),
+
+  getExam: (examId: string, playerId: string) =>
+    json<{ exam: import('./api').ExamDto; questions: import('./api').ExamQuestionDto[] }>(
+      `/api/exams/${encodeURIComponent(examId)}?playerId=${encodeURIComponent(playerId)}`,
+    ),
+
+  createExam: (data: {
+    language: string
+    code: string
+    title?: string
+    description?: string
+    unitIds?: string[]
+    minWords?: number
+    minWordLevel?: number
+    questionIds?: string[]
+    passPercent?: number
+  }) =>
+    json<{ ok: boolean; exam: { id: string } }>('/api/exams', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  deleteExam: (examId: string) =>
+    json<{ ok: boolean }>(`/api/exams/${encodeURIComponent(examId)}`, { method: 'DELETE' }),
+
+  submitExamAttempt: (examId: string, data: { playerId: string; correct: number; total: number }) =>
+    json<{
+      attempt: import('./api').AttemptResultDto
+      prevBest: import('./api').PrevBestDto | null
+      levelAwarded: { code: string; label: string } | null
+      passPercent: number
+    }>(`/api/exams/${encodeURIComponent(examId)}/attempt`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Языковая статистика игрока: уровни по языкам + слова по уровням SRS (для профиля)
+  getLanguageStats: (playerId: string) =>
+    json<import('./api').LanguageStatsDto>(`/api/player/language-stats?playerId=${encodeURIComponent(playerId)}`),
+
 
   // ─── Похожие вопросы для пенальти (ошибка → +5 похожих) ──────────────────
 

@@ -7,10 +7,15 @@
 //   Уровень 1 (30 сек) → 2 (5 мин) → 3 (30 мин) → 4 (2 часа) → 5 (12 часов)
 //   → долгосрочное повторение (1 день → 3 → 7 → 16 дней…).
 //   Легко: +3 очка, множитель интервала 1.5 · Нормально: +2, ×1.0 ·
-//   Трудно: +1, ×0.8 · Опоздал/«Не знаю»: прогресс уровня в 0, шанс 50%
-//   уронить уровень (но не ниже 1) и быстрая перепроверка через 30 секунд.
-//   Набрал порог очков уровня (10/15/20/25) → уровень +1, прогресс в 0.
-//   «Легко» не перескакивает уровни — только копит очки и удлиняет интервал.
+//   Трудно: +1, ×0.8 · Опоздал/«Не знаю»: ошибка без жребия и случайностей:
+//   — на каждом уровне нужно набрать ровно 10 очков (LEVEL_POINTS);
+//   — первая ошибка СБРАСЫВАЕТ набранные очки слова в 0, уровень сохраняется;
+//   — ошибка ПРИ НУЛЕ очков роняет уровень на 1 (не ниже 1), и на упавшем
+//     уровне сразу даётся 6 очков: был «Уровень 3 · 0 очков» → стал
+//     «Уровень 2 · 6 очков»;
+//   — быстрая перепроверка через 30 секунд.
+//   Набрал 10 очков → уровень +1, прогресс в 0. «Легко» не перескакивает
+//   уровни — только копит очки и удлиняет интервал.
 //
 // Файл изоморфный: используется и на клиенте (тренажёр, оптимистичные
 // обновления), и на сервере (/api/decks/[id]/answer — серверная правда).
@@ -26,8 +31,13 @@ export const RATING_INTERVAL_FACTOR: Record<Exclude<SrsRating, 'again'>, number>
 
 export const MAX_LEVEL = 5
 
-/** Очки, нужные для перехода с уровня N (у 5-го — для выпуска в долгосрочное повторение) */
-export const LEVEL_POINTS: Record<number, number> = { 1: 10, 2: 15, 3: 20, 4: 25, 5: 25 }
+/** Очки, нужные для перехода с уровня N — на КАЖДОМ уровне ровно 10 (у 5-го — для выпуска в долгосрочное повторение) */
+export const LEVEL_POINTS: Record<number, number> = { 1: 10, 2: 10, 3: 10, 4: 10, 5: 10 }
+
+/** Очки, с которых игрок продолжает упавший уровень: ошибка при нуле очков
+ *  роняет уровень на 1, и на новом уровне сразу даётся 6 очков
+ *  (был «Уровень 3 · 0 очков» → стал «Уровень 2 · 6 очков»). */
+export const LAPSE_DROP_POINTS = 6
 
 /** Базовые интервалы уровней, секунды: 30 с / 5 мин / 30 мин / 2 ч / 12 ч */
 export const LEVEL_INTERVALS_SEC: Record<number, number> = { 1: 30, 2: 300, 3: 1800, 4: 7200, 5: 43200 }
@@ -85,18 +95,20 @@ function nextReviewIntervalSec(currentSec: number): number {
 /**
  * Применяет оценку к карточке, возвращает новые SRS-поля.
  * Чистая функция — одинаковый результат на клиенте и сервере.
- * @param lapseDrop жребий понижения уровня при провале: клиент кидает монету
- * сам и присылает её на сервер — чтобы оптимистичный показ совпал с правдой БД
- * (false = остаться на уровне, true = уронить на 1; undefined — случайный шанс 50%).
+ * Ошибка («Не знаю»/опоздание) детерминирована, без жребия:
+ * — если на слове были очки — они сбрасываются в 0, уровень сохраняется;
+ * — если очков уже не было — уровень падает на 1 (не ниже 1), и на упавшем
+ *   уровне сразу даётся LAPSE_DROP_POINTS очков.
  */
-export function applySrs(item: SrsFields, rating: SrsRating, nowMs: number, lapseDrop?: boolean): SrsFields {
-  // ── Провал: прогресс уровня в ноль, 50% уронить уровень, быстрая перепроверка ──
+export function applySrs(item: SrsFields, rating: SrsRating, nowMs: number): SrsFields {
+  // ── Провал: сброс очков (первая ошибка) или падение уровня (ошибка при нуле) ──
   if (rating === 'again') {
-    const drop = lapseDrop ?? Math.random() < 0.5
-    const level = drop && item.masteryLevel > 1 ? item.masteryLevel - 1 : item.masteryLevel
+    const atZero = item.levelProgress <= 0
+    const dropped = atZero && item.masteryLevel > 1
+    const level = dropped ? item.masteryLevel - 1 : item.masteryLevel
     return {
       masteryLevel: level,
-      levelProgress: 0,
+      levelProgress: dropped ? LAPSE_DROP_POINTS : 0,
       srsInterval: LEVEL_INTERVALS_SEC[level] ?? LEVEL_INTERVALS_SEC[1],
       srsDue: nowMs + RELEARN_DELAY_SEC * SEC_MS,
     }
@@ -164,10 +176,10 @@ export function applyPoints(item: SrsFields, points: number, nowMs: number): Srs
 
 /**
  * Провал вне тренажёра (ошибка повтора в «Побеге»): как applySrs('again') —
- * прогресс в ноль, шанс 50% уронить уровень, быстрая перепроверка через 30 секунд.
+ * очки в ноль (или уровень −1 и 6 очков при нуле), перепроверка через 30 секунд.
  */
-export function punishLapse(item: SrsFields, lapseDrop?: boolean): SrsFields {
-  return applySrs(item, 'again', Date.now(), lapseDrop)
+export function punishLapse(item: SrsFields): SrsFields {
+  return applySrs(item, 'again', Date.now())
 }
 
 /** Прогресс уровня для полоски: { набрано, нужно } (null — режим «Повторение», полоска не нужна) */

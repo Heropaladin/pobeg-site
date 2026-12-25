@@ -16,12 +16,13 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import { api } from '@/lib/api'
+import { api, type LanguageStatsDto } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
+import { langLabel } from '@/lib/langs'
 import { frogStageOf } from '@/lib/frog'
 import type { FrogSummary } from '@/lib/frog'
 import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
@@ -32,7 +33,7 @@ import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { GodEditPanel } from './god-panel'
 import { useToast } from '@/hooks/use-toast'
-import { BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, History, Loader2, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
+import { Award, BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, GraduationCap, History, Loader2, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -143,7 +144,24 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const [rivalry, setRivalry] = useState<RivalrySummary | null>(null)
   // Прогресс по курсам: сколько юнитов пройдено в каждом (графы учебного прогресса)
   const [unitsProgress, setUnitsProgress] = useState<UnitsProgress | null>(null)
+  // Языковая статистика: уровни языка (сданные экзамены) + слова по уровням SRS
+  // (сводка «слов уровня 1 — 10, слов уровня 2 — 5 …», для профиля)
+  const [langStats, setLangStats] = useState<LanguageStatsDto | null>(null)
   const profileId = profile.id
+  useEffect(() => {
+    let alive = true
+    api
+      .getLanguageStats(profileId)
+      .then((res) => {
+        if (alive) setLangStats(res)
+      })
+      .catch(() => {
+        if (alive) setLangStats({ levels: [], languages: [] })
+      })
+    return () => {
+      alive = false
+    }
+  }, [profileId])
 
   useEffect(() => {
     if (!mounted) return
@@ -474,6 +492,51 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
       </div>
+
+      {/* Языковые уровни (сданные экзамены) + сводка слов по уровням мастерства:
+          не просто «слов выучено», а «слов уровня 1 — 10, уровня 2 — 5 …» */}
+      <section className="mt-5" aria-label="Языковые уровни и слова">
+        <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
+          <GraduationCap className="h-5 w-5 text-teal-500" /> Языковые уровни
+        </h2>
+        {langStats === null ? (
+          <div className="rounded-2xl border border-teal-100 bg-white p-4 text-center text-sm font-bold text-gray-400">Загрузка…</div>
+        ) : (
+          <div className="space-y-2">
+            {langStats.levels.length === 0 && langStats.languages.every((l) => l.counts.total === 0) && (
+              <div className="rounded-2xl border border-dashed border-teal-200 bg-teal-50/30 p-4 text-center text-sm text-gray-500">
+                Уровней пока нет: сдайте первый экзамен во вкладке «Обучение → Экзамены».
+              </div>
+            )}
+            {langStats.levels.map((l) => (
+              <div key={l.language} className="flex items-center justify-between rounded-2xl bg-violet-50 px-4 py-3 text-sm font-black text-violet-800">
+                <span className="flex items-center gap-1.5">
+                  <Award className="h-4 w-4" aria-hidden /> {langLabel(l.language)}
+                </span>
+                <span className="rounded-full bg-violet-600 px-3 py-1 text-white">уровень: {l.label}</span>
+              </div>
+            ))}
+            {langStats.languages
+              .filter((l) => l.counts.total > 0)
+              .map((l) => (
+                <div key={l.language} className="rounded-2xl border border-orange-100 bg-white px-4 py-3">
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span className="min-w-0 truncate font-bold text-gray-800">🔤 {langLabel(l.language)} — слова по уровням</span>
+                    <span className="shrink-0 font-black text-teal-600">{l.counts.total}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                    <span className="rounded-full bg-sky-50 px-2 py-0.5 text-sky-600">уровень 1 — {l.counts[1]}</span>
+                    <span className="rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">уровень 2 — {l.counts[2]}</span>
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-600">уровень 3 — {l.counts[3]}</span>
+                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-600">уровень 4 — {l.counts[4]}</span>
+                    <span className="rounded-full bg-orange-50 px-2 py-0.5 text-orange-600">уровень 5 — {l.counts[5]}</span>
+                    {l.counts.review > 0 && <span className="rounded-full bg-violet-50 px-2 py-0.5 text-violet-600">повторение — {l.counts.review}</span>}
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
+      </section>
 
       {/* Прогресс по лягушкам («Побег от Оли»): у игрока НЕСКОЛЬКО лягушек —
           по одной на язык (эмодзи/цвет иконки + флаг языка) */}

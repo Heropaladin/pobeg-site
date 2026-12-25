@@ -4,14 +4,13 @@ import { applySrs, type SrsRating } from '@/lib/srs'
 import { mirrorTrainerAnswer } from '@/lib/server/word-progress'
 
 // ─── ГалИНКИ: ответ на карточку (SRS) ────────────────────────────────────────────
-// POST /api/decks/[id]/answer { playerId, itemId, rating, lapseDrop? }
+// POST /api/decks/[id]/answer { playerId, itemId, rating }
 // rating: 'again' | 'hard' | 'good' | 'easy' — клиент считает его из времени ответа
 // (см. ratingFromLatency в src/lib/srs.ts) и присылает готовым: сервер не знает,
 // была ли нажата «Не знаю». Оценка применяется тем же алгоритмом applySrs, что и
 // на клиенте (оптимистично), но серверная запись — правда: тренажёр сверится с ней
 // при следующем запуске. Запрос уходит фоном (fire-and-forget).
-// lapseDrop — жребий понижения уровня при провале: монету бросает клиент и присылает
-// сюда, чтобы оптимистичный показ («уровень упал / остался») совпал с записью БД.
+// Провал детерминирован (без жребия): очки в ноль, ошибка при нуле роняет уровень.
 
 const RATINGS: SrsRating[] = ['again', 'hard', 'good', 'easy']
 
@@ -21,7 +20,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const playerId = String(body.playerId ?? '').trim()
     const itemId = String(body.itemId ?? '').trim()
     const rating = String(body.rating ?? '').trim() as SrsRating
-    const lapseDrop = typeof body.lapseDrop === 'boolean' ? body.lapseDrop : undefined
     const { id } = await params
     if (!playerId) return NextResponse.json({ error: 'Укажите playerId' }, { status: 400 })
     if (!itemId) return NextResponse.json({ error: 'Укажите itemId' }, { status: 400 })
@@ -42,7 +40,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       },
       rating,
       Date.now(),
-      lapseDrop,
     )
 
     const saved = await db.deckItem.update({
