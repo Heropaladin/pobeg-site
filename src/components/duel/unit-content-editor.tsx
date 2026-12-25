@@ -3207,33 +3207,32 @@ function GalinkiBlockBody({
     showToast(words.length > 0 ? `Слова юнита собраны: ${words.length}` : 'В юните пока нет слов-строк')
   }
 
-  // Слово из модалки → карточка тренажёра: поля и медиа приезжают из словаря
+  // Слово из модалки → карточка тренажёра: поля и медиа приезжают из словаря.
+  // Функциональный апдейтер: быстрые клики подряд не затирают друг друга
   const pickWord = (entry: VocabularyEntryDto) => {
-    if (block.words.some((w) => w.term.trim().toLowerCase() === entry.word.trim().toLowerCase())) return
-    onUpdate({
-      ...block,
-      words: [
-        ...block.words,
-        { id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl },
-      ],
+    onUpdate((prev) => {
+      const gb = prev as GalinkiBlock
+      if (gb.words.some((w) => w.term.trim().toLowerCase() === entry.word.trim().toLowerCase())) return prev
+      return { ...gb, words: [...gb.words, { id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl }] } as LessonBlock
     })
   }
 
   /** Массовый выбор в пикере (топик юнита одним кликом) */
   const pickManyWords = (entries: VocabularyEntryDto[]) => {
-    const existing = new Set(block.words.map((w) => w.term.trim().toLowerCase()))
-    const fresh = entries.filter((e) => e.word.trim() && !existing.has(e.word.trim().toLowerCase()))
-    if (fresh.length === 0) return
-    onUpdate({
-      ...block,
-      words: [
-        ...block.words,
-        ...fresh.map((entry) => ({ id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl })),
-      ],
+    onUpdate((prev) => {
+      const gb = prev as GalinkiBlock
+      const existing = new Set(gb.words.map((w) => w.term.trim().toLowerCase()))
+      const fresh = entries.filter((e) => e.word.trim() && !existing.has(e.word.trim().toLowerCase()))
+      if (fresh.length === 0) return prev
+      return { ...gb, words: [...gb.words, ...fresh.map((entry) => ({ id: uid('g'), term: entry.word, translation: entry.translation, transcription: entry.transcription, imageUrl: entry.imageUrl, audioUrl: entry.audioUrl }))] } as LessonBlock
     })
   }
 
-  const removeWord = (id: string) => onUpdate({ ...block, words: block.words.filter((w) => w.id !== id) })
+  const removeWord = (id: string) =>
+    onUpdate((prev) => {
+      const gb = prev as GalinkiBlock
+      return { ...gb, words: gb.words.filter((w) => w.id !== id) } as LessonBlock
+    })
 
   // Цель тренажёра: свободный / время / баллы (тренажёры с целью гейтят «Дальше»)
   const goal = block.goal ?? ''

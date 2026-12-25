@@ -212,7 +212,8 @@ export interface HomeworkSubmissionDto {
 // пароль. bugreport — ЧТЕНИЕ списка (/api/bugreport GET) закрыто god-режимом;
 // отправка репорта игроком заголовков не требует — лишние заголовки безвредны.
 // Сабмит ученика заголовки не проверяет — лишние заголовки безвредны.
-const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import|homework|bugreport)/
+// exams — создание/удаление экзаменов закрыто god-режимом (ученик только сдаёт).
+const CONTENT_MUTATION_RE = /^\/api\/(courses|units|steps|words|grammar|questions|vocabulary|import|homework|bugreport|exams)/
 
 // ─── Пуш аватара только при изменении ────────────────────────────────────────
 // Раньше каждый запрос к player-эндпоинтам нёс текущий аватар: два устройства с
