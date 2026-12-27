@@ -230,6 +230,7 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
             <QuestionBankEditor
               unitId={unit.id}
               questions={unit.questions}
+              practiceConfig={unit.practiceConfig ?? null}
               speechLang={unit.course.speechLang ?? 'en-US'}
               onChanged={reload}
             />

@@ -11,15 +11,16 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { api } from '@/lib/api'
+import { Switch } from '@/components/ui/switch'
+import { api, type UnitPracticeConfigDto } from '@/lib/api'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
-import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType } from '@/lib/types'
+import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitPracticeConfig } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
-const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION']
+const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION', 'READING']
 
 const inputCls = 'h-11 rounded-2xl'
 
@@ -147,16 +148,195 @@ function QuestionFormFields({
   )
 }
 
+// ── Настройка практики юнита (god): лимиты вопросов всего и по типам ──────────
+// Учитель задаёт, сколько вопросов каких тем выдаёт практика юнита (секции
+// экзамена). Ноль = «тип не входит» / «без общего лимита». Ученик может выйти
+// за лимиты кнопкой «Продолжить» («Все вопросы из пула») в соло-практике.
+
+type PracticeSectionKey = 'listening' | 'reading' | 'vocabulary' | 'grammar'
+
+// Порядок и подписи секций в редакторе лимитов (тот же порядок, что в экзамене)
+const PRACTICE_SECTIONS: { key: PracticeSectionKey; label: string }[] = [
+  { key: 'listening', label: 'Аудирование' },
+  { key: 'reading', label: 'Чтение' },
+  { key: 'vocabulary', label: 'Лексика' },
+  { key: 'grammar', label: 'Грамматика' },
+]
+
+// Короткое описание конфига одной строкой (для свёрнутой карточки и шапки):
+// «30 вопросов · Аудирование 9, Чтение 9, Лексика 9, Грамматика 3»
+function describePracticeConfig(cfg: UnitPracticeConfig): string {
+  const parts: string[] = []
+  const t = cfg.total ?? 0
+  parts.push(t > 0 ? `${t} вопросов` : 'без общего лимита')
+  const bySection = cfg.bySection ?? {}
+  const sectionBits = PRACTICE_SECTIONS.filter((s) => (bySection[s.key] ?? 0) > 0).map(
+    (s) => `${s.label} ${bySection[s.key]}`,
+  )
+  if (sectionBits.length) parts.push(sectionBits.join(', '))
+  return parts.join(' · ')
+}
+
+function UnitPracticeLimitsCard({
+  unitId,
+  config,
+  onChanged,
+}: {
+  unitId: string
+  config: UnitPracticeConfig | null
+  onChanged: () => void
+}) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+  // Черновик лимитов — инициализируется из сохранённого конфига юнита
+  const [limitsOn, setLimitsOn] = useState(Boolean(config))
+  const [total, setTotal] = useState(config?.total ?? 0)
+  const [sections, setSections] = useState<Partial<Record<PracticeSectionKey, number>>>(config?.bySection ?? {})
+  const [saving, setSaving] = useState(false)
+
+  // Выключение тумблера сразу снимает лимиты (PATCH practiceConfig: null);
+  // включение просто раскрывает форму — лимиты сохраняет кнопка «Сохранить лимиты»
+  const toggleLimits = async (on: boolean) => {
+    setLimitsOn(on)
+    if (on) return
+    setSaving(true)
+    try {
+      await api.saveUnitPracticeConfig(unitId, null)
+      toast({ title: 'Лимиты сняты' })
+      onChanged()
+    } catch (e) {
+      setLimitsOn(true) // сохранить не удалось — оставляем тумблер включённым
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveLimits = async () => {
+    setSaving(true)
+    try {
+      // Нули не отправляем: 0 = «тип не входит», отсутствующее поле = «без лимита»
+      const bySection: Partial<Record<PracticeSectionKey, number>> = {}
+      for (const { key } of PRACTICE_SECTIONS) {
+        const n = Math.floor(Number(sections[key]) || 0)
+        if (n > 0) bySection[key] = n
+      }
+      const t = Math.floor(Number(total) || 0)
+      const payload: UnitPracticeConfigDto = {
+        ...(t > 0 ? { total: t } : {}),
+        ...(Object.keys(bySection).length ? { bySection } : {}),
+      }
+      await api.saveUnitPracticeConfig(unitId, payload)
+      toast({ title: 'Лимиты сохранены' })
+      onChanged()
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Ошибка', variant: 'destructive' })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="rounded-2xl border border-violet-100 bg-violet-50/40">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2.5 px-4 py-3 text-left"
+      >
+        <span className="text-base" aria-hidden>
+          🎯
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-black text-gray-800">Настройка практики юнита</span>
+          <span className="block truncate text-xs text-gray-500">
+            {limitsOn ? describePracticeConfig({ total, bySection: sections }) : 'лимиты не заданы'}
+          </span>
+        </span>
+        {open ? (
+          <ChevronUp className="h-4 w-4 shrink-0 text-violet-400" aria-hidden />
+        ) : (
+          <ChevronDown className="h-4 w-4 shrink-0 text-violet-400" aria-hidden />
+        )}
+      </button>
+
+      {open && (
+        <div className="space-y-3 border-t border-violet-100 px-4 pb-4 pt-3">
+          <label className="flex items-center gap-3">
+            <Switch
+              checked={limitsOn}
+              onCheckedChange={(v) => void toggleLimits(v)}
+              disabled={saving}
+              className="data-[state=checked]:bg-teal-500"
+              aria-label="Ограничить практику лимитами"
+            />
+            <span className="text-sm font-bold text-gray-700">Ограничить практику лимитами</span>
+          </label>
+
+          {limitsOn && (
+            <>
+              <div className="space-y-1">
+                <Label className="text-xs text-gray-500">Всего вопросов за прохождение</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  inputMode="numeric"
+                  value={total > 0 ? total : ''}
+                  placeholder="без лимита"
+                  onChange={(e) => setTotal(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+                  className={`${inputCls} border-violet-100 bg-white`}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {PRACTICE_SECTIONS.map((s) => (
+                  <div key={s.key} className="space-y-1">
+                    <Label className="text-xs text-gray-500">{s.label}</Label>
+                    <Input
+                      type="number"
+                      min={0}
+                      inputMode="numeric"
+                      value={(sections[s.key] ?? 0) > 0 ? sections[s.key] : ''}
+                      placeholder="0"
+                      onChange={(e) =>
+                        setSections({ ...sections, [s.key]: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
+                      }
+                      className="h-11 rounded-2xl border-violet-100 bg-white text-center font-black"
+                      aria-label={`Лимит по теме: ${s.label}`}
+                    />
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-gray-400">
+                Ученик всё равно сможет открыть все вопросы кнопкой „Продолжить“ в соло-практике. Лексика включает и
+                вопросы перевода.
+              </p>
+              <Button
+                onClick={() => void saveLimits()}
+                disabled={saving}
+                className="h-11 w-full rounded-2xl bg-teal-500 font-black hover:bg-teal-600"
+              >
+                {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Сохранить лимиты
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface QuestionBankEditorProps {
   unitId: string
   questions: QuestionItem[]
   /** BCP-47 язык курса — для воспроизведения аудио */
   speechLang: string
+  /** Настройка практики юнита (учитель): лимит вопросов всего и по типам */
+  practiceConfig?: UnitPracticeConfig | null
   /** Вызывается после любого успешного изменения — наружу обновляет юнит */
   onChanged: () => void
 }
 
-export function QuestionBankEditor({ unitId, questions, speechLang, onChanged }: QuestionBankEditorProps) {
+export function QuestionBankEditor({ unitId, questions, speechLang, practiceConfig = null, onChanged }: QuestionBankEditorProps) {
   const { toast } = useToast()
   const settings = usePlayer((s) => s.settings)
   const [busy, setBusy] = useState(false)
@@ -317,6 +497,9 @@ export function QuestionBankEditor({ unitId, questions, speechLang, onChanged }:
         Вопросы из банка используются практикой и дуэлями. Тест-блоки в страницах урока — отдельные; при желании их
         вопросы можно продублировать сюда.
       </p>
+
+      {/* ── Настройка практики юнита: лимиты вопросов (сворачиваемая карточка) ── */}
+      <UnitPracticeLimitsCard unitId={unitId} config={practiceConfig} onChanged={onChanged} />
 
       {/* ── Список вопросов ── */}
       <div className="max-h-[420px] space-y-1.5 overflow-y-auto pr-1 nice-scroll">

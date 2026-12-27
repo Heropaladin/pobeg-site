@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
-import { contentTotals, runContentSeed } from '@/lib/server/content-seed'
+import { contentTotals, runContentSeed, seedExamPools } from '@/lib/server/content-seed'
 
 // ─── Стартовая рутина хранилища (внешняя база Supabase PostgreSQL) ───────────
 //
@@ -257,6 +257,15 @@ export async function runPersistenceRoutine(): Promise<void> {
       schemaEnsured = false // повторим на следующем старте
       console.error('[db-persistence] страховочный DDL не удался:', e instanceof Error ? e.message : e)
     }
+  }
+
+  // 1.7) Сид экзаменов с готовыми пулами вопросов (аддитивный, идемпотентный):
+  // выполняется ВСЕГДА независимо от наличия курсов — пул Pre-A1 должен доехать
+  // и в живую базу (см. seedExamPools: существующие секции не перетираются).
+  try {
+    await seedExamPools(db, (m) => console.log(`[db-persistence] ${m}`))
+  } catch (e) {
+    console.error('[db-persistence] сид экзаменов не удался:', e instanceof Error ? e.message : e)
   }
 
   // 2) Досев учебного контента, если база пуста

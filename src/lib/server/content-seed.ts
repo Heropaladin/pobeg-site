@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import type { CourseSeed, QuestionSeed, UnitSeed } from '../../../prisma/english-units'
+import { PRE_A1_EXAM_POOL, type PreA1PoolQuestion } from '../../../prisma/pre-a1-exam-pool'
 import { englishUnits1to3 } from '../../../prisma/english-units-1-3'
 import { englishUnit4 } from '../../../prisma/english-unit4'
 import { englishUnits9to12 } from '../../../prisma/english-units-9-12'
@@ -392,7 +393,94 @@ export async function runContentSeed(client: PrismaClient, log = console.log): P
     }
   }
 
+  // Экзамены уровня языка с готовыми пулами (Pre-A1 английский и т.п.)
+  await seedExamPools(client, log)
+
   return stats
+}
+
+// ─── Сид экзаменов уровня языка с готовыми пулами вопросов ───────────────────
+// Пул Pre-A1 (английский) вставляется аддитивно и идемпотентно:
+//   • экзамен (language+code) отсутствует → создаётся с секциями;
+//   • экзамен есть, но секции пусты (старая схема questionIds) → секции заполняются;
+//   • секции уже заполнены → НЕ трогаем (правки учителя неприкосновенны).
+export async function seedExamPools(client: PrismaClient, log = console.log): Promise<{ created: boolean; filled: boolean }> {
+  const pool = PRE_A1_EXAM_POOL
+  const language = 'en'
+  const code = 'PRE_A1'
+
+  const toSections = () => {
+    const section = (
+      key: 'listening' | 'reading' | 'vocabulary' | 'grammar',
+      pick: number,
+      minCorrect: number,
+      qs: PreA1PoolQuestion[],
+    ) => ({
+      key,
+      pick,
+      minCorrect,
+      questions: qs.map((q) => ({
+        id: q.id,
+        prompt: q.prompt,
+        passage: q.passage ?? '',
+        audioUrl: '',
+        audioText: q.audio_script ?? '',
+        mode: q.type === 'mcq' ? 'choice' : 'text',
+        options: q.options ?? [],
+        answer: (q.accepted_answers ?? [q.answer ?? '']).join('|') || (q.answer ?? ''),
+        explanation: '',
+      })),
+    })
+    return [
+      section('listening', pool.questions_per_section_draw, pool.section_minimums.listening, pool.sections.listening),
+      section('reading', pool.questions_per_section_draw, pool.section_minimums.reading, pool.sections.reading),
+      section('vocabulary', pool.questions_per_section_draw, pool.section_minimums.vocab, pool.sections.vocab),
+      section('grammar', pool.questions_per_section_draw, pool.section_minimums.grammar, pool.sections.grammar),
+    ]
+  }
+
+  try {
+    const existing = await client.exam.findUnique({
+      where: { language_code: { language, code } },
+      select: { id: true, sections: true, passPercent: true },
+    })
+    if (!existing) {
+      await client.exam.create({
+        data: {
+          language,
+          code,
+          title: 'Экзамен Pre-A1 (английский)',
+          description:
+            '36 вопросов: аудирование, чтение, лексика и грамматика (по 9 из пула 40). Порог сдачи — 29/36 и минимум по каждой секции.',
+          minWords: 0, // пул готов — допуск по словам не требуется
+          minWordLevel: 1,
+          unitIds: [],
+          questionIds: [],
+          sections: toSections() as unknown as Prisma.InputJsonValue,
+          passPercent: 80,
+          order: 0,
+        },
+      })
+      log('[content-seed] экзамен Pre-A1 (en) создан: 4 секции × 40 вопросов в пуле')
+      return { created: true, filled: false }
+    }
+    const hasSections = Array.isArray(existing.sections) && (existing.sections as unknown[]).some((s) => {
+      const sec = s as { questions?: unknown[] }
+      return Array.isArray(sec?.questions) && sec.questions.length > 0
+    })
+    if (!hasSections) {
+      await client.exam.update({
+        where: { id: existing.id },
+        data: { sections: toSections() as unknown as Prisma.InputJsonValue },
+      })
+      log('[content-seed] секции экзамена Pre-A1 (en) заполнены готовым пулом')
+      return { created: false, filled: true }
+    }
+    return { created: false, filled: false }
+  } catch (e) {
+    log(`[content-seed] сид экзамена Pre-A1 пропущен: ${e instanceof Error ? e.message : String(e)}`)
+    return { created: false, filled: false }
+  }
 }
 
 /** Итоги по базе после сида (для CLI-отчёта и логов рутины старта). */

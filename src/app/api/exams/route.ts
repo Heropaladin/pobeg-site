@@ -3,6 +3,7 @@ import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
 import { toExamDto } from '@/lib/server/exams'
 import { LANGUAGE_LEVELS } from '@/lib/language-levels'
+import { parseSections, sanitizeSections, sectionTitle } from '@/lib/server/unit-exams'
 
 // ─── Экзамены на языковой уровень: список + создание (god) ────────────────────
 
@@ -16,9 +17,25 @@ export async function GET(req: NextRequest) {
       where: language ? { language } : undefined,
       orderBy: [{ language: 'asc' }, { order: 'asc' }, { createdAt: 'asc' }],
     })
-    const exams: import('@/lib/server/exams').ExamDto[] = []
+    const exams: (import('@/lib/server/exams').ExamDto & {
+      sections: { key: string; title: string; pick: number; minCorrect: number; poolSize: number }[]
+    })[] = []
     for (const row of rows) {
-      exams.push(await toExamDto(row, playerId))
+      const dto = await toExamDto(row, playerId)
+      // Метаданные секций (без эталонов): ключ, заголовок, выборка и размер пула
+      const sections = parseSections(row.sections).map((s) => ({
+        key: s.key,
+        title: sectionTitle(s.key),
+        pick: s.pick,
+        minCorrect: s.minCorrect,
+        poolSize: s.questions.length,
+      }))
+      // Секции с пулами → считаем вопросы как сумму фактических выборок на попытку;
+      // иначе остаётся legacy-подсчёт по questionIds (уже сделан в toExamDto)
+      if (sections.some((s) => s.poolSize > 0)) {
+        dto.questionCount = sections.reduce((acc, s) => acc + Math.min(s.pick, s.poolSize), 0)
+      }
+      exams.push({ ...dto, sections })
     }
     return NextResponse.json({ exams, levels: LANGUAGE_LEVELS })
   } catch {
@@ -50,6 +67,9 @@ export async function POST(req: NextRequest) {
       : []
 
   try {
+    // Секции с собственными пулами вопросов (как в экзамене юнита):
+    // санитизируем присланное учителем и храним в JSONB рядом с legacy questionIds
+    const sections = sanitizeSections(body.sections) as unknown as import('@prisma/client').Prisma.InputJsonValue
     const exam = await db.exam.upsert({
       where: { language_code: { language, code } },
       create: {
@@ -61,6 +81,7 @@ export async function POST(req: NextRequest) {
         minWords: clampInt(body.minWords, 0, 10_000, 80),
         minWordLevel: clampInt(body.minWordLevel, 1, 5, 2),
         questionIds: strArr(body.questionIds, 200),
+        sections,
         passPercent: clampInt(body.passPercent, 10, 100, 80),
         order: clampInt(body.order, 0, 1000, 0),
       },
@@ -71,6 +92,7 @@ export async function POST(req: NextRequest) {
         minWords: clampInt(body.minWords, 0, 10_000, 80),
         minWordLevel: clampInt(body.minWordLevel, 1, 5, 2),
         questionIds: strArr(body.questionIds, 200),
+        sections,
         passPercent: clampInt(body.passPercent, 10, 100, 80),
         order: clampInt(body.order, 0, 1000, 0),
       },

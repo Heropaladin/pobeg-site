@@ -4,6 +4,8 @@ import { ensureWordStudied, creditWordRepeat, punishWordMistake } from './word-p
 import { ensurePlayer, toPublicPlayerDto, type PlayerStatsDto } from './players'
 import { frogLangByCode, FROG_EMOJIS } from '@/lib/frog-lang'
 import {
+  FROG_BOOTSTRAP_NEW_WORDS_GOAL,
+  FROG_BOOTSTRAP_REPEAT_GOAL,
   FROG_DEFAULT_NEW_WORDS_GOAL,
   FROG_DEFAULT_REPEAT_GOAL,
   FROG_XP_PER_REPEAT,
@@ -65,6 +67,8 @@ interface FrogRow {
   tzOffsetMinutes: number
   fedWords: Prisma.JsonValue
   godUnlocked: boolean
+  // Стартовый забег: первые 10 слов — новые без повторений (см. FROG_BOOTSTRAP_*)
+  bootstrap: boolean
   ritualQueue: Prisma.JsonValue
   ritualTotal: number
   ritualBurned: number
@@ -82,7 +86,7 @@ function fedWordsOf(row: FrogRow): FrogFedWord[] {
   if (!Array.isArray(row.fedWords)) return []
   // JsonValue → FrogFedWord: строки вида { ru, en, day } кладём только мы
   // (`en` — слово на ИЗУЧАЕМОМ языке, ключ исторический — см. FrogFedWord);
-  // статистика повторов c/w/streak/due — опциональная (старые слова без неё)
+  // статистика повторов c/w/streak/due/last — опциональная (старые слова без неё)
   return (row.fedWords as unknown[])
     .filter((w): w is FrogFedWord => {
       const item = w as FrogFedWord | null
@@ -96,7 +100,25 @@ function fedWordsOf(row: FrogRow): FrogFedWord[] {
       ...(Number.isFinite(Number(w.w)) ? { w: Number(w.w) } : {}),
       ...(Number.isFinite(Number(w.streak)) ? { streak: Number(w.streak) } : {}),
       ...(Number.isFinite(Number(w.due)) ? { due: Number(w.due) } : {}),
+      ...(Number.isFinite(Number(w.last)) ? { last: Number(w.last) } : {}),
     }))
+}
+
+// Словарная запись → JSON для колонки fedWords: базовые поля всегда (ru/en/day),
+// статистика повторов (c/w/streak/due/last) — только когда определена. Так
+// перезапись словаря НИКОГДА не сбрасывает расписание повторов (раньше статистика
+// терялась при каждом кормлении — и все слова разом становились «должными»).
+function fedWordToJson(w: FrogFedWord): Prisma.InputJsonObject {
+  return {
+    ru: w.ru,
+    en: w.en,
+    day: w.day,
+    ...(Number.isFinite(Number(w.c)) ? { c: Number(w.c) } : {}),
+    ...(Number.isFinite(Number(w.w)) ? { w: Number(w.w) } : {}),
+    ...(Number.isFinite(Number(w.streak)) ? { streak: Number(w.streak) } : {}),
+    ...(Number.isFinite(Number(w.due)) ? { due: Number(w.due) } : {}),
+    ...(Number.isFinite(Number(w.last)) ? { last: Number(w.last) } : {}),
+  }
 }
 
 // Слово, предъявленное в ежедневном повторении (строка вида { ru, en, dir })
@@ -122,6 +144,20 @@ function repeatsSatisfied(row: FrogRow): boolean {
 function rationDoneOf(row: FrogRow): boolean {
   if (row.godUnlocked) return false
   return row.fedToday >= Math.max(0, row.newWordsGoal) && repeatsSatisfied(row)
+}
+
+// «Выпускной» стартового забега (bootstrap): когда стартовый день (10 новых
+// слов без повторений) закрыт, цели переключаются на обычную схему —
+// 10 повторов + 3 новых, флаг снимается. Обычные забеги возвращают пустой
+// объект: мерж пустой записи ничего не меняет.
+function bootstrapGraduation(row: FrogRow): Prisma.FrogEscapeUpdateInput {
+  if (!row.bootstrap) return {}
+  return {
+    repeatGoal: FROG_DEFAULT_REPEAT_GOAL,
+    newWordsGoal: FROG_DEFAULT_NEW_WORDS_GOAL,
+    dailyNorm: frogDailyNormOf(FROG_DEFAULT_REPEAT_GOAL, FROG_DEFAULT_NEW_WORDS_GOAL),
+    bootstrap: false,
+  }
 }
 
 // Часовой пояс для расчётов: явное значение от клиента — приоритетно; иначе —
@@ -280,7 +316,13 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
     // Побег засчитан в момент выполнения рациона; полночь просто открывает новый день.
     const gapDays = dayGap(row.lastDayKey, today)
     if (gapDays <= 1) {
-      const nextNorm = frogDailyNormOf(row.repeatGoal, row.newWordsGoal)
+      // «Выпускной» стартового забега: bootstrap-день закрыт — цели переключаются
+      // на обычную схему (10 повторов + 3 новых), и норма нового дня считается
+      // уже по ВЫПУСКНЫМ целям (13), а не по стартовым (10).
+      const grad = bootstrapGraduation(row)
+      const nextNorm = row.bootstrap
+        ? frogDailyNormOf(FROG_DEFAULT_REPEAT_GOAL, FROG_DEFAULT_NEW_WORDS_GOAL)
+        : frogDailyNormOf(row.repeatGoal, row.newWordsGoal)
       const updated = await db.frogEscape.update({
         where: { id: row.id },
         data: {
@@ -292,6 +334,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
           doneDayKey: '', // новый день пока не выполнен
           escapes: { increment: 1 }, // успешный побег: счётчик растёт каждый выполненный день
           lastDayKey: today,
+          ...grad,
         },
       })
       return {
@@ -520,7 +563,12 @@ export async function createFrogRun(params: {
         color,
         alive: true,
         dayNumber: 1,
-        dailyNorm: frogDailyNormOf(row.repeatGoal, row.newWordsGoal),
+        // Забег стартует с нуля — первый день снова «стартовый»: 10 новых слов
+        // без повторений (см. FROG_BOOTSTRAP_*), после его закрытия — обычная схема.
+        repeatGoal: FROG_BOOTSTRAP_REPEAT_GOAL,
+        newWordsGoal: FROG_BOOTSTRAP_NEW_WORDS_GOAL,
+        dailyNorm: frogDailyNormOf(FROG_BOOTSTRAP_REPEAT_GOAL, FROG_BOOTSTRAP_NEW_WORDS_GOAL),
+        bootstrap: true,
         fedToday: 0,
         repeatedToday: 0,
         repeatNow: Prisma.JsonNull,
@@ -559,9 +607,12 @@ export async function createFrogRun(params: {
       color,
       alive: true,
       dayNumber: 1,
-      dailyNorm: frogDailyNormOf(FROG_DEFAULT_REPEAT_GOAL, FROG_DEFAULT_NEW_WORDS_GOAL),
-      repeatGoal: FROG_DEFAULT_REPEAT_GOAL,
-      newWordsGoal: FROG_DEFAULT_NEW_WORDS_GOAL,
+      // Стартовый день нового забега: первые 10 слов — НОВЫЕ без повторений;
+      // когда день закрыт — цели переключаются на обычную схему (bootstrapGraduation)
+      repeatGoal: FROG_BOOTSTRAP_REPEAT_GOAL,
+      newWordsGoal: FROG_BOOTSTRAP_NEW_WORDS_GOAL,
+      dailyNorm: frogDailyNormOf(FROG_BOOTSTRAP_REPEAT_GOAL, FROG_BOOTSTRAP_NEW_WORDS_GOAL),
+      bootstrap: true,
       fedToday: 0,
       repeatedToday: 0,
       repeatNow: Prisma.JsonNull,
@@ -1909,8 +1960,14 @@ export async function applyCheckedWord(
       }
     }
     const nextFed: Prisma.InputJsonValue[] = [
-      ...eatenNow.map((w): Prisma.InputJsonObject => ({ ru: w.ru, en: w.en, day: w.day })),
-      { ru: check.ru, en: check.word, day: freshDay.dayNumber },
+      // Статистика повторов существующих слов СОХРАНЯЕМ (c/w/streak/due/last):
+      // раньше перезапись стирала её — расписание повторов сбрасывалось при каждом
+      // кормлении, и одни и те же слова ходили по кругу день за днём.
+      ...eatenNow.map(fedWordToJson),
+      // Только что скормленное слово — со сроком НА ЗАВТРА: в тот же день, когда
+      // слово появилось, оно для повторения не предлагается (раньше отсутствующий
+      // due трактовался как «должно с 1-го дня», и свежую пару сразу давали повторить).
+      { ru: check.ru, en: check.word, day: freshDay.dayNumber, due: freshDay.dayNumber + 1 },
     ]
     const ok = await db.frogEscape.updateMany({
       where: {
@@ -1955,8 +2012,11 @@ export async function applyCheckedWord(
       .catch(() => undefined)
   }
 
-  // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу
+  // Разблокированный режим (god-кнопка): выполненный день засчитывается сразу.
+  // Мержим «выпускной» стартового забега: если bootstrap-день закрылся god-режимом,
+  // цели тоже переключаются на обычную схему (иначе repeatGoal=0 висел бы вечно).
   if (updated.godUnlocked && updated.fedToday >= updated.dailyNorm) {
+    const grad = bootstrapGraduation(current)
     await db.frogEscape.update({
       where: { id: updated.id },
       data: {
@@ -1965,6 +2025,7 @@ export async function applyCheckedWord(
         repeatedToday: 0,
         repeatNow: Prisma.JsonNull,
         escapes: { increment: 1 },
+        ...grad,
       },
     })
   }
@@ -2186,7 +2247,9 @@ export async function frogRitualAction(params: FrogRitualActionParams): Promise<
     const updated = await db.frogEscape.update({
       where: { id: row.id },
       data: {
-        fedWords: keptFed.map((w) => ({ ru: w.ru, en: w.en, day: w.day })) as unknown as Prisma.InputJsonValue,
+        // Статистика повторов уцелевших слов сохраняется (сгоревшее слово исчезает
+        // вместе со своей статистикой — оно вычтено фильтром выше)
+        fedWords: keptFed.map(fedWordToJson) as unknown as Prisma.InputJsonValue,
         ritualQueue: nextQueue as unknown as Prisma.InputJsonValue,
         ritualBurned: { increment: 1 },
       },
@@ -2227,23 +2290,51 @@ function repeatWordKey(w: { ru: string; en: string }): string {
   return `${squashKey(w.ru)}|${squashKey(w.en)}`
 }
 
-// Выбор следующего слова для предъявления: сначала «должные» (due <= день),
-// среди них — самые проблемные (больше ошибок — раньше); затем остальные
-// (наименее недавно показанные). excludeKey — слово, которое только что было
-// на экране (ошибка/пропуск): даём ДРУГОЕ слово, если есть из чего выбрать.
-function pickRepeatWord(pool: FrogFedWord[], dayNumber: number, excludeKey?: string): FrogFedWord | null {
-  if (pool.length === 0) return null
-  const due = pool.filter((w) => (w.due ?? 1) <= dayNumber)
-  const rest = pool.filter((w) => (w.due ?? 1) > dayNumber)
-  // Проблемные слова — чаще: сортируем по числу ошибок (desc), потом по сроку
-  const dueSorted = shuffle(due).sort((a, b) => (b.w ?? 0) - (a.w ?? 0) || (a.due ?? 1) - (b.due ?? 1))
-  const restSorted = shuffle(rest)
-  const ordered = [...dueSorted, ...restSorted]
-  if (excludeKey && ordered.length > 1) {
-    const alt = ordered.find((w) => repeatWordKey(w) !== excludeKey)
-    if (alt) return alt
+// Вес слова в выборе повторения: больше вес — чаще показывается. Ошибочные
+// (w), просроченные (due позади дня) и давно не показанные (last/day далеко)
+// слова поднимаются в приоритете — честная ротация вместо «одних и тех же слов
+// изо дня в день».
+function repeatWordWeight(w: FrogFedWord, dayNumber: number): number {
+  const sinceShown = w.last !== undefined ? dayNumber - w.last : dayNumber - w.day + 1
+  return (
+    1 +
+    (w.w ?? 0) * 1.5 + // ошибочные — чаще
+    Math.max(0, dayNumber - (w.due ?? 1)) * 1.5 + // просроченные — чаще
+    Math.min(5, Math.max(0, sinceShown)) // давно не показанные — чаще
+  )
+}
+
+// Взвешенный случайный выбор (Math.random): слово с весом 3 выпадает втрое
+// чаще слова с весом 1
+function weightedPick(list: FrogFedWord[], dayNumber: number): FrogFedWord | null {
+  if (list.length === 0) return null
+  const weights = list.map((w) => repeatWordWeight(w, dayNumber))
+  let roll = Math.random() * weights.reduce((sum, weight) => sum + weight, 0)
+  for (let i = 0; i < list.length; i++) {
+    roll -= weights[i]
+    if (roll <= 0) return list[i]
   }
-  return ordered[0] ?? null
+  return list[list.length - 1]
+}
+
+// Выбор следующего слова для предъявления — ВЗВЕШЕННАЯ РОТАЦИЯ, в три группы:
+//   1) должные, ещё не показанные сегодня (due <= день и last !== день) — основная;
+//   2) должные, уже показанные сегодня (last === день) — когда все должные показаны;
+//   3) недолжные (due > день) — фолбэк (что-то предложить всегда, как раньше).
+// Внутри группы решает вес: ошибочные, просроченные и давно не показанные — чаще.
+// excludeKey — слово, которое только что было на экране (ошибка/пропуск):
+// даём ДРУГОЕ слово, если есть из чего выбрать.
+function pickRepeatWord(pool: FrogFedWord[], dayNumber: number, excludeKey?: string): FrogFedWord | null {
+  const candidates = excludeKey ? pool.filter((w) => repeatWordKey(w) !== excludeKey) : pool
+  if (candidates.length === 0) return null
+  const dueNotShownToday = candidates.filter((w) => (w.due ?? 1) <= dayNumber && w.last !== dayNumber)
+  const dueShownToday = candidates.filter((w) => (w.due ?? 1) <= dayNumber && w.last === dayNumber)
+  const notDue = candidates.filter((w) => (w.due ?? 1) > dayNumber)
+  return (
+    weightedPick(dueNotShownToday, dayNumber) ??
+    weightedPick(dueShownToday, dayNumber) ??
+    weightedPick(notDue, dayNumber)
+  )
 }
 
 // Случайная сторона предъявления: то русское — вводи перевод, то иностранное —
@@ -2358,12 +2449,16 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
           streak,
           // Верный ответ растягивает интервал: слово показывают РЕЖЕ
           due: current.dayNumber + frogRepeatIntervalDays(streak),
+          // Отметка «показано сегодня» — для честной ротации
+          last: current.dayNumber,
         }
       }
       // Ошибка: серия обнуляется, слово вернётся уже завтра (и — в первую очередь)
-      return { ...w, w: (w.w ?? 0) + 1, streak: 0, due: current.dayNumber + 1 }
+      return { ...w, w: (w.w ?? 0) + 1, streak: 0, due: current.dayNumber + 1, last: current.dayNumber }
     })
-    const nextPoolJson = nextPool.map((w) => ({ ru: w.ru, en: w.en, day: w.day, c: w.c ?? 0, w: w.w ?? 0, streak: w.streak ?? 0, due: w.due ?? current.dayNumber })) as unknown as Prisma.InputJsonValue
+    // fedWordToJson: базовые поля всегда, статистика — только когда есть
+    // (перезапись не сбрасывает расписание слов, которых повтор не касался)
+    const nextPoolJson = nextPool.map(fedWordToJson) as unknown as Prisma.InputJsonValue
 
     if (!correct) {
       // Единый прогресс слова: детерминированный провал (очки в ноль / уровень −1)
@@ -2438,9 +2533,19 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
   const excludeKey = params.op === 'skip' && presented ? repeatWordKey(presented) : undefined
   const next = pickRepeatWord(pool, current.dayNumber, excludeKey)
   const nextWord = next ? { ru: next.ru, en: next.en, dir: randomRepeatDir() } : null
+  // Показанное слово помечаем «показано сегодня» (last = день): без отметки
+  // пропуск/перелистывание не отодвигали бы слово — лягушка предлагала бы его снова
+  const presentedPoolJson = presented
+    ? (pool
+        .map((w) => (repeatWordKey(w) === repeatWordKey(presented) ? { ...w, last: current.dayNumber } : w))
+        .map(fedWordToJson) as unknown as Prisma.InputJsonValue)
+    : undefined
   const updated = await db.frogEscape.update({
     where: { id: current.id },
-    data: { repeatNow: nextWord ? (nextWord as unknown as Prisma.InputJsonValue) : Prisma.JsonNull },
+    data: {
+      repeatNow: nextWord ? (nextWord as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+      ...(presentedPoolJson ? { fedWords: presentedPoolJson } : {}),
+    },
   })
   return {
     status: 'STARTED',

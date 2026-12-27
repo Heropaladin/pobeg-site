@@ -9,7 +9,7 @@ import { QuizRunner } from './quiz-runner'
 import { SpeedrunRunner } from './speedrun-runner'
 import { api, distributionToPayload } from '@/lib/api'
 import { usePlayer } from '@/lib/player'
-import type { CourseWithUnits, GeneratedSet, QuestionTopic, QuizQuestion } from '@/lib/types'
+import type { CourseWithUnits, GeneratedSet, QuestionTopic, QuizQuestion, UnitPracticeConfig } from '@/lib/types'
 import { formatAnswer } from '@/lib/utils'
 import { BookX, Loader2, Timer, Zap } from 'lucide-react'
 
@@ -33,6 +33,8 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
   const settings = usePlayer((s) => s.settings)
   const mistakes = usePlayer((s) => s.mistakes)
   const profile = usePlayer((s) => s.profile)
+  // Умная выдача вопросов: сервер учитывает прогресс конкретного игрока
+  const playerId = usePlayer((s) => s.profile.id)
 
   const [mode, setMode] = useState<SoloMode>('classic')
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
@@ -46,6 +48,64 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
   const [error, setError] = useState('')
 
   const autoStartRef = useRef(false)
+
+  // ── Учительские лимиты практики юнита (пресет с ОДНИМ юнитом) ──────────────
+  // unitCfg — настройка из GET /api/units/[id] (Unit.practiceConfig):
+  // сколько вопросов каких тем даёт практика и есть ли общий лимит.
+  // presetDist/presetTotal — применённая версия (раскладка по темам + общий лимит);
+  // их подхватывает автостарт и кнопка «Начать тренировку». Кнопка «Все вопросы
+  // из пула» снимает лимиты и даёт весь пул юнита.
+  const [unitCfg, setUnitCfg] = useState<UnitPracticeConfig | null>(null)
+  const [presetDist, setPresetDist] = useState<Partial<Record<QuestionTopic, number>> | null>(null)
+  const [presetTotal, setPresetTotal] = useState<number | null>(null)
+  // Ожидание GET /api/units/[id]: автостарт не должен начаться раньше ответа.
+  // Ref блокирует автостарт синхронно (state обновляется только к перерисовке),
+  // state в deps эффекта автостарта перезапускает его после ответа.
+  const [cfgPending, setCfgPending] = useState(false)
+  const cfgPendingRef = useRef(false)
+
+  const clearTeacherLimits = () => {
+    setUnitCfg(null)
+    setPresetDist(null)
+    setPresetTotal(null)
+  }
+
+  // Раскладка секций → темы: listening→LISTENING, reading→READING,
+  // vocabulary→VOCABULARY (на сервере bucket включает и TRANSLATION), grammar→GRAMMAR.
+  // Нули и пустые поля не попадают в раскладку. total>0 — общий лимит.
+  const applyUnitPracticeConfig = (cfg: UnitPracticeConfig | null) => {
+    setUnitCfg(cfg)
+    if (cfg) {
+      const bs = cfg.bySection ?? {}
+      const mapped: Partial<Record<QuestionTopic, number>> = {}
+      if ((bs.listening ?? 0) > 0) mapped.LISTENING = bs.listening
+      if ((bs.reading ?? 0) > 0) mapped.READING = bs.reading
+      if ((bs.vocabulary ?? 0) > 0) mapped.VOCABULARY = bs.vocabulary
+      if ((bs.grammar ?? 0) > 0) mapped.GRAMMAR = bs.grammar
+      setPresetDist(Object.keys(mapped).length ? mapped : null)
+      const t = cfg.total ?? 0
+      setPresetTotal(t > 0 ? t : null)
+    } else {
+      setPresetDist(null)
+      setPresetTotal(null)
+    }
+    cfgPendingRef.current = false
+    setCfgPending(false)
+  }
+
+  // Текст плашки «Настройка учителя»: «30 вопросов · Аудирование 9, Лексика 21»
+  const unitCfgText = useMemo(() => {
+    if (!unitCfg) return ''
+    const t = unitCfg.total ?? 0
+    const bs = unitCfg.bySection ?? {}
+    const bits: string[] = []
+    if ((bs.listening ?? 0) > 0) bits.push(`Аудирование ${bs.listening}`)
+    if ((bs.reading ?? 0) > 0) bits.push(`Чтение ${bs.reading}`)
+    if ((bs.vocabulary ?? 0) > 0) bits.push(`Лексика ${bs.vocabulary}`)
+    if ((bs.grammar ?? 0) > 0) bits.push(`Грамматика ${bs.grammar}`)
+    const secs = bits.length ? ` · ${bits.join(', ')}` : ''
+    return `${t > 0 ? `${t} вопросов` : 'без общего лимита'}${secs}`
+  }, [unitCfg])
 
   // Всего вопросов в выбранных юнитах — для кнопки «Все N» (взять всё одним кликом)
   const maxAvailable = useMemo(() => {
@@ -71,7 +131,9 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
     }
   }, [])
 
-  // Пресет со страницы юнита: выбрать и сразу начать классику
+  // Пресет со страницы юнита: выбрать и сразу начать классику.
+  // Для пресета с одним юнитом дополнительно подтягиваем настройку практики
+  // (лимиты, заданные учителем) и применяем её к автостарту.
   useEffect(() => {
     if (!preset) return
     autoStartRef.current = true
@@ -80,23 +142,53 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
     setUnitIds(preset.unitIds)
     setRunSet(null)
     setError('')
+    if (preset.unitIds.length === 1) {
+      cfgPendingRef.current = true
+      setCfgPending(true)
+      let alive = true
+      api
+        .getUnit(preset.unitIds[0])
+        .then((res) => {
+          if (!alive) return
+          applyUnitPracticeConfig(res.unit.practiceConfig ?? null)
+        })
+        .catch(() => {
+          if (!alive) return
+          applyUnitPracticeConfig(null) // юнит не загрузился — стартуем без лимитов
+        })
+      return () => {
+        alive = false
+      }
+    }
+    cfgPendingRef.current = false
+    setCfgPending(false)
+    clearTeacherLimits()
   }, [preset])
 
   const generate = useCallback(
-    async (cfgCourseId: string, cfgUnitIds: string[], cfgTotal: number, cfgTimer: number) => {
+    async (
+      cfgCourseId: string,
+      cfgUnitIds: string[],
+      cfgTotal: number,
+      cfgTimer: number,
+      cfgDist?: Partial<Record<QuestionTopic, number>>,
+    ) => {
       if (!cfgCourseId || !cfgUnitIds.length) return
       setLoading(true)
       setError('')
       try {
         // Если задана раскладка по темам — итог равен сумме раскладки, а не общему лимиту
-        const distSum = Object.values(dist).reduce((acc, v) => acc + (Number(v) || 0), 0)
+        const useDist = cfgDist ?? dist
+        const distSum = Object.values(useDist).reduce((acc, v) => acc + (Number(v) || 0), 0)
         const effectiveTotal = distSum > 0 ? Math.min(200, distSum) : cfgTotal
         const res: GeneratedSet = await api.generateQuestions({
           courseId: cfgCourseId,
           unitIds: cfgUnitIds,
           totalQuestions: effectiveTotal,
           timePerQuestion: cfgTimer,
-          distribution: distributionToPayload(dist),
+          distribution: distributionToPayload(useDist),
+          // Умная выдача: ошибки → новые → давно не показывавшиеся вопросы
+          playerId,
         })
         setRunSet({
           questions: res.questions.map((q) => ({ ...q, speechLang: q.speechLang || res.course.speechLang })),
@@ -110,7 +202,7 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
         setLoading(false)
       }
     },
-    [dist, mode],
+    [dist, mode, playerId],
   )
 
   // Спринт: случайные юниты текущего курса, с запасом вопросов
@@ -156,23 +248,31 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
     }
   }, [mistakes])
 
-  // Автостарт после применения пресета (когда курсы уже загружены)
+  // Автостарт после применения пресета (когда курсы загружены и настройка
+  // практики юнита подтянута — cfgPending снимается после ответа getUnit)
   useEffect(() => {
-    if (!preset || !courses || loading || runSet) return
+    if (!preset || !courses || loading || runSet || cfgPending || cfgPendingRef.current) return
     if (!autoStartRef.current) return
     const course = courses.find((c) => c.id === preset.courseId)
     if (!course) return
     autoStartRef.current = false
     onPresetConsumed()
-    void generate(preset.courseId, preset.unitIds, total, timer)
-     
-  }, [preset, courses])
+    // Учительские лимиты: раскладка по темам + общий лимит (если заданы)
+    void generate(preset.courseId, preset.unitIds, presetTotal ?? total, timer, presetDist ?? undefined)
+  }, [preset, courses, cfgPending, presetDist, presetTotal])
+
+  // «Продолжить» при учительских лимитах: ученик хочет ВСЕ вопросы юнита —
+  // снимаем лимиты (обычные total/dist) и стартуем с полным пулом
+  const startAllFromPool = () => {
+    clearTeacherLimits()
+    void generate(courseId, unitIds, Math.max(1, maxAvailable), timer)
+  }
 
   const restart = () => {
     setRunSet(null)
     if (mode === 'mistakes') void startMistakes()
     else if (mode === 'sprint') startSprint()
-    else void generate(courseId, unitIds, total, timer)
+    else void generate(courseId, unitIds, presetTotal ?? total, timer, presetDist ?? undefined)
   }
 
   const modes: { id: SoloMode; label: string; icon: typeof Zap; hint: string; disabled?: boolean }[] = useMemo(
@@ -261,11 +361,13 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
             courses={courses}
             courseId={courseId}
             onCourseChange={(id) => {
+              clearTeacherLimits() // ручной выбор курса — учительские лимиты юнита больше не действуют
               setCourseId(id)
               setUnitIds([])
             }}
             unitIds={unitIds}
             onToggleUnit={(id) => {
+              clearTeacherLimits() // ручной выбор юнитов — лимиты снимаются
               const next = unitIds.includes(id) ? unitIds.filter((u) => u !== id) : [...unitIds, id]
               setUnitIds(next)
               // Клампим итог: нельзя выбрать больше вопросов, чем есть в выбранных юнитах
@@ -275,6 +377,7 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
               if (avail > 0) setTotal((t) => Math.min(t, avail))
             }}
             onSelectAllUnits={(ids) => {
+              clearTeacherLimits() // ручной выбор юнитов — лимиты снимаются
               setUnitIds(ids)
               const avail = (courses?.find((c) => c.id === courseId)?.units ?? [])
                 .filter((u) => ids.includes(u.id))
@@ -320,14 +423,35 @@ export function SoloView({ preset, onPresetConsumed }: SoloViewProps) {
           )}
 
           {mode === 'classic' && (
-            <Button
-              onClick={() => void generate(courseId, unitIds, total, timer)}
-              disabled={loading || !unitIds.length}
-              className="mt-5 h-14 w-full rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
-            >
-              {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Zap className="mr-2 h-5 w-5" />}
-              {loading ? 'Собираем вопросы…' : unitIds.length ? `Начать тренировку (${unitIds.length} ${unitIds.length === 1 ? 'юнит' : 'юн.'})` : 'Выберите юниты'}
-            </Button>
+            <div className="mt-5 space-y-2">
+              {/* Учительская настройка практики этого юнита (пришла с пресетом) */}
+              {unitCfg && (
+                <div className="rounded-2xl bg-orange-50 p-3 text-sm font-semibold text-orange-800">
+                  🧑‍🏫 Настройка учителя: {unitCfgText}
+                </div>
+              )}
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Button
+                  onClick={() => void generate(courseId, unitIds, presetTotal ?? total, timer, presetDist ?? undefined)}
+                  disabled={loading || !unitIds.length}
+                  className="h-14 w-full flex-1 rounded-2xl bg-orange-500 text-lg font-black shadow-lg shadow-orange-200 hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {loading ? <Loader2 className="mr-2 h-5 w-5 animate-spin" /> : <Zap className="mr-2 h-5 w-5" />}
+                  {loading ? 'Собираем вопросы…' : unitIds.length ? `Начать тренировку (${unitIds.length} ${unitIds.length === 1 ? 'юнит' : 'юн.'})` : 'Выберите юниты'}
+                </Button>
+                {/* Побег из лимитов: пройти все вопросы пула юнита одним прогоном */}
+                {unitCfg && (
+                  <Button
+                    onClick={startAllFromPool}
+                    variant="outline"
+                    disabled={loading || maxAvailable === 0}
+                    className="h-14 w-full shrink-0 rounded-2xl border-2 border-teal-200 bg-white px-4 text-sm font-black text-teal-700 hover:border-teal-400 hover:bg-teal-50 disabled:opacity-50 sm:w-auto"
+                  >
+                    Все вопросы из пула ({maxAvailable})
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
 
           {mode === 'sprint' && (

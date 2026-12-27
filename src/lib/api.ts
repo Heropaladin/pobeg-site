@@ -132,6 +132,17 @@ export interface ExamDto {
   passPercent: number
   order: number
   admission: ExamAdmissionDto
+  /** Секции с собственными пулами (новая система): метаданные без эталонов */
+  sections?: ExamSectionMetaDto[]
+}
+
+// Метаданные секции экзамена (без вопросов): сколько берётся из пула и минимум
+export interface ExamSectionMetaDto {
+  key: 'listening' | 'reading' | 'vocabulary' | 'grammar'
+  title: string
+  pick: number
+  minCorrect: number
+  poolSize: number
 }
 
 export interface LanguageLevelDefDto {
@@ -199,6 +210,63 @@ export interface UnitExamMetaDto {
   description: string
   passPercent: number
   sections: { key: string; title: string; pick: number; minCorrect: number; poolSize: number }[]
+}
+
+// ═══ Экзамен уровня языка (секции с пулами — как в экзамене юнита) ═══
+// Полный конфиг для god-редактора
+export interface ExamFullDto {
+  id: string
+  language: string
+  code: string
+  title: string
+  description: string
+  passPercent: number
+  minWords: number
+  minWordLevel: number
+  unitIdList: string[]
+  sections: import('./api').UnitExamSectionFullDto[]
+}
+
+// Старт попытки экзамена уровня: вопросы БЕЗ эталонов (проверка на сервере)
+export interface ExamStartDto {
+  attemptId: string
+  passPercent: number
+  total: number
+  sections: {
+    key: string
+    title: string
+    pick: number
+    minCorrect: number
+    questions: import('./api').UnitExamQuestionDto[]
+  }[]
+}
+
+// Результат попытки экзамена уровня: итог + секции + разбор + уровень
+export interface ExamResultDto {
+  attempt: { id: string; correct: number; total: number; percent: number; passed: boolean; createdAt: string }
+  passPercent: number
+  sections: { key: string; title: string; correct: number; total: number; minCorrect: number; passed: boolean }[]
+  review: import('./api').UnitExamReviewRowDto[]
+  nextGate: import('./api').UnitExamStatusDto
+  prevBest: import('./api').PrevBestDto | null
+  levelAwarded: { code: string; label: string } | null
+}
+
+// Настройка практики юнита (учитель): лимит всего и по типам вопросов
+export interface UnitPracticeConfigDto {
+  total?: number
+  bySection?: Partial<Record<'listening' | 'reading' | 'vocabulary' | 'grammar', number>>
+}
+
+// Статистика вопроса игрока (умная выдача практики)
+export interface QuestionProgressDto {
+  questionId: string
+  seenCount: number
+  correctCount: number
+  errorCount: number
+  correctStreak: number
+  lastSeenAt: string | null
+  lastWrongAt: string | null
 }
 
 // Врата попытки: кулдаун, номер попытки, подряд неудач, лучший результат
@@ -847,8 +915,15 @@ export const api = {
 
   deleteQuestion: (id: string) => json<{ ok: boolean }>(`/api/questions/${id}`, { method: 'DELETE' }),
 
-  generateQuestions: (config: QuizConfig) =>
-    json<GeneratedSet>('/api/questions/generate', { method: 'POST', body: JSON.stringify(config) }),
+  // playerId (опционально) — для умной выдачи практики: сервер учитывает ошибки,
+  // новые и давно не показывавшиеся вопросы конкретного игрока
+  generateQuestions: (config: QuizConfig & { playerId?: string }) => {
+    const { playerId, ...rest } = config
+    return json<GeneratedSet>('/api/questions/generate', {
+      method: 'POST',
+      body: JSON.stringify(playerId ? { ...rest, playerId } : rest),
+    })
+  },
 
   exportData: () => json<unknown>('/api/export'),
 
@@ -949,6 +1024,12 @@ export const api = {
       `/api/exams?playerId=${encodeURIComponent(playerId)}${language ? `&language=${encodeURIComponent(language)}` : ''}`,
     ),
 
+  // Полный конфиг экзамена для god-редактора (с эталонами)
+  getExamForGod: (examId: string) =>
+    json<{ exam: import('./api').ExamFullDto }>(
+      `/api/exams/${encodeURIComponent(examId)}?god=1`,
+    ),
+
   getExam: (examId: string, playerId: string) =>
     json<{ exam: import('./api').ExamDto; questions: import('./api').ExamQuestionDto[] }>(
       `/api/exams/${encodeURIComponent(examId)}?playerId=${encodeURIComponent(playerId)}`,
@@ -963,6 +1044,7 @@ export const api = {
     minWords?: number
     minWordLevel?: number
     questionIds?: string[]
+    sections?: import('./api').UnitExamSectionPayload[]
     passPercent?: number
   }) =>
     json<{ ok: boolean; exam: { id: string } }>('/api/exams', {
@@ -973,13 +1055,36 @@ export const api = {
   deleteExam: (examId: string) =>
     json<{ ok: boolean }>(`/api/exams/${encodeURIComponent(examId)}`, { method: 'DELETE' }),
 
-  submitExamAttempt: (examId: string, data: { playerId: string; correct: number; total: number }) =>
-    json<{
-      attempt: import('./api').AttemptResultDto
-      prevBest: import('./api').PrevBestDto | null
-      levelAwarded: { code: string; label: string } | null
-      passPercent: number
-    }>(`/api/exams/${encodeURIComponent(examId)}/attempt`, {
+  // Старт попытки экзамена уровня: сервер выдаёт вопросы секций без эталонов
+  startExamAttempt: (examId: string, playerId: string) =>
+    json<import('./api').ExamStartDto>(`/api/exams/${encodeURIComponent(examId)}/attempt`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'start', playerId }),
+    }),
+
+  // Сабмит попытки: сервер проверяет ответы → разбор + врата следующей
+  submitExamAttempt: (examId: string, data: { playerId: string; attemptId: string; answers: Record<string, string> }) =>
+    json<import('./api').ExamResultDto>(`/api/exams/${encodeURIComponent(examId)}/attempt`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'submit', ...data }),
+    }),
+
+  // ─── Настройка практики юнита (god): лимиты по типам вопросов ────────────
+  saveUnitPracticeConfig: (unitId: string, config: import('./api').UnitPracticeConfigDto | null) =>
+    json<{ ok: boolean }>(`/api/units/${encodeURIComponent(unitId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ practiceConfig: config }),
+    }),
+
+  // ─── Прогресс вопросов (умная выдача практики) ──────────────────────────
+  getQuestionProgress: (playerId: string, unitIds: string[]) =>
+    json<{ progress: import('./api').QuestionProgressDto[] }>(
+      `/api/player/question-progress?playerId=${encodeURIComponent(playerId)}&unitIds=${encodeURIComponent(unitIds.join(','))}`,
+    ),
+
+  // Отчёт о пройденной практике: по каждому вопросу — верно/неверно
+  reportQuestionProgress: (data: { playerId: string; results: { questionId: string; correct: boolean }[] }) =>
+    json<{ ok: boolean }>('/api/player/question-progress', {
       method: 'POST',
       body: JSON.stringify(data),
     }),

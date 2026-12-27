@@ -1,7 +1,9 @@
 // Общие типы приложения «Битва за булочки Галлины»
 
 export type QuestionType = 'MULTIPLE_CHOICE' | 'TEXT_INPUT' | 'LISTENING'
-export type QuestionTopic = 'VOCABULARY' | 'GRAMMAR' | 'LISTENING' | 'TRANSLATION'
+// READING — вопрос на чтение (текст/вывеска/диалог в prompt, понимание смысла).
+// Тема = «секция экзамена»: practice/exam distribution строится по темам.
+export type QuestionTopic = 'VOCABULARY' | 'GRAMMAR' | 'LISTENING' | 'TRANSLATION' | 'READING'
 
 export interface CourseInfo {
   id: string
@@ -102,6 +104,8 @@ export interface UnitDetail {
   grammar: GrammarItem[]
   questions: QuestionItem[]
   steps: LessonStepItem[]
+  /** Настройка практики юнита (учитель): лимит вопросов всего и по типам */
+  practiceConfig?: UnitPracticeConfig | null
   /**
    * Блочный контент юнита целиком (JSONB Unit.content, Notion-стиль):
    * { steps: [{ id, label, title, subtitle, completed, blocks }] }.
@@ -268,6 +272,7 @@ export const TOPIC_LABELS: Record<QuestionTopic, string> = {
   GRAMMAR: 'Грамматика',
   LISTENING: 'Аудирование',
   TRANSLATION: 'Перевод',
+  READING: 'Чтение',
 }
 
 export const TOPIC_ICONS: Record<QuestionTopic, string> = {
@@ -275,6 +280,7 @@ export const TOPIC_ICONS: Record<QuestionTopic, string> = {
   GRAMMAR: '🧩',
   LISTENING: '🔊',
   TRANSLATION: '✍️',
+  READING: '📕',
 }
 
 export const TYPE_LABELS: Record<QuestionType, string> = {
@@ -293,6 +299,17 @@ export interface QuizConfig {
   totalQuestions: number
   timePerQuestion: number // 0 — без таймера
   distribution: Partial<Record<QuestionTopic, number>>
+}
+
+// ─── Настройка практики юнита (задаёт учитель в редакторе юнита) ─────────────
+// Сколько вопросов какого типа (секция экзамена) выдаёт практика юнита.
+// Пример: { total: 30, bySection: { listening: 9, reading: 9, vocabulary: 9,
+// grammar: 3 } }. Ученик может выйти за лимит кнопкой «все вопросы из пула».
+export interface UnitPracticeConfig {
+  /** Общий лимит вопросов на практику (0/absent — без общего лимита) */
+  total?: number
+  /** Лимит по типам (секциям): сколько вопросов каждой темы в практике */
+  bySection?: Partial<Record<'listening' | 'reading' | 'vocabulary' | 'grammar', number>>
 }
 
 // ─── Пользовательские списки слов для «броуГалли» ─────────────────────

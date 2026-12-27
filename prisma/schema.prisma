@@ -56,6 +56,10 @@ model Unit {
   title     String // напр. "Юнит 1: Приветствия"
   subtitle  String       @default("") // напр. "Saludos y presentaciones"
   order     Int          @default(0)
+  // Настройка практики юнита (задаёт учитель в редакторе юнита):
+  // { total: 30, bySection: { listening: 9, reading: 9, vocabulary: 9, grammar: 3 } }
+  // null — учитель ничего не ограничивал: практика берёт вопросы свободно.
+  practiceConfig Json?
   // Блочный контент юнита целиком в одном JSONB (Notion-стиль редактор):
   // { steps: [{ id, label, title, subtitle, completed, blocks: [...] }] }
   // Типы блоков: text | badge_rule | vocabulary | quiz | table | media
@@ -139,6 +143,26 @@ model Question {
   createdAt     DateTime @default(now())
 
   @@index([unitId])
+}
+
+// Прогресс игрока по ВОПРОСУ (умная выдача практики и повторных прохождений):
+// сколько раз показан, сколько ошибок, серия верных и когда вопрос был
+// последним на экране. Приоритет выдачи: ошибки → новые → давно не показанные.
+model QuestionProgress {
+  id            String   @id @default(cuid())
+  playerId      String   @map("player_id") // PlayerStats.id, без FK
+  questionId    String   @map("question_id") // Question.id, без FK (вопрос могут удалить)
+  seenCount     Int      @default(0) // сколько раз вопрос попадал в практику
+  correctCount  Int      @default(0) @map("correct_count")
+  errorCount    Int      @default(0) @map("error_count")
+  correctStreak Int      @default(0) @map("correct_streak") // серия верных подряд (3 — вопрос «исправлен»)
+  lastSeenAt    DateTime? @map("last_seen_at") // когда вопрос был последним на экране
+  lastWrongAt   DateTime? @map("last_wrong_at") // последняя ошибка (свежие ошибки — чаще)
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@unique([playerId, questionId])
+  @@index([playerId])
+  @@map("question_progress")
 }
 
 // Прогресс игрока по юниту (для меню юнитов): пройден ли урок, сколько ошибок
@@ -566,6 +590,10 @@ model FrogEscape {
   tzOffsetMinutes Int      @default(0) // часовой пояс игрока (new Date().getTimezoneOffset())
   fedWords        Json     @default("[]") // [{ ru, en, day, c?, w?, streak?, due? }] — съеденные пары за забег + статистика повторов (c — верных повторов, w — ошибок, streak — серия верных, due — день следующего показа; чем чаще ошибки, тем раньше слово снова покажется)
   godUnlocked     Boolean  @default(false) // god-кнопка «разблокировать»: норма дня снимается, выполненные дни засчитываются на месте — игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд
+  // Стартовый забег: первые 10 слов — НОВЫЕ без повторений (repeatGoal=0,
+  // newWordsGoal=10). Когда стартовый рацион закрыт — цели переключаются на
+  // обычную схему (10 повторов + 3 новых), флаг снимается. У старых забегов false.
+  bootstrap       Boolean  @default(false)
   // ── Обряд воскрешения: лягушка погибла, игрок вспоминает скормленные слова ──
   // По одному слову вразнобой: то русское (вводи английский перевод), то английское
   // (вводи русский). Верный ответ — слово спасено; ошибка — слово СГОРАЕТ: оно
@@ -758,7 +786,13 @@ model Exam {
   unitIds      Json          @default("[]") // обязательные юниты (допуск: все закрыты)
   minWords     Int           @default(80) // порог слов в изучении
   minWordLevel Int           @default(2) // уровень слова, засчитываемого в порог
-  questionIds  Json          @default("[]") // вопросы экзамена (id из банков юнитов)
+  questionIds  Json          @default("[]") // legacy: вопросы из банков юнитов (плоский список)
+  // Секции экзамена с СОБСТВЕННЫМИ пулами вопросов (новая система, как в
+  // экзамене юнита): [{ key, pick, minCorrect, questions: [{ id, prompt,
+  // passage?, audioUrl?, audioText?, mode: 'choice'|'text', options, answer,
+  // explanation? }] }]. На попытку из каждой секции берётся pick вопросов;
+  // анти-повтор между попытками — по истории questionIds.
+  sections     Json          @default("[]")
   passPercent  Int           @default(80) // порог сдачи, %
   order        Int           @default(0)
   createdAt    DateTime      @default(now()) @map("created_at")
@@ -775,11 +809,16 @@ model ExamAttempt {
   examId    String   @map("exam_id")
   exam      Exam     @relation(fields: [examId], references: [id], onDelete: Cascade)
   playerId  String   @map("player_id") // PlayerStats.id, без FK
+  status    String   @default("submitted") // in_progress | submitted
+  questionIds Json    @default("[]") @map("question_ids") // выпавшие вопросы попытки (анти-повтор)
+  answers   Json     @default("[]") // [{ questionId, answer }]
   correct   Int      @default(0)
   total     Int      @default(0)
   percent   Int      @default(0)
   passed    Boolean  @default(false)
+  sectionStats Json  @default("[]") @map("section_stats") // [{ key, title, correct, total, minCorrect, passed }]
   createdAt DateTime @default(now()) @map("created_at")
+  submittedAt DateTime? @map("submitted_at")
 
   @@index([examId, playerId])
   @@index([playerId])

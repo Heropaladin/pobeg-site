@@ -34,7 +34,7 @@ import { UnitView } from './unit-view'
 import { UnitExamRunner } from './unit-exam-runner'
 import { WordsDeckDialog } from './words-deck-dialog'
 import { WordMistakesDialog } from './word-mistakes-dialog'
-import { ExamsView } from './exams-view'
+import { LangExamsView } from './lang-exams-view'
 import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { langFromSpeechLang } from '@/lib/langs'
@@ -87,14 +87,15 @@ interface UnitProgressInfo {
   wordsDone: string[]
 }
 
-/** Переключатель под-вкладок «Обучения»: курсы с юнитами и экзамены на уровень языка */
-function StudyTabSwitcher({ tab, onChange }: { tab: 'courses' | 'exams'; onChange: (t: 'courses' | 'exams') => void }) {
-  const tabs: { id: 'courses' | 'exams'; label: string; icon: '📘' | '🎓' }[] = [
-    { id: 'courses', label: 'Курсы', icon: '📘' },
+/** Переключатель внутри курса: «Юниты» или «Экзамены» на уровень языка.
+    Тот же стиль, что у бывшего верхнего переключателя «Курсы | Экзамены». */
+function CourseTabSwitcher({ tab, onChange }: { tab: 'units' | 'exams'; onChange: (t: 'units' | 'exams') => void }) {
+  const tabs: { id: 'units' | 'exams'; label: string; icon: '📘' | '🎓' }[] = [
+    { id: 'units', label: 'Юниты', icon: '📘' },
     { id: 'exams', label: 'Экзамены', icon: '🎓' },
   ]
   return (
-    <div className="mx-auto flex w-full max-w-xs rounded-full bg-white p-1 shadow-sm" role="tablist" aria-label="Курсы или экзамены">
+    <div className="mx-auto mb-4 flex w-full max-w-xs rounded-full bg-white p-1 shadow-sm" role="tablist" aria-label="Юниты или экзамены курса">
       {tabs.map((t) => (
         <button
           key={t.id}
@@ -117,10 +118,9 @@ function StudyTabSwitcher({ tab, onChange }: { tab: 'courses' | 'exams'; onChang
 }
 
 export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPractice }: StudyViewProps) {
-  // ── Под-вкладка «Обучения»: «Курсы» (юниты) или «Экзамены» (уровни языка).
-  // Клик по юниту/курсу всегда возвращает на «Курсы» — переключение не мешает
-  // существующей навигации.
-  const [studyTab, setStudyTab] = useState<'courses' | 'exams'>('courses')
+  // ── Вкладка внутри курса: «Юниты» или «Экзамены» (на уровень языка).
+  // Смена курса всегда возвращает на «Юниты».
+  const [courseTab, setCourseTab] = useState<'units' | 'exams'>('units')
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
   const [loadError, setLoadError] = useState('')
   const [courseDialogOpen, setCourseDialogOpen] = useState(false)
@@ -187,6 +187,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   useEffect(() => {
     load()
   }, [load])
+
+  // Смена курса — вкладка сбрасывается на «Юниты»
+  useEffect(() => {
+    setCourseTab('units')
+  }, [courseId])
 
   // Слова выбранного курса (для кнопки «N слов» и экспорта в Anki)
   useEffect(() => {
@@ -341,7 +346,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     )
   }
 
-  // ─── Страница юнита рендерится отдельно (unit-view) — всегда на вкладке «Курсы» ───
+  // ─── Страница юнита рендерится отдельно (unit-view) ───
   if (courseId && unitId) {
     return (
       <UnitPageWrapper
@@ -357,25 +362,6 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     )
   }
 
-  // ─── Вкладка «Экзамены» — уровни языка (компонент экзаменов) ───
-  if (studyTab === 'exams' && !courseId) {
-    return (
-      <div className="mx-auto max-w-2xl px-4 pb-6">
-        <div className="mb-4 flex items-center justify-center gap-3">
-          <GameLogo size={56} className="rounded-2xl shadow-md" />
-          <div>
-            <h1 className="text-2xl font-black leading-tight text-gray-900">Битва за булочки Галлины</h1>
-            <p className="text-sm text-gray-500">Обучение · экзамены на языковой уровень</p>
-          </div>
-        </div>
-        <StudyTabSwitcher tab={studyTab} onChange={setStudyTab} />
-        <div className="mt-4">
-          <ExamsView playerId={playerId} isGod={isGod} />
-        </div>
-      </div>
-    )
-  }
-
   // ─── Список курсов ───
   if (!courseId) {
     return (
@@ -387,7 +373,6 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
             <p className="text-sm text-gray-500">Обучение · выберите курс: урок, затем практика</p>
           </div>
         </div>
-        <StudyTabSwitcher tab={studyTab} onChange={setStudyTab} />
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {courses!.map((c) => {
             const questions = c.units.reduce((acc, u) => acc + u.questionsCount, 0)
@@ -487,7 +472,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
       <button onClick={() => setCourseId(null)} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
         ← Все курсы
       </button>
-      <div className="mb-4 flex items-start gap-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+      <div className="mb-3 flex items-start gap-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
         <span className="text-4xl" aria-hidden>
           {course.emoji}
         </span>
@@ -508,6 +493,12 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         )}
       </div>
 
+      {/* Вкладки курса: «Юниты» | «Экзамены» (экзамены переехали внутрь курса) */}
+      <CourseTabSwitcher tab={courseTab} onChange={setCourseTab} />
+
+      {/* Содержимое вкладки «Юниты»: слова курса, работа над ошибками, юниты */}
+      {courseTab === 'units' && (
+        <>
       {/* Кнопка «N слов»: браузер слов курса + экспорт колоды Anki (.apkg).
           Количество живое: пересчитывается при добавлении/удалении слов юнитов. */}
       {(() => {
@@ -726,7 +717,20 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
         <p className="pb-2 text-center text-xs text-gray-400">
           Юнит = раздел учебника. Слова и грамматика изучаются на «Уроке»{isGod ? ', вопросы добавляются в редакторе юнита.' : '.'}
         </p>
-      </div>
+          </div>
+        </>
+      )}
+
+      {/* Вкладка «Экзамены»: экзамены на уровень языка этого курса */}
+      {courseTab === 'exams' && (
+        <LangExamsView
+          language={langFromSpeechLang(course.speechLang)}
+          speechLang={course.speechLang}
+          courseName={course.name}
+          playerId={playerId}
+          isGod={isGod}
+        />
+      )}
 
       {/* Диалог создания юнита */}
       <Dialog open={unitDialogOpen} onOpenChange={setUnitDialogOpen}>

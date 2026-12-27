@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 
-const TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION'] as const
+const TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION', 'READING'] as const
+
+// Ключи round-robin (без распределения): TRANSLATION показывается внутри
+// «лексической» корзины вместе с VOCABULARY, чтобы вопросы перевода всё ещё
+// попадали в практику и темы чередовались.
+const ROUND_ROBIN_KEYS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'READING'] as const
 
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
@@ -10,6 +15,52 @@ function shuffle<T>(arr: T[]): T[] {
     ;[a[i], a[j]] = [a[j], a[i]]
   }
   return a
+}
+
+// ─── Умная выдача практики: приоритет по прогрессу игрока ─────────────────────
+
+interface ProgressLite {
+  questionId: string
+  seenCount: number
+  errorCount: number
+  lastSeenAt: Date | null
+  lastWrongAt: Date | null
+}
+
+/**
+ * Пул → порядок выдачи по прогрессу игрока:
+ *  1) вопросы с ошибками — свежие ошибки вперёд, затем по числу ошибок;
+ *  2) ни разу не показанные — в случайном порядке;
+ *  3) показанные без ошибок — по давности (давно не показанные вперёд).
+ * Перемешивание внутри корзины до стабильной сортировки — тай-брейк:
+ * при равных ключах порядок случайный.
+ */
+function orderPoolByProgress<T extends { id: string }>(pool: T[], progress: Map<string, ProgressLite>): T[] {
+  const errors: T[] = []
+  const unseen: T[] = []
+  const seen: { q: T; lastSeenAt: Date | null }[] = []
+  for (const q of pool) {
+    const p = progress.get(q.id)
+    if (!p || p.seenCount === 0) {
+      unseen.push(q)
+      continue
+    }
+    if (p.errorCount > 0) errors.push(q)
+    else seen.push({ q, lastSeenAt: p.lastSeenAt })
+  }
+  shuffle(errors)
+  errors.sort((a, b) => {
+    const pa = progress.get(a.id)
+    const pb = progress.get(b.id)
+    const ta = pa?.lastWrongAt?.getTime() ?? 0
+    const tb = pb?.lastWrongAt?.getTime() ?? 0
+    if (ta !== tb) return tb - ta
+    return (pb?.errorCount ?? 0) - (pa?.errorCount ?? 0)
+  })
+  shuffle(unseen)
+  shuffle(seen)
+  seen.sort((a, b) => (a.lastSeenAt?.getTime() ?? 0) - (b.lastSeenAt?.getTime() ?? 0))
+  return [...errors, ...unseen, ...seen.map((s) => s.q)]
 }
 
 interface Picked {
@@ -28,9 +79,12 @@ interface Picked {
 }
 
 // POST /api/questions/generate
-// body: { courseId, unitIds: string[], totalQuestions, timePerQuestion?, distribution?: { VOCABULARY?, GRAMMAR?, LISTENING?, TRANSLATION? } }
+// body: { courseId, unitIds: string[], totalQuestions, timePerQuestion?, distribution?: { VOCABULARY?, GRAMMAR?, LISTENING?, TRANSLATION?, READING? }, playerId? }
 // Используется и соло-практикой (клиентом), и duel-сервисом (server-to-server) — оба игрока дуэли
 // получают один и тот же набор, сгенерированный здесь один раз.
+// playerId (необязательно): включить «умную» выдачу — свежие ошибки вперёд,
+// потом не показанные, потом давно не показанные. Без playerId (дуэли) —
+// прежнее поведение: чистый шафл.
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
@@ -38,6 +92,7 @@ export async function POST(req: NextRequest) {
     const unitIds: string[] = Array.isArray(body.unitIds) ? body.unitIds.map(String).slice(0, 30) : []
     const total = Math.min(200, Math.max(1, Math.floor(Number(body.totalQuestions) || 10)))
     const distribution = body.distribution && typeof body.distribution === 'object' ? body.distribution : null
+    const playerId = String(body.playerId ?? '').trim()
 
     if (!courseId || !unitIds.length) {
       return NextResponse.json({ error: 'Выберите хотя бы один юнит' }, { status: 400 })
@@ -64,11 +119,25 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    // Прогресс игрока по вопросам пула (для приоритизации выдачи).
+    // QuestionProgress без FK на вопрос — фильтруем по id пула напрямую.
+    let progressByQid = new Map<string, ProgressLite>()
+    if (playerId) {
+      const rows = await db.questionProgress.findMany({
+        where: { playerId, questionId: { in: pool.map((q) => q.id) } },
+        select: { questionId: true, seenCount: true, errorCount: true, lastSeenAt: true, lastWrongAt: true },
+      })
+      progressByQid = new Map(rows.map((r) => [r.questionId, r]))
+    }
+    // Порядок выборки: с прогрессом — приоритет (ошибки вперёд и т.д.),
+    // без него — прежний чистый шафл.
+    const orderFor = (list: typeof pool) => (playerId ? orderPoolByProgress(list, progressByQid) : shuffle(list))
+
     const used = new Set<string>()
     const selectedIds: string[] = []
 
     const pickFrom = (candidates: typeof pool, n: number) => {
-      const fresh = shuffle(candidates.filter((q) => !used.has(q.id)))
+      const fresh = orderFor(candidates.filter((q) => !used.has(q.id)))
       for (const q of fresh) {
         if (selectedIds.length >= total) break
         if (used.has(q.id)) continue
@@ -82,13 +151,17 @@ export async function POST(req: NextRequest) {
       distribution && TOPICS.some((t) => Number.isFinite(Number(distribution[t])) && Number(distribution[t]) > 0)
 
     if (hasDistribution) {
-      // Раскладка по темам: например 5 грамматики, 5 лексики, 5 аудирования
+      // Раскладка по темам: например 5 грамматики, 5 лексики, 5 аудирования.
+      // VOCABULARY наполняется из обеих лексических корзин (VOCABULARY +
+      // TRANSLATION); READING берётся из темы READING.
       for (const topic of TOPICS) {
         const want = Math.floor(Number(distribution![topic]) || 0)
         if (want <= 0) continue
-        const topicPool = pool.filter((q) => q.topic === topic)
+        const topicPool = pool.filter((q) =>
+          topic === 'VOCABULARY' ? q.topic === 'VOCABULARY' || q.topic === 'TRANSLATION' : q.topic === topic,
+        )
         let taken = 0
-        for (const q of shuffle(topicPool)) {
+        for (const q of orderFor(topicPool)) {
           if (taken >= want || used.has(q.id) || selectedIds.length >= total) break
           if (used.has(q.id)) continue
           used.add(q.id)
@@ -97,11 +170,14 @@ export async function POST(req: NextRequest) {
         }
       }
     } else {
-      // Равномерно: round-robin по темам, чтобы темы чередовались
+      // Равномерно: round-robin по темам, чтобы темы чередовались.
+      // TRANSLATION показывается внутри «лексической» корзины (см. ROUND_ROBIN_KEYS).
       const byTopic = new Map<string, typeof pool>()
-      for (const topic of TOPICS) {
-        const list = pool.filter((q) => q.topic === topic)
-        if (list.length) byTopic.set(topic, shuffle(list))
+      for (const topic of ROUND_ROBIN_KEYS) {
+        const list = pool.filter((q) =>
+          topic === 'VOCABULARY' ? q.topic === 'VOCABULARY' || q.topic === 'TRANSLATION' : q.topic === topic,
+        )
+        if (list.length) byTopic.set(topic, orderFor(list))
       }
       const topicKeys = [...byTopic.keys()]
       let cursor = 0
@@ -124,7 +200,7 @@ export async function POST(req: NextRequest) {
 
     // Добираем из всего пула, если по темам не хватило
     if (selectedIds.length < total) {
-      for (const q of shuffle(pool)) {
+      for (const q of orderFor(pool)) {
         if (selectedIds.length >= total) break
         if (used.has(q.id)) continue
         used.add(q.id)
@@ -133,8 +209,10 @@ export async function POST(req: NextRequest) {
     }
 
     const finalIds = selectedIds.slice(0, total)
-    // Перемешиваем итоговый список: слова, грамматика и аудирование идут вперемешку
-    const finalShuffled = shuffle(finalIds)
+    // Без прогресса перемешиваем итоговый список: слова, грамматика и аудирование
+    // идут вперемешку. С прогрессом порядок выборки сохраняем как есть — иначе
+    // финальный шафл стёр бы приоритет выдачи (ошибки вперёд и т.д.).
+    const finalShuffled = playerId ? finalIds : shuffle(finalIds)
     const picked = await db.question.findMany({ where: { id: { in: finalShuffled } } })
     const byId = new Map(picked.map((q) => [q.id, q]))
     const questions: Picked[] = finalShuffled

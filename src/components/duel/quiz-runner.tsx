@@ -241,6 +241,10 @@ export function QuizRunner({
   const mistakesRef = useRef<{ prompt: string; answer: string }[]>([])
   const registeredRef = useRef(false)
   const askedRef = useRef<Set<string>>(new Set())
+  // Прогресс по вопросам прогона (для умной выдачи практики на сервере):
+  // верно/неверно по каждому отвеченному вопросу
+  const resultsRef = useRef<{ questionId: string; correct: boolean }[]>([])
+  const reportedRef = useRef(false)
 
   const registerSolo = usePlayer((s) => s.registerSolo)
   const addMistakes = usePlayer((s) => s.addMistakes)
@@ -261,6 +265,8 @@ export function QuizRunner({
       scoreRef.current += gained
       if (correct) correctRef.current += 1
       askedRef.current.add(q.id)
+      // Для отчёта о прогрессе (reportQuestionProgress на финише)
+      resultsRef.current.push({ questionId: q.id, correct })
       const st = topicStatsRef.current[q.topic] ?? { correct: 0, total: 0 }
       topicStatsRef.current[q.topic] = { correct: st.correct + (correct ? 1 : 0), total: st.total + 1 }
       if (!correct) {
@@ -309,6 +315,14 @@ export function QuizRunner({
       mistakes: mistakesRef.current,
     })
     if (playSound) sfx.finish()
+    // Отчёт о прогрессе вопросов (умная выдача практики): один раз за прогон,
+    // fire-and-forget — сбой сети не влияет на результаты
+    if (!reportedRef.current) {
+      reportedRef.current = true
+      api
+        .reportQuestionProgress({ playerId: usePlayer.getState().profile.id, results: resultsRef.current })
+        .catch(() => undefined)
+    }
     if (!registeredRef.current) {
       registeredRef.current = true
       registerSolo(correctRef.current, queue.length)

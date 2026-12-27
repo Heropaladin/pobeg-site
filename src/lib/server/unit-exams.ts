@@ -255,10 +255,11 @@ export function cooldownLabelFor(ms: number): string {
   if (ms <= 0) return ''
   const minutes = Math.ceil(ms / 60_000)
   if (minutes < 60) return `${minutes} мин`
-  const hours = Math.ceil(ms / 3_600_000)
-  const h = Math.floor(ms / 3_600_000)
-  const m = Math.round((ms - h * 3_600_000) / 60_000)
-  if (minutes < 90 || m === 0) return `${h} ч`
+  // Часы считаем от ОКРУГЛЕННЫХ минут: раньше «59 мин 59 с» (осталось чуть
+  // меньше часа) показывалось как «0 ч» — часы брались от сырых миллисекунд.
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  if (m === 0) return `${h} ч`
   return `${h} ч ${m} мин`
 }
 
