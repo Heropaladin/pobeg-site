@@ -907,3 +907,70 @@
   .dark .hover\:bg-cyan-100:hover { background-color: var(--dk-t100-cyan); }
   .dark .hover\:bg-yellow-100:hover { background-color: var(--dk-t100-yellow); }
 }
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   ТЁМНАЯ ТЕМА: доводка остаточных «кислотных» мест (ночь на iPhone)
+   Учительские маркеры-подсветки, белые стопы градиентов, таймер ГалИНКИ и
+   точечные дыры remap-а, из-за которых ночью оставались яркие пятна.
+   ───────────────────────────────────────────────────────────────────────────── */
+.dark {
+  /* перекраска ПЕРЕМЕННОЙ amber/yellow-200 темнит и рамки (border-amber-200),
+     и варианты прозрачности (border-amber-200/80), и градиентные стопы */
+  --color-amber-200: #3a3223;
+  --color-yellow-200: #3a3223;
+}
+
+@layer utilities {
+  /* белые стопы карточных градиентов (to-white / from-white) ночью → карточный
+     тон, иначе тёмная плашка уходит вниз в ярко-белую полосу */
+  .dark .to-white { --tw-gradient-to: var(--dk-card); }
+  .dark .from-white { --tw-gradient-from: var(--dk-card); }
+
+  /* точечные дыры remap-а */
+  .dark .hover\:bg-emerald-300:hover { background-color: #24544a; }
+  .dark .hover\:bg-\[\#F3EDE0\]:hover { background-color: var(--dk-tint-strong); }
+  .dark .hover\:bg-\[\#D9F2EC\]:hover { background-color: #1a3c46; }
+  .dark .bg-teal-300 { background-color: #1c4147; }
+  .dark .border-yellow-200 { border-color: rgba(253, 224, 71, 0.24); }
+  .dark .text-emerald-700\/80 { color: rgba(110, 231, 183, 0.8); }
+
+  /* Инлайновые подсветки учителя (жёлтые/мятные маркеры #fef08a, #bbf7d0…) —
+     «умная инверсия» invert+hue-rotate: ночью светлая пастель того же тона
+     превращается в тёмную, цветной текст — в светлый, ничего не слепит.
+     Спан делаем атомарным (inline-block), чтобы фильтр применялся предсказуемо
+     в любом браузере; вложенные инлайн-стилы не инвертируем дважды. */
+  .dark .rich-view span[style*="color"],
+  .dark .rich-editor span[style*="color"],
+  .dark .rich-html span[style*="color"] {
+    display: inline-block;
+    filter: invert(0.94) hue-rotate(180deg);
+  }
+  .dark .rich-view span[style*="color"] span[style*="color"],
+  .dark .rich-editor span[style*="color"] span[style*="color"],
+  .dark .rich-html span[style*="color"] span[style*="color"] {
+    display: inline;
+    filter: none;
+  }
+  /* Жирный внутри инвертированной подсветки: оставляем тёмным — фильтр родителя
+     сам сделает его светлым на тёмном маркере */
+  .dark .rich-view span[style*="background-color"] b,
+  .dark .rich-editor span[style*="background-color"] b,
+  .dark .rich-html span[style*="background-color"] b,
+  .dark .rich-view span[style*="background-color"] strong,
+  .dark .rich-editor span[style*="background-color"] strong,
+  .dark .rich-html span[style*="background-color"] strong {
+    color: #1c1917;
+  }
+  /* Жёстко тёмные тексты rich-текста (b/strong #1c1917, s #78716c) ночью — светлые */
+  .dark .rich-view b, .dark .rich-view strong,
+  .dark .rich-editor b, .dark .rich-editor strong,
+  .dark .rich-html b, .dark .rich-html strong {
+    color: var(--dk-t900);
+  }
+  .dark .rich-view s, .dark .rich-editor s, .dark .rich-html s {
+    color: var(--dk-t500);
+  }
+}
+
+/* Шкала-линейка таймера ГалИНКИ (яркий инлайновый градиент) — приглушаем ночью */
+.dark .galinki-ruler { filter: saturate(0.55) brightness(0.8); }

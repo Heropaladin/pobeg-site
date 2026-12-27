@@ -585,7 +585,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
               key={u.id}
               className={`rounded-3xl border-2 p-4 transition ${
                 completed
-                  ? 'border-emerald-400 bg-gradient-to-b from-emerald-100 to-teal-100 shadow-[0_0_30px_-4px_rgba(16,185,129,0.6)]'
+                  ? 'border-emerald-400 bg-gradient-to-b from-emerald-100 to-teal-100 shadow-[0_0_30px_-4px_rgba(16,185,129,0.6)] dark:shadow-[0_0_26px_-8px_rgba(16,185,129,0.3)]'
                   : 'border-orange-100 bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]'
               }`}
             >

@@ -497,7 +497,7 @@ function ContentTextView({ block, lang, rate }: { block: TextLessonBlock; lang: 
       <div className="flex items-start gap-3 rounded-2xl border-l-4 border-orange-400 bg-orange-50 px-4 py-3">
         <div className="min-w-0 flex-1 space-y-1">
           {block.calloutTitle.trim() && <div className="font-black text-orange-600">{block.calloutTitle}</div>}
-          <p className="whitespace-pre-wrap text-[15px] font-medium leading-relaxed text-gray-700" dangerouslySetInnerHTML={{ __html: block.html }} />
+          <p className="rich-html whitespace-pre-wrap text-[15px] font-medium leading-relaxed text-gray-700" dangerouslySetInnerHTML={{ __html: block.html }} />
         </div>
         {(block.audioText.trim() || block.audioUrl) && (
           <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
@@ -507,7 +507,7 @@ function ContentTextView({ block, lang, rate }: { block: TextLessonBlock; lang: 
   }
   return (
     <div className="flex items-start justify-between gap-3">
-      <div className="space-y-2 text-[15.5px] leading-relaxed text-gray-800" dangerouslySetInnerHTML={{ __html: block.html }} />
+      <div className="rich-html space-y-2 text-[15.5px] leading-relaxed text-gray-800" dangerouslySetInnerHTML={{ __html: block.html }} />
       {(block.audioText.trim() || block.audioUrl) && (
         <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
       )}

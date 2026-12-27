@@ -125,7 +125,7 @@ function TimerBar({ elapsedMs, frozen, timedOut }: { elapsedMs: number; frozen: 
       <div className="relative h-2.5 w-full overflow-hidden rounded-full">
         {/* цветные зоны шкалы: 6.7% (2 с) / 10% (3 с) / 83.3% (25 с) от полных 30 секунд */}
         <div
-          className="absolute inset-0"
+          className="galinki-ruler absolute inset-0"
           style={{ background: 'linear-gradient(to right, #10B981 0%, #10B981 6.7%, #FBBF24 6.7%, #FBBF24 16.7%, #FB923C 16.7%, #FB923C 100%)' }}
         />
         {/* прошедшее время: ползёт слева направо, при ответе замирает на месте */}

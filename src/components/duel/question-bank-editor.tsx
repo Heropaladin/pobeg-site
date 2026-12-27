@@ -17,7 +17,7 @@ import { playQuestionAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitPracticeConfig } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { ChevronDown, ChevronUp, Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Image as ImageIcon, Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION', 'READING']
@@ -61,9 +61,15 @@ const parseOptions = (raw: string) =>
 function QuestionFormFields({
   form,
   setForm,
+  onPickImage,
+  imageUploading,
 }: {
   form: QuestionFormState
   setForm: (f: QuestionFormState) => void
+  /** Открыть диалог выбора файла картинки (цель решает родитель) */
+  onPickImage: () => void
+  /** Идёт загрузка картинки именно для этой формы */
+  imageUploading: boolean
 }) {
   return (
     <div className="space-y-2">
@@ -138,12 +144,41 @@ function QuestionFormFields({
         placeholder="Пояснение после ответа (необязательно)"
         className={inputCls}
       />
-      <Input
-        value={form.imageUrl}
-        onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-        placeholder="URL картинки (необязательно): /images/bakery.png или https://…"
-        className={inputCls}
-      />
+      <div className="flex gap-2">
+        <Input
+          value={form.imageUrl}
+          onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+          placeholder="Картинка к вопросу: URL или кнопка «Загрузить» (необязательно)"
+          className={`${inputCls} min-w-0 flex-1`}
+        />
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onPickImage}
+          disabled={imageUploading}
+          className="h-11 shrink-0 rounded-2xl border-teal-200 px-3 font-bold text-teal-600 hover:border-teal-400 hover:bg-teal-50"
+        >
+          {imageUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
+          <span className="ml-1">Загрузить</span>
+        </Button>
+      </div>
+      {form.imageUrl.trim() && (
+        <div className="flex items-center gap-2">
+          <img
+            src={form.imageUrl}
+            alt="Картинка вопроса"
+            className="h-16 w-16 rounded-xl border border-orange-100 bg-white object-cover"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setForm({ ...form, imageUrl: '' })}
+            className="h-9 rounded-2xl px-3 text-xs font-bold text-gray-500"
+          >
+            <X className="mr-1 h-3.5 w-3.5" /> Убрать картинку
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
@@ -382,6 +417,51 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
     }
   }
 
+  // ── Картинка: тот же паттерн, что у аудио — один скрытый <input type=file>,
+  // куда прикрепить — решает imageTargetRef (существующий вопрос / форма добавления / форма правки)
+  type ImageTarget = { kind: 'question' | 'form' | 'edit'; id?: string }
+  const [imageUploading, setImageUploading] = useState(false)
+  const [imageTargetId, setImageTargetId] = useState<string | null>(null)
+  const imagePickRef = useRef<HTMLInputElement>(null)
+  const imageTargetRef = useRef<ImageTarget | null>(null)
+
+  const pickImage = (target: ImageTarget) => {
+    imageTargetRef.current = target
+    setImageTargetId(target.id ?? target.kind)
+    imagePickRef.current?.click()
+  }
+
+  const onImageChosen = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    const target = imageTargetRef.current
+    if (!file || !target) return
+    setImageUploading(true)
+    try {
+      const { url } = await api.uploadImage(file)
+      if (target.kind === 'question' && target.id) {
+        await api.updateQuestion(target.id, { imageUrl: url })
+        toast({ title: 'Картинка прикреплена', description: file.name })
+      } else if (target.kind === 'edit') {
+        setQEditForm((f) => ({ ...f, imageUrl: url }))
+        toast({ title: 'Картинка готова — не забудьте «Сохранить»', description: file.name })
+      } else {
+        setQForm((f) => ({ ...f, imageUrl: url }))
+        toast({ title: 'Картинка готова для нового вопроса', description: file.name })
+      }
+      if (target.kind === 'question') onChanged()
+    } catch (err) {
+      toast({
+        title: err instanceof Error ? err.message : 'Не удалось загрузить картинку',
+        variant: 'destructive',
+      })
+    } finally {
+      setImageUploading(false)
+      setImageTargetId(null)
+      imageTargetRef.current = null
+    }
+  }
+
   const run = async (fn: () => Promise<unknown>, okMsg: string) => {
     setBusy(true)
     try {
@@ -507,7 +587,12 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
           editQId === q.id ? (
             /* ── Инлайн-форма правки вопроса ── */
             <div key={q.id} className="rounded-xl border-2 border-teal-200 bg-teal-50/40 px-3 py-3">
-              <QuestionFormFields form={qEditForm} setForm={setQEditForm} />
+              <QuestionFormFields
+                form={qEditForm}
+                setForm={setQEditForm}
+                onPickImage={() => pickImage({ kind: 'edit' })}
+                imageUploading={imageUploading && imageTargetId === 'edit'}
+              />
               <div className="mt-2 flex gap-2">
                 <Button
                   onClick={() => void saveQuestion()}
@@ -571,6 +656,29 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
                 </button>
               )}
               <button
+                onClick={() => pickImage({ kind: 'question', id: q.id })}
+                disabled={imageUploading}
+                aria-label="Прикрепить картинку к вопросу"
+                title="Прикрепить картинку"
+                className="shrink-0 rounded-full bg-teal-100 p-2 text-teal-600 hover:bg-teal-200 disabled:opacity-40"
+              >
+                {imageUploading && imageTargetId === q.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ImageIcon className="h-4 w-4" />
+                )}
+              </button>
+              {q.imageUrl && (
+                <button
+                  onClick={() => void run(() => api.updateQuestion(q.id, { imageUrl: '' }), 'Картинка убрана')}
+                  aria-label="Убрать картинку вопроса"
+                  title="Убрать картинку"
+                  className="shrink-0 rounded-full p-2 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+              <button
                 onClick={() => startEditQuestion(q)}
                 aria-label="Редактировать вопрос"
                 title="Редактировать вопрос"
@@ -596,7 +704,12 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
       {/* ── Форма добавления ── */}
       <div className="space-y-2 border-t border-orange-100 pt-3">
         <p className="text-sm font-black text-gray-800">Добавить вопрос</p>
-        <QuestionFormFields form={qForm} setForm={setQForm} />
+        <QuestionFormFields
+          form={qForm}
+          setForm={setQForm}
+          onPickImage={() => pickImage({ kind: 'form' })}
+          imageUploading={imageUploading && imageTargetId === 'form'}
+ />
         {/* Свой аудиофайл: доступен для ЛЮБОГО типа вопроса и для ЛИСТЕНИНГА тоже */}
         <div className="flex gap-2">
           <Input
@@ -631,6 +744,8 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
 
       {/* Скрытый выбор файла для прикрепления аудио (к вопросу / форме) */}
       <input ref={audioPickRef} type="file" accept="audio/*,.mp3,.wav,.ogg,.m4a" className="hidden" onChange={(e) => void onAudioChosen(e)} />
+      {/* Скрытый выбор файла для прикрепления картинки (к вопросу / форме добавления / форме правки) */}
+      <input ref={imagePickRef} type="file" accept="image/*,.png,.jpg,.jpeg,.webp,.gif" className="hidden" onChange={(e) => void onImageChosen(e)} />
     </div>
   )
 }
