@@ -19,6 +19,8 @@ export interface UnitInfo {
   wordsCount: number
   grammarCount: number
   questionsCount: number
+  /** Экзамен юнита (4 секции × 9 вопросов): есть ли, сколько вопросов на попытке + статус игрока */
+  exam?: { total: number; passed: boolean; attempts: number; bestPercent: number } | null
 }
 
 export interface CourseWithUnits extends CourseInfo {

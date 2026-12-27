@@ -12,19 +12,32 @@ import { PrismaClient } from '@prisma/client'
  * Схема накатывается через `prisma db push` (DIRECT_URL), учебный контент
  * досеивается аддитивно при пустой базе (см. src/lib/server/db-persistence.ts).
  */
+// Песочница/дев-стенд: встроенный PostgreSQL (scripts/local-db.mjs, bun run db:up).
+// SQLite НЕВОЗМОЖЕН: прод-схема (provider postgresql) генерирует для Json-дефолтов
+// DDL «DEFAULT {}», который SQLite не принимает — поэтому дев работает на
+// настоящем PostgreSQL из встроенных бинарников (embedded-postgres).
+const LOCAL_PG_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/custom'
+
 export function resolveDatabaseUrl(): string {
-  const fromEnv = process.env.DATABASE_URL
-  if (!fromEnv) {
-    throw new Error(
-      '[db] DATABASE_URL не задан. Внешняя база (Supabase PostgreSQL) обязательна: ' +
-        'пропиши DATABASE_URL (postgresql://…) в .env или в окружении среды запуска.'
-    )
+  const fromEnv = process.env.DATABASE_URL?.trim() || ''
+  const isPg = fromEnv.startsWith('postgresql://') || fromEnv.startsWith('postgres://')
+
+  // Прод (Render): DATABASE_URL всегда postgresql://… (Supabase) — как было.
+  if (process.env.NODE_ENV === 'production') {
+    if (!isPg) {
+      throw new Error(
+        '[db] В проде DATABASE_URL должен быть postgresql://… (Supabase). ' +
+          'Проверь переменные окружения хостинга.'
+      )
+    }
+    return fromEnv
   }
-  if (fromEnv.startsWith('file:')) {
-    throw new Error(
-      '[db] DATABASE_URL указывает на файл (file:), а проект работает только с внешней ' +
-        'PostgreSQL-базой. Замени на строку подключения Supabase (postgresql://…).'
-    )
+
+  // Дев/песочница: окружение часто содержит SQLite-заглушку (DATABASE_URL=file:…,
+  // экспортируется песочницей ПОВЕРХ .env) — заменяем её встроенным PostgreSQL.
+  // Правки в .env не помогут: переменные окружения сильнее файлов .env.
+  if (!isPg) {
+    return LOCAL_PG_URL
   }
   return fromEnv
 }

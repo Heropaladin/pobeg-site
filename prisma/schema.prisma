@@ -798,3 +798,53 @@ model PlayerLanguageLevel {
   @@unique([playerId, language])
   @@map("player_language_levels")
 }
+
+// ─── Экзамен юнита: 4 секции × 9 вопросов = 36, пул вопросов на секцию ────────
+// Секции (порядок фикс): listening (Аудирование) → reading (Чтение) →
+// vocabulary (Лексика) → grammar (Грамматика). В секции — ПУЛ вопросов
+// (30–40), на экзамене берётся pick (9) из пула. Один экзамен на юнит
+// (unitId unique). Конфиг секций в JSONB sections:
+// [{ key, pick, minCorrect, questions: [{ id, prompt, passage?, audioUrl?,
+//    audioText?, mode: 'choice'|'text', options: [], answer, explanation? }] }]
+// Пороги: общий passPercent% (по умолчанию 80 → 29/36) И каждая секция —
+// не меньше minCorrect верных (аудирование 5/9, остальные 6/9).
+model UnitExam {
+  id          String   @id @default(cuid())
+  unitId      String   @unique @map("unit_id") // один экзамен на юнит
+  title       String   @default("")
+  description String   @default("")
+  passPercent Int      @default(80) // общий порог сдачи, %
+  sections    Json     @default("[]") // конфигурация 4 секций с пулами вопросов
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  attempts    UnitExamAttempt[]
+
+  @@map("unit_exams")
+}
+
+// Попытка экзамена юнита. Создаётся при СТАРТЕ (status = in_progress) вместе с
+// выпавшими вопросами (questionIds — для анти-повтора: при следующей попытке
+// чаще берутся вопросы, которых ещё не было; исчерпан пул — реже всего
+// выпадавшие). Сабмит закрывает попытку: ответы, результат по секциям.
+// Кулдаун: 1-я и 2-я попытки без КД, 3-я через час, 4-я и далее через 6 ч;
+// после СДАННОЙ попытки КД нет (пересдача по желанию — всегда открыта).
+model UnitExamAttempt {
+  id          String    @id @default(cuid())
+  examId      String    @map("exam_id")
+  exam        UnitExam  @relation(fields: [examId], references: [id], onDelete: Cascade)
+  playerId    String    @map("player_id") // PlayerStats.id, без FK
+  status      String    @default("in_progress") // in_progress | submitted
+  questionIds Json      @default("[]") @map("question_ids") // выпавшие вопросы попытки
+  answers     Json      @default("[]") // [{ questionId, answer }] — сырые ответы игрока
+  correct     Int       @default(0)
+  total       Int       @default(0)
+  percent     Int       @default(0)
+  passed      Boolean   @default(false)
+  sectionStats Json     @default("[]") @map("section_stats") // [{ key, title, correct, total, minCorrect, passed }]
+  createdAt   DateTime  @default(now()) @map("created_at")
+  submittedAt DateTime? @map("submitted_at")
+
+  @@index([examId, playerId])
+  @@index([playerId])
+  @@map("unit_exam_attempts")
+}

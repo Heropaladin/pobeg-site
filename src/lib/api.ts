@@ -152,6 +152,103 @@ export interface ExamQuestionDto {
   imageUrl: string
 }
 
+// ─── Экзамен юнита: 4 секции × 9 вопросов = 36 ─────────────────────────────────
+// Вопрос пула (редактор учителя: answer/explanation видны; ученику — нет)
+export interface UnitExamQuestionDto {
+  id: string
+  prompt: string
+  passage: string
+  audioUrl: string
+  audioText: string
+  mode: 'choice' | 'text'
+  options: string[]
+  answer?: string
+  explanation?: string
+}
+
+// Секция полного конфига (god-редактор)
+export interface UnitExamSectionFullDto {
+  key: 'listening' | 'reading' | 'vocabulary' | 'grammar'
+  pick: number
+  minCorrect: number
+  questions: UnitExamQuestionDto[]
+}
+
+// Payload сохранения из редактора
+export interface UnitExamSectionPayload {
+  key: 'listening' | 'reading' | 'vocabulary' | 'grammar'
+  pick: number
+  minCorrect: number
+  questions: UnitExamQuestionDto[]
+}
+
+export interface UnitExamFullDto {
+  id: string
+  unitId: string
+  title: string
+  description: string
+  passPercent: number
+  sections: UnitExamSectionFullDto[]
+}
+
+// Метаданные для ученика (без эталонов)
+export interface UnitExamMetaDto {
+  id: string
+  unitId: string
+  title: string
+  description: string
+  passPercent: number
+  sections: { key: string; title: string; pick: number; minCorrect: number; poolSize: number }[]
+}
+
+// Врата попытки: кулдаун, номер попытки, подряд неудач, лучший результат
+export interface UnitExamStatusDto {
+  canStart: boolean
+  cooldownRemainingMs: number
+  cooldownLabel: string
+  nextAttemptNumber: number
+  failedStreak: number
+  attempts: number
+  passed: boolean
+  bestPercent: number
+  lastAttemptAt: string | null
+}
+
+// Старт попытки: вопросы БЕЗ эталонов (проверка на сервере)
+export interface UnitExamStartDto {
+  attemptId: string
+  passPercent: number
+  sections: {
+    key: string
+    title: string
+    pick: number
+    minCorrect: number
+    questions: Omit<UnitExamQuestionDto, 'answer' | 'explanation'>[]
+  }[]
+}
+
+// Результат попытки: итог + секции + разбор каждого вопроса
+export interface UnitExamReviewRowDto {
+  questionId: string
+  sectionKey: string
+  prompt: string
+  passage: string
+  mode: 'choice' | 'text'
+  options: string[]
+  given: string
+  expected: string
+  correct: boolean
+  explanation: string
+}
+
+export interface UnitExamResultDto {
+  attempt: { id: string; correct: number; total: number; percent: number; passed: boolean; createdAt: string }
+  passPercent: number
+  sections: { key: string; title: string; correct: number; total: number; minCorrect: number; passed: boolean }[]
+  review: UnitExamReviewRowDto[]
+  nextGate: UnitExamStatusDto
+}
+
 // Результат попытки (юнит или экзамен): правильно/неправильно/процент.
 // prevBest — лучшая ПРОШЛАЯ попытка (для подсветки лучше/хуже/поровну).
 export interface AttemptResultDto {
@@ -333,7 +430,66 @@ async function json<T>(url: string, init?: RequestInit, opts?: { timeoutMs?: num
 }
 
 export const api = {
-  getCourses: () => json<{ courses: CourseWithUnits[] }>('/api/courses'),
+  // playerId — персональный статус экзаменов юнитов на плашках (сдан/попытки/лучший)
+  getCourses: (playerId = '') =>
+    json<{ courses: CourseWithUnits[] }>(`/api/courses${playerId ? `?playerId=${encodeURIComponent(playerId)}` : ''}`),
+
+  // ─── Экзамен юнита: 4 секции × 9 вопросов, пул + анти-повтор + кулдаун ──────
+  // Метаданные экзамена (без эталонов) + врата следующей попытки игрока
+  getUnitExam: (unitId: string, playerId = '') =>
+    json<{
+      exam: import('./api').UnitExamMetaDto | null
+      status: import('./api').UnitExamStatusDto | null
+    }>(`/api/units/${encodeURIComponent(unitId)}/exam${playerId ? `?playerId=${encodeURIComponent(playerId)}` : ''}`),
+
+  // Полный конфиг с эталонами — редактор учителя (god); 403 для остальных
+  getUnitExamForGod: (unitId: string) =>
+    json<{ exam: import('./api').UnitExamFullDto | null }>(
+      `/api/units/${encodeURIComponent(unitId)}/exam?god=1`,
+      { headers: api.godAuthHeaders() },
+    ),
+
+  // Сохранить экзамен юнита (upsert по юниту; god)
+  saveUnitExam: (
+    unitId: string,
+    data: { title: string; description: string; passPercent?: number; sections: import('./api').UnitExamSectionPayload[] },
+  ) =>
+    json<{ ok: boolean; id: string }>(`/api/units/${encodeURIComponent(unitId)}/exam`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Удалить экзамен юнита вместе с попытками (god)
+  deleteUnitExam: (unitId: string) =>
+    json<{ ok: boolean }>(`/api/units/${encodeURIComponent(unitId)}/exam`, {
+      method: 'DELETE',
+      headers: api.godAuthHeaders(),
+    }),
+
+  // СТАРТ попытки: вопросы без эталонов (анти-повтор на сервере), attemptId
+  // для сабмита; 423 = кулдаун (ошибка несёт cooldownLabel)
+  startUnitExamAttempt: (unitId: string, playerId: string) =>
+    json<import('./api').UnitExamStartDto>(`/api/units/${encodeURIComponent(unitId)}/exam/attempt`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'start', playerId }),
+    }),
+
+  // САБМИТ: сервер проверяет ответы → итог, секции, разбор, врата следующей попытки
+  submitUnitExamAttempt: (
+    unitId: string,
+    data: { playerId: string; attemptId: string; answers: Record<string, string> },
+  ) =>
+    json<import('./api').UnitExamResultDto>(`/api/units/${encodeURIComponent(unitId)}/exam/attempt`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'submit', ...data }),
+    }),
+
+  // ─── Начать юнит заново: сброс UnitProgress + LessonProgress юнита ────────
+  resetUnitProgress: (playerId: string, unitId: string) =>
+    json<{ ok: boolean; deleted: { unitProgress: number; lessonProgress: number } }>(
+      '/api/player/unit-progress/reset',
+      { method: 'POST', body: JSON.stringify({ playerId, unitId }) },
+    ),
 
   // ─── Глобальный словарь (страница «Словарь курса» + модалка в редакторе) ───
   // Чтение публичное; правки сервер закрывает god-режимом (заголовки прикладываются

@@ -12,6 +12,7 @@ import { useToast } from '@/hooks/use-toast'
 import { LessonStepper } from './lesson-stepper'
 import { UnitContentEditor } from './unit-content-editor'
 import { QuestionBankEditor } from './question-bank-editor'
+import { UnitExamEditor } from './unit-exam-editor'
 import { Loader2, Pencil, Save } from 'lucide-react'
 
 // Крошечный карандаш: «править этот блок прямо здесь» (god-режим)
@@ -188,7 +189,7 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
           else setTab(v)
         }}
       >
-        <TabsList className={`mb-3 grid h-10 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-3' : 'grid-cols-1'}`}>
+        <TabsList className={`mb-3 grid h-10 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-4' : 'grid-cols-1'}`}>
           <TabsTrigger value="lesson" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
             📘 Урок
           </TabsTrigger>
@@ -201,6 +202,11 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
           {isGodAccountUser && (
             <TabsTrigger value="questions" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
               ❓ Вопросы
+            </TabsTrigger>
+          )}
+          {isGodAccountUser && (
+            <TabsTrigger value="exam" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
+              🎓 Экзамен
             </TabsTrigger>
           )}
         </TabsList>
@@ -228,6 +234,11 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
               onChanged={reload}
             />
           </div>
+        </TabsContent>
+
+        {/* ═══ ЭКЗАМЕН ЮНИТА (god): 4 секции × 9 вопросов, пулы + пороги + кулдаун ═══ */}
+        <TabsContent value="exam">
+          <UnitExamEditor unitId={unit.id} unitTitle={unit.title} onChanged={reload} />
         </TabsContent>
       </Tabs>
     </div>

@@ -31,6 +31,7 @@ import { useActivity } from '@/lib/use-activity' // Task 2-b: активност
 import { useAuthState } from '@/lib/account'
 import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
+import { UnitExamRunner } from './unit-exam-runner'
 import { WordsDeckDialog } from './words-deck-dialog'
 import { WordMistakesDialog } from './word-mistakes-dialog'
 import { ExamsView } from './exams-view'
@@ -38,7 +39,7 @@ import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { langFromSpeechLang } from '@/lib/langs'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, Trash2, Zap } from 'lucide-react'
+import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, RotateCcw, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -148,20 +149,22 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const quizMistakes = usePlayer((s) => s.quizMistakes)
   const [unitProgress, setUnitProgress] = useState<Record<string, UnitProgressInfo>>({})
   const [mistakesOpen, setMistakesOpen] = useState(false)
+  // ── Экзамен юнита + «Начать заново» ──
+  const [examUnitId, setExamUnitId] = useState<string | null>(null)
+  const [resetUnitId, setResetUnitId] = useState<string | null>(null)
+  const [resetting, setResetting] = useState(false)
 
-  useEffect(() => {
+  const reloadProgress = useCallback(() => {
     if (!playerId) return
-    let alive = true
     api
       .getUnitProgress(playerId)
-      .then((res) => {
-        if (alive) setUnitProgress(res.progress)
-      })
+      .then((res) => setUnitProgress(res.progress))
       .catch(() => undefined)
-    return () => {
-      alive = false
-    }
-  }, [playerId, unitId]) // unitId: вернулись из юнита — освежаем бейджи
+  }, [playerId])
+
+  useEffect(() => {
+    reloadProgress()
+  }, [reloadProgress, unitId]) // unitId: вернулись из юнита — освежаем бейджи
   // Правки контента (создание/редактирование/удаление курсов и юнитов) — только
   // владельцу (аккаунт Li). Сервер тоже закрывает правки god-проверкой: игроки
   // учатся как раньше, но кнопки «создать/удалить» им просто не показываются.
@@ -174,11 +177,12 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   useActivity(courseId && unitId ? 'study' : '', activityUnit?.title ? `учит ${activityUnit.title}` : 'проходит урок')
 
   const load = useCallback(() => {
+    // playerId — персональный статус экзаменов юнитов (сдан/попытки) на плашках
     api
-      .getCourses()
+      .getCourses(playerId)
       .then((res) => setCourses(res.courses))
       .catch(() => setLoadError('Не удалось загрузить курсы. Обновите страницу.'))
-  }, [])
+  }, [playerId])
 
   useEffect(() => {
     load()
@@ -288,6 +292,24 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     }
   }
 
+  // «Начать заново»: сброс прогресса юнита (шаги/задания/пройден) и открытие урока с первого шага
+  const confirmResetUnit = async () => {
+    if (!resetUnitId) return
+    setResetting(true)
+    try {
+      await api.resetUnitProgress(playerId, resetUnitId)
+      toast({ title: 'Прогресс юнита сброшен', description: 'Юнит начинается с первого шага — слова в словаре остались.' })
+      setResetUnitId(null)
+      reloadProgress()
+      load() // статус экзамена/счётчики на плашках
+      setUnitId(resetUnitId) // сразу открываем урок с начала
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось сбросить прогресс', variant: 'destructive' })
+    } finally {
+      setResetting(false)
+    }
+  }
+
   if (!courses && !loadError) {
     return (
       <div className="grid place-items-center py-20 text-teal-500">
@@ -297,6 +319,26 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   }
   if (loadError) {
     return <div className="mx-auto max-w-md px-4 py-10 text-center font-semibold text-red-500">{loadError}</div>
+  }
+
+  // ─── Экзамен юнита — отдельный экран (вместо списка юнитов) ───
+  if (courseId && examUnitId) {
+    const examCourse = courses?.find((c) => c.id === courseId)
+    return (
+      <UnitExamRunner
+        unitId={examUnitId}
+        unitTitle={examCourse?.units.find((u) => u.id === examUnitId)?.title ?? 'Юнит'}
+        speechLang={examCourse?.speechLang ?? 'en-US'}
+        playerId={playerId}
+        onExit={(refresh) => {
+          setExamUnitId(null)
+          if (refresh) {
+            load()
+            reloadProgress()
+          }
+        }}
+      />
+    )
   }
 
   // ─── Страница юнита рендерится отдельно (unit-view) — всегда на вкладке «Курсы» ───
@@ -641,6 +683,34 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                   <Zap className="mr-1 h-4 w-4" /> Практика
                 </Button>
               </div>
+              {/* Вторая строка: «Экзамен юнита» (если учитель создал экзамен) и
+                  «Начать заново» (юнит пройден — можно перепройти с нуля) */}
+              {(Boolean(u.exam && u.exam.total > 0) || completed) && (
+                <div className="mt-2 flex gap-2">
+                  {u.exam && u.exam.total > 0 && (
+                    <Button
+                      onClick={() => setExamUnitId(u.id)}
+                      className={
+                        u.exam.passed
+                          ? 'h-10 flex-1 rounded-2xl bg-emerald-500 font-black text-white hover:bg-emerald-600'
+                          : 'h-10 flex-1 rounded-2xl bg-violet-500 font-black text-white hover:bg-violet-600'
+                      }
+                    >
+                      {u.exam.passed ? <CheckCircle2 className="mr-1 h-4 w-4" /> : <GraduationCap className="mr-1 h-4 w-4" />}
+                      Экзамен{u.exam.passed ? ' сдан' : ''}
+                    </Button>
+                  )}
+                  {completed && (
+                    <Button
+                      onClick={() => setResetUnitId(u.id)}
+                      variant="outline"
+                      className="h-10 flex-1 rounded-2xl border-2 border-gray-200 font-black text-gray-500 hover:bg-gray-50"
+                    >
+                      <RotateCcw className="mr-1 h-4 w-4" /> Начать заново
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           )
         })}
@@ -692,6 +762,28 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Подтверждение «Начать заново»: сброс прогресса юнита */}
+      <AlertDialog open={Boolean(resetUnitId)} onOpenChange={(v) => !v && setResetUnitId(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Начать юнит заново?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Сбросится прогресс юнита: пройденные шаги, решённые задания и ошибки юнита. Слова, которые уже осели в словаре, и сданные экзамены останутся.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Отмена</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={confirmResetUnit}
+              disabled={resetting}
+              className="bg-teal-600 hover:bg-teal-700"
+            >
+              {resetting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : null} Начать заново
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <CourseDialog
         open={courseDialogOpen}
