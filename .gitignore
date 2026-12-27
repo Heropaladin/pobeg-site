@@ -64,12 +64,15 @@ tool-results/
 
 # база данных — в git НЕ хранится: каждый коммит с ней перезаписывал бы
 # продовую базу песочничной копией (аккаунты и прогресс игроков терялись).
-# Прод работает с постоянной базой /app/data/custom.db (start.sh),
-# сид для первого запуска собирает .zscripts/database-runtime-build.sh
+# Прод работает с внешней базой Supabase PostgreSQL (DATABASE_URL на хостинге).
+# Песочница — встроенный PostgreSQL с данными в db/pgdata: бинарные файлы БД
+# не коммитим (67 МБ в каждом деплой-архиве + битые WAL при бинарных диффах).
 /db/custom.db
 /db/custom.db-wal
 /db/custom.db-shm
 /db/seed.db
+/db/pgdata/
+/tmp-op/
 
 # pid-файл дев-сервера
 .zscripts/dev.pid

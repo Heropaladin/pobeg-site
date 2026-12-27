@@ -186,6 +186,7 @@ export interface FrogStateDto {
   fedWords: FrogFedWord[]
   lastDayKey: string
   ritual: FrogRitualDto | null // активный обряд воскрешения (null — не идёт)
+  extendMinutes: number // разовая отсрочка полуночи (компенсация сбоев сервера)
   serverNowMs: number
 }
 

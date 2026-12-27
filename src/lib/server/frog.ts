@@ -72,6 +72,9 @@ interface FrogRow {
   ritualQueue: Prisma.JsonValue
   ritualTotal: number
   ritualBurned: number
+  // Разовая отсрочка полуночи (схема FrogEscape.extendMinutes): локальная
+  // полночь дня наступает на N минут позже — компенсация сбоев сервера.
+  extendMinutes: number
   createdAt: Date
   updatedAt: Date
 }
@@ -223,6 +226,7 @@ export function frogStateDto(row: FrogRow, now = Date.now()): FrogStateDto {
     fedWords: fedWordsOf(row),
     lastDayKey: row.lastDayKey,
     ritual: ritualDtoOf(row),
+    extendMinutes: row.extendMinutes,
     serverNowMs: now,
   }
 }
@@ -252,6 +256,7 @@ const EMPTY_STATE: FrogStateDto = {
   fedWords: [],
   lastDayKey: '',
   ritual: null,
+  extendMinutes: 0,
   serverNowMs: Date.now(),
 }
 
@@ -289,7 +294,11 @@ export function frogSummaryDto(row: FrogRow): FrogSummary {
  * за пропущенный день — вернуться к живой лягушке после полного дня без пропусков нельзя.
  */
 async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; rollover: FrogRollover }> {
-  const today = frogLocalDayKey(now, row.tzOffsetMinutes)
+  // Отсрочка полуночи (extendMinutes): часы для смены дня отматываются назад
+  // на N минут — «сегодня» держится дольше, и ролловер (суд дня) наступает
+  // позже. Одноразово: при любом ролловере ниже extendMinutes сбрасывается в 0.
+  const graceMs = Math.max(0, Math.min(24 * 60, Number(row.extendMinutes) || 0)) * 60_000
+  const today = frogLocalDayKey(now - graceMs, row.tzOffsetMinutes)
   if (!row.lastDayKey || row.lastDayKey === today || !row.alive) {
     if (row.alive && row.lastDayKey === '') {
       const fresh = { ...row, lastDayKey: today }
@@ -334,6 +343,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
           doneDayKey: '', // новый день пока не выполнен
           escapes: { increment: 1 }, // успешный побег: счётчик растёт каждый выполненный день
           lastDayKey: today,
+          extendMinutes: 0, // продление израсходовано — полночь снова в своё время
           ...grad,
         },
       })
@@ -351,6 +361,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
         deaths: { increment: 1 },
         bestTotalWords: Math.max(row.bestTotalWords, row.totalWords),
         lastDayKey: today,
+        extendMinutes: 0,
       },
     })
     return {
@@ -367,6 +378,7 @@ async function resolveDay(row: FrogRow, now: number): Promise<{ row: FrogRow; ro
       deaths: { increment: 1 },
       bestTotalWords: Math.max(row.bestTotalWords, row.totalWords),
       lastDayKey: today,
+      extendMinutes: 0,
     },
   })
   return { row: updated, rollover: { kind: 'died', fromNorm: row.dailyNorm, toNorm: row.dailyNorm } }
