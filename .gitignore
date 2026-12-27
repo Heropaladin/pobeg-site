@@ -72,7 +72,7 @@ tool-results/
 /db/custom.db-shm
 /db/seed.db
 /db/pgdata/
-/tmp-op/
+/.tmp-op/
 
 # pid-файл дев-сервера
 .zscripts/dev.pid
