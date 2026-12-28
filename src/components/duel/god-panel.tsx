@@ -33,7 +33,7 @@ import type { FrogStateDto } from '@/lib/frog'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { AvatarCropDialog } from './avatar-crop-dialog'
-import { Coins, FlaskConical, ImageUp, Loader2, Pencil, ShoppingBag, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
+import { Coins, FlaskConical, Hourglass, ImageUp, Loader2, Pencil, ShoppingBag, Sparkles, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
@@ -71,7 +71,7 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
     load()
   }, [load])
 
-  const act = async (action: 'rename' | 'unlock' | 'lock', frogName?: string) => {
+  const act = async (action: 'rename' | 'unlock' | 'lock' | 'extend' | 'cancel_extend' | 'resurrect', frogName?: string) => {
     setBusy(true)
     try {
       const res = await api.godFrogAction({ targetPlayerId: playerId, action, frogName })
@@ -84,7 +84,13 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
             ? `Лягушка «${displayName}» теперь называется «${res.state.frogName}».`
             : action === 'unlock'
               ? `Дневной лимит снят: «${displayName}» может проходить день за днём без ожидания полуночи — выполненные дни засчитываются сразу.`
-              : `Дневной лимит «${displayName}» возвращён — дальше по одному дню в сутки.`,
+              : action === 'lock'
+                ? `Дневной лимит «${displayName}» возвращён — дальше по одному дню в сутки.`
+                : action === 'extend'
+                  ? `Отсрочка выдана: сегодня у «${displayName}» есть время до 01:00, чтобы закрыть рацион. Завтра отсрочка уже не действует — полночь снова в 00:00.`
+                  : action === 'cancel_extend'
+                    ? 'Отсрочка отменена — судный день снова в обычную полночь.'
+                    : `Лягушка «${res.state.frogName}» мгновенно воскрешена: забег продолжается с оставшихся слов.`,
       })
     } catch (e) {
       toast({
@@ -126,8 +132,66 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
       <div className="text-sm font-black text-purple-900">🐸 Побег от Оли</div>
       <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
         День {state.dayNumber} · норма {state.dailyNorm} слов (съедено сегодня {state.fedToday}) · всего слов за забег {state.totalWords}.{' '}
-        {state.alive ? 'Лягушка жива.' : 'Забег завершён (погибла) — до нового забега правки ограничены.'}
+        {state.alive ? 'Лягушка жива.' : 'Забег завершён (погибла) — можно воскресить мгновенно или начать заново.'}
       </p>
+
+      {/* Одноразовая отсрочка +1 час: судный день сегодня в 01:00 вместо 00:00.
+          Завтра автоматически снова 00:00 (extendMinutes сбрасывается при ролловере) */}
+      {state.alive && (
+        <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 pr-2">
+              <div className="text-xs font-black text-gray-900">Отсрочка +1 час</div>
+              <div className="text-[11px] font-semibold text-gray-400">
+                {state.extendMinutes > 0
+                  ? 'Активна: сегодня у игрока время до 01:00. Одноразово — завтра снова до 00:00.'
+                  : 'Одноразово даёт игроку время до 01:00 закрыть рацион. Завтра полночь снова в 00:00.'}
+              </div>
+            </div>
+            {state.extendMinutes > 0 ? (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void act('cancel_extend')}
+                className="h-8 shrink-0 rounded-full border border-amber-300 bg-white px-2.5 text-[11px] font-black text-amber-700 hover:bg-amber-50"
+              >
+                <X className="mr-1 h-3 w-3" /> Отменить отсрочку
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => void act('extend')}
+                className="h-8 shrink-0 rounded-full bg-amber-500 px-2.5 text-[11px] font-black text-white hover:bg-amber-600"
+              >
+                <Hourglass className="mr-1 h-3 w-3" /> Дать час (до 01:00)
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Мгновенное воскрешение погибшей лягушки — без обряда и без задержек */}
+      {!state.alive && (
+        <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 pr-2">
+              <div className="text-xs font-black text-gray-900">Мгновенное воскрешение</div>
+              <div className="text-[11px] font-semibold text-gray-400">
+                Вернуть лягушку к жизни прямо сейчас — без обряда: забег продолжится с оставшихся слов.
+              </div>
+            </div>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => void act('resurrect')}
+              className="h-8 shrink-0 rounded-full bg-emerald-600 px-2.5 text-[11px] font-black text-white hover:bg-emerald-700"
+            >
+              <Sparkles className="mr-1 h-3 w-3" /> Воскресить
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Разблокировка дневного лимита */}
       <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5">

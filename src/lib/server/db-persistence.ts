@@ -182,6 +182,40 @@ async function ensureNewTables(): Promise<void> {
       CONSTRAINT "player_language_levels_player_id_language_key" UNIQUE ("player_id", "language")
     )
   `)
+  // Тренажёры: пул предложений времён + статистика ответов (адаптивная повторяемость).
+  // Таблицы создаются db push на деплое — страховка на случай, если деплой уехал раньше.
+  // Имена колонок в точности как в schema.prisma (без @map — camelCase в кавычках).
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "tense_cards" (
+      "id"           TEXT NOT NULL,
+      "tense"        TEXT NOT NULL,
+      "sentenceType" TEXT NOT NULL DEFAULT 'affirmative',
+      "ru"           TEXT NOT NULL,
+      "en"           TEXT NOT NULL,
+      "created_at"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt"    TIMESTAMP(3) NOT NULL,
+      CONSTRAINT "tense_cards_pkey" PRIMARY KEY ("id"),
+      CONSTRAINT "tense_cards_tense_sentenceType_ru_key" UNIQUE ("tense", "sentenceType", "ru")
+    )
+  `)
+  await db.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "trainer_stats" (
+      "id"         TEXT NOT NULL,
+      "playerId"   TEXT NOT NULL,
+      "kind"       TEXT NOT NULL,
+      "key"        TEXT NOT NULL,
+      "correct"    INTEGER NOT NULL DEFAULT 0,
+      "wrong"      INTEGER NOT NULL DEFAULT 0,
+      "lastWrongAt" TIMESTAMP(3),
+      "lastSeenAt"  TIMESTAMP(3),
+      "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "trainer_stats_pkey" PRIMARY KEY ("id"),
+      CONSTRAINT "trainer_stats_playerId_kind_key_key" UNIQUE ("playerId", "kind", "key")
+    )
+  `)
+  await db.$executeRawUnsafe(
+    `CREATE INDEX IF NOT EXISTS "trainer_stats_playerId_kind_idx" ON "trainer_stats"("playerId", "kind")`,
+  )
 }
 
 // ── Самолечение в рантайме: таблица может отсутствовать и ПОСЛЕ старта ──

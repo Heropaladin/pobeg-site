@@ -1273,8 +1273,14 @@ export const api = {
       headers: api.godAuthHeaders(),
     }),
 
-  // God-действие с чужой лягушкой: rename (имя) / unlock (снять дневной лимит) / lock
-  godFrogAction: (data: { targetPlayerId: string; action: 'rename' | 'unlock' | 'lock'; frogName?: string; frogId?: string }) =>
+  // God-действие с чужой лягушкой: rename / unlock / lock / extend (+1ч отсрочка,
+  // одноразовая) / cancel_extend / resurrect (мгновенное) / delete
+  godFrogAction: (data: {
+    targetPlayerId: string
+    action: 'rename' | 'unlock' | 'lock' | 'extend' | 'cancel_extend' | 'resurrect' | 'delete'
+    frogName?: string
+    frogId?: string
+  }) =>
     json<{ ok: boolean; state: FrogStateDto }>('/api/frog/god', {
       method: 'POST',
       headers: api.godAuthHeaders(),
@@ -1425,6 +1431,13 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  // Удалить лягушку (владелец): подтверждение в интерфейсе, на сервере — необратимо
+  deleteFrog: (data: { playerId: string; frogId: string }) =>
+    json<{ ok: boolean }>('/api/frog/delete', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
   // Ежедневное повторение слов из списка: лягушка предъявляет слово (проблемные
   // чаще), игрок вводит перевод; op 'answer'/'skip'/'next'. Верный ответ —
   // +1 к повторам дня, слово показывается реже (система ГалИНКИ); ошибка —
@@ -1484,6 +1497,47 @@ export const api = {
       '/api/frog/ritual',
       { method: 'POST', body: JSON.stringify(data) },
     ),
+
+  // ─── Тренажёры: времена английского / канна японского ─────────────────────
+
+  // Пул предложений тренажёра времён (публично — ученикам нужен пул)
+  listTenseCards: () => json<{ ok: boolean; cards: { id: string; tense: string; sentenceType: string; ru: string; en: string }[] }>('/api/trainers/tenses'),
+
+  // Добавить карточку в пул (god): ru-предложение + перевод (обычно подсказан автоматически)
+  createTenseCard: (data: { tense: string; sentenceType: string; ru: string; en: string }) =>
+    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string } }>('/api/trainers/tenses', {
+      method: 'POST',
+      headers: api.godAuthHeaders(),
+      body: JSON.stringify(data),
+    }),
+
+  // Поправить карточку (god): перевод, предложение, время или тип
+  updateTenseCard: (id: string, data: { en?: string; ru?: string; tense?: string; sentenceType?: string }) =>
+    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string } }>(
+      `/api/trainers/tenses/${encodeURIComponent(id)}`,
+      { method: 'PATCH', headers: api.godAuthHeaders(), body: JSON.stringify(data) },
+    ),
+
+  // Удалить карточку из пула (god)
+  deleteTenseCard: (id: string) =>
+    json<{ ok: boolean }>(`/api/trainers/tenses/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: api.godAuthHeaders(),
+      body: JSON.stringify({}),
+    }),
+
+  // Статистика ответов тренажёра (ошибки → задание показывается чаще)
+  getTrainerStats: (playerId: string, kind: 'tense' | 'kana') =>
+    json<{ ok: boolean; stats: { key: string; correct: number; wrong: number; lastWrongAt: string | null; lastSeenAt: string | null }[] }>(
+      `/api/trainers/stats?playerId=${encodeURIComponent(playerId)}&kind=${kind}`,
+    ),
+
+  // Записать ответ тренажёра (fire-and-forget с клиента)
+  recordTrainerAnswer: (data: { playerId: string; kind: 'tense' | 'kana'; key: string; correct: boolean }) =>
+    json<{ ok: boolean }>('/api/trainers/stats', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
 
   // ─── Друзья, заявки и чат ─────────────────────────────────────────────────
 

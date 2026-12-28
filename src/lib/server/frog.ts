@@ -41,6 +41,11 @@ import {
 // Сколько лягушек может быть у одного игрока
 const MAX_FROGS = 8
 
+// God-отсрочка «+1 час»: одноразовый сдвиг судного дня (ролловера) на 60 минут.
+// Хранится в FrogEscape.extendMinutes, при любом ролловере сбрасывается в 0 —
+// значит на следующий день отсрочка уже НЕ действует, полночь снова в 00:00.
+const FROG_EXTEND_MINUTES = 60
+
 export class FrogError extends Error {}
 
 interface FrogRow {
@@ -587,6 +592,7 @@ export async function createFrogRun(params: {
         totalWords: 0,
         escapes: 0,
         doneDayKey: '',
+        extendMinutes: 0, // рестарт — отсрочка прошлого забега не переживает новый
         ...(wasAlive
           ? {
               deaths: { increment: 1 },
@@ -2116,6 +2122,7 @@ async function resurrectFrog(row: FrogRow, tz: number): Promise<FrogRow> {
       ritualQueue: [],
       ritualTotal: 0,
       ritualBurned: 0,
+      extendMinutes: 0, // воскрешение — новая жизнь начинается ровно в полночь
     },
   })
 }
@@ -2570,18 +2577,40 @@ export async function frogRepeatAction(params: FrogRepeatActionParams): Promise<
   }
 }
 
-// ─── God-операции с лягушкой другого игрока ──────────────────────────────────
+// ─── Удаление лягушки (владелец или god) ─────────────────────────────────────
+// Удаляем лягушку целиком: строку забега и её очередь проверок слов (FrogWordCheck
+// не связана FK — чистим вручную, иначе мусор висит в воркере). Необратимо.
+async function deleteFrogRow(row: { id: string }): Promise<void> {
+  await db.frogWordCheck.deleteMany({ where: { frogId: row.id } })
+  await db.frogEscape.delete({ where: { id: row.id } })
+}
+
+export async function deleteFrog(params: { playerId: string; frogId: string }): Promise<void> {
+  const row = await db.frogEscape.findUnique({ where: { id: params.frogId } })
+  if (!row || row.playerId !== params.playerId) {
+    throw new FrogError('Лягушка не найдена')
+  }
+  await deleteFrogRow(row)
+}
+
+// ─── God-операции с лягушкой другого игрока ──────────────────────────────
 // Вызывается из /api/frog/god (права проверяются там):
 //   • rename — сменить имя лягушки любому игроку (активной/первой);
 //   • unlock/lock — снять/вернуть дневной лимит: при unlock выполненные дни
-//     засчитываются сразу, и игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд
+//     засчитываются сразу, и игрок вводит первые 10 слов, потом 11, 12 и т.д. подряд;
+//   • extend — одноразовая отсрочка +1 час: судный день (ролловер) наступает
+//     не в 00:00, а в 01:00 — успеет закрыть рацион «сегодня». На следующий
+//     день НЕ действует: при любом ролловере extendMinutes сбрасывается в 0;
+//   • cancel_extend — отменить отсрочку до её срабатывания;
+//   • resurrect — мгновенное воскрешение погибшей лягушки (без обряда);
+//   • delete — удалить лягушку целиком (забег, слова, очередь проверок).
 export type FrogGodActionResult =
   | { ok: true; state: FrogStateDto }
   | { ok: false; error: string }
 
 export async function godFrogAction(params: {
   targetPlayerId: string
-  action: 'rename' | 'unlock' | 'lock'
+  action: 'rename' | 'unlock' | 'lock' | 'extend' | 'cancel_extend' | 'resurrect' | 'delete'
   frogName?: string
   frogId?: string
 }): Promise<FrogGodActionResult> {
@@ -2593,6 +2622,34 @@ export async function godFrogAction(params: {
     const name = cleanFrogName(params.frogName ?? '')
     const updated = await db.frogEscape.update({ where: { id: row.id }, data: { frogName: name } })
     return { ok: true, state: frogStateDto(updated) }
+  }
+  if (params.action === 'extend') {
+    if (!row.alive) {
+      return { ok: false, error: 'Лягушка погибла — отсрочка не спасёт. Сначала «Воскресить».' }
+    }
+    const updated = await db.frogEscape.update({
+      where: { id: row.id },
+      data: { extendMinutes: FROG_EXTEND_MINUTES },
+    })
+    return { ok: true, state: frogStateDto(updated) }
+  }
+  if (params.action === 'cancel_extend') {
+    const updated = await db.frogEscape.update({
+      where: { id: row.id },
+      data: { extendMinutes: 0 },
+    })
+    return { ok: true, state: frogStateDto(updated) }
+  }
+  if (params.action === 'resurrect') {
+    if (row.alive) return { ok: true, state: frogStateDto(row) } // уже жива
+    const updated = await resurrectFrog(row, tzOf(undefined, row.tzOffsetMinutes))
+    return { ok: true, state: frogStateDto(updated) }
+  }
+  if (params.action === 'delete') {
+    await deleteFrogRow(row)
+    // Лягушки больше нет — возвращаем её последнее состояние как памятку;
+    // клиент после такого ответа перезагружает список лягушек.
+    return { ok: true, state: frogStateDto(row) }
   }
   const unlocked = params.action === 'unlock'
   const updated = await db.frogEscape.update({

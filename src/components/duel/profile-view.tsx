@@ -23,7 +23,7 @@ import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, lev
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { langLabel } from '@/lib/langs'
-import { frogStageOf } from '@/lib/frog'
+import { frogLocalDayKey, frogStageOf } from '@/lib/frog'
 import type { FrogSummary } from '@/lib/frog'
 import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { TOPIC_ICONS, TOPIC_LABELS, type QuestionTopic } from '@/lib/types'
@@ -332,12 +332,46 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const premiumAvatars = shopItems.filter((i) => i.type === 'avatar')
   const allAvatars = [...AVATARS, ...premiumAvatars.filter((i) => ownedSet.has(i.id)).map((i) => i.data)]
 
+  // Категории профиля: простыня из дюжины блоков разбита на разделы —
+  // аватарки/имя отдельно от прогресса юнитов, дуэли отдельно от магазина
+  const [profileSection, setProfileSection] = useState<'overview' | 'stats' | 'duels' | 'shop'>('overview')
+  // Индикатор «бипка за сегодня получена?»: сравниваем последний учебный день с локальным днём
+  const bipToday = profile.lastStudyDay === frogLocalDayKey(Date.now(), new Date().getTimezoneOffset())
+
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
       </div>
 
+      {/* ── Категории профиля ── */}
+      <div className="mb-3 grid grid-cols-4 gap-1.5" role="tablist" aria-label="Категории профиля">
+        {(
+          [
+            { key: 'overview', label: 'Обзор', icon: '👤' },
+            { key: 'stats', label: 'Прогресс', icon: '📊' },
+            { key: 'duels', label: 'Дуэли', icon: '⚔️' },
+            { key: 'shop', label: 'Магазин', icon: '🛍️' },
+          ] as const
+        ).map((s) => (
+          <button
+            key={s.key}
+            type="button"
+            role="tab"
+            aria-selected={profileSection === s.key}
+            onClick={() => setProfileSection(s.key)}
+            className={`flex flex-col items-center rounded-2xl px-1 py-2 text-[11px] font-black transition ${
+              profileSection === s.key ? 'bg-teal-500 text-white shadow-sm' : 'bg-white text-gray-400 hover:bg-gray-50'
+            }`}
+          >
+            <span aria-hidden className="text-base leading-none">{s.icon}</span>
+            {s.label}
+          </button>
+        ))}
+      </div>
+
+      {profileSection === 'overview' && (
+        <>
       {/* Аккаунт: регистрация/вход/выход всегда под рукой */}
       <div className="mb-3 rounded-3xl border border-teal-200 bg-white p-4 shadow-sm">
         {auth ? (
@@ -480,7 +514,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           />
         </div>
       )}
+        </>
+      )}
 
+      {profileSection === 'stats' && (
+        <>
       {/* Статистика */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <StatCard label="Дуэлей" value={profile.duelsPlayed} emoji="⚔️" />
@@ -491,6 +529,19 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <StatCard label="Рекорд бипок" value={profile.bestStudyStreak} emoji="🏆" />
         <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
         <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
+      </div>
+
+      {/* Индикатор «бипка за сегодня получена?» — рядом со сводкой, две ежедневные
+          обязанности (бипка + рацион лягушки в «Побеге») видно одним взглядом */}
+      <div className="mt-3 flex justify-center">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-black ${
+            bipToday ? 'bg-amber-400/90 text-slate-900' : 'bg-gray-100 text-gray-400'
+          }`}
+          title={bipToday ? 'Бипка за сегодня получена (юнит пройден)' : 'Бипка за сегодня ещё не получена — пройдите юнит'}
+        >
+          ⚡ Бипка за сегодня: {bipToday ? 'получена' : 'ещё нет'}
+        </span>
       </div>
 
       {/* Языковые уровни (сданные экзамены) + сводка слов по уровням мастерства:
@@ -612,7 +663,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           />
         )}
       </section>
+        </>
+      )}
 
+      {profileSection === 'duels' && (
+        <>
       {/* Соперничество в дуэлях: дневные победы, желанные бипки, булочка за 7-дневный цикл */}
       <section className="mt-5" aria-label="Соперничество в дуэлях">
         <h2 className="mb-2 flex items-center gap-1.5 text-lg font-black text-gray-900">
@@ -663,7 +718,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           </>
         )}
       </section>
+        </>
+      )}
 
+      {profileSection === 'shop' && (
+        <>
       {/* Магазин */}
       <section className="mt-5" aria-label="Магазин">
         <div className="mb-2 flex items-center justify-between">
@@ -828,7 +887,11 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           уходит из инвентаря без возврата XP, и его можно купить снова.
         </p>
       </section>
+        </>
+      )}
 
+      {profileSection === 'duels' && (
+        <>
       {/* Соперники: личные победы/поражения с каждым */}
       {rivals.length > 0 && (
         <section className="mt-6" aria-label="Соперники">
@@ -1001,6 +1064,8 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           </AlertDialogContent>
         </AlertDialog>
       </div>
+        </>
+      )}
     </div>
   )
 }

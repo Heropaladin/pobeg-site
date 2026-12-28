@@ -46,12 +46,17 @@ function sanitizeData(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const d = raw as Record<string, unknown>
   const pageIndexRaw = Number(d.pageIndex)
+  const quizAnsweredRaw = Number(d.quizAnswered)
+  const quizCorrectRaw = Number(d.quizCorrect)
   return {
     completed: d.completed === true,
     solvedTasks: strList(d.solvedTasks, 3000),
     penaltyDone: strList(d.penaltyDone, 500),
     queue: sanitizeQueue(d.queue),
     pageIndex: Number.isInteger(pageIndexRaw) && pageIndexRaw >= 0 ? Math.min(pageIndexRaw, 500) : 0,
+    // Legacy-тесты (QUIZ/VOCAB_TEST): защита от сброса прогресса при возврате к шагу
+    quizAnswered: Number.isInteger(quizAnsweredRaw) && quizAnsweredRaw >= 0 ? Math.min(quizAnsweredRaw, 9999) : 0,
+    quizCorrect: Number.isInteger(quizCorrectRaw) && quizCorrectRaw >= 0 ? Math.min(quizCorrectRaw, 9999) : 0,
   }
 }
 

@@ -36,6 +36,13 @@ export interface StoredStepProgress {
   queue?: PenaltyQueueItem[]
   /** Текущая страница пагинации шага */
   pageIndex?: number
+  // ── Legacy-тесты (QUIZ / VOCAB_TEST / адаптивный): защита от сброса прогресса ──
+  // Возврат к шагу («К следующему шагу» → «Назад») восстанавливает пройденное:
+  // решённые вопросы не задаются заново, счётчики продолжаются с сохранённых.
+  /** Сколько вопросов/слов уже отвечено (включая ошибочные) */
+  quizAnswered?: number
+  /** Сколько из них верно */
+  quizCorrect?: number
 }
 
 const LS_PREFIX = 'idioma-lesson-progress'

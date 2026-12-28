@@ -31,6 +31,7 @@ export interface Profile {
   studyStreakRaw: number // «сырой» стрик из БД — для god-панели (чтобы не затирать реальный стрик нулём)
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
+  lastStudyDay: string // YYYY-MM-DD последнего учебного дня — индикатор «бипка за сегодня получена?»
   bunsEarned: number // сколько булочек Галлины заработано — с сервера
   unitsCompleted: number // сколько уникальных юнитов пройдено — с сервера
   wordsLearned: number // сколько слов выучено — с сервера
@@ -62,7 +63,7 @@ export interface Settings {
 // «показывать», клик по строке — сразу открывает раздел, а через «Редактировать»
 // можно переименовать кнопку и поставить свой значок (эмодзи). «Настройки» всегда
 // на месте — иначе в панель больше не попасть.
-export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'friends' | 'homework'
+export type NavButtonId = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'friends' | 'homework' | 'trainers'
 
 export interface NavButtonSetting {
   visible: boolean
@@ -85,6 +86,8 @@ export const DEFAULT_NAV_BUTTONS: Record<NavButtonId, NavButtonSetting> = {
   // «Домашка» — папка домашних заданий: ученики видят свои работы и ревью
   // преподавателя, учитель (Li) — присланные на проверку работы
   homework: { visible: true, label: 'Домашка', icon: '📒' },
+  // «Тренажёры» — времена английского / канна японского (отдельный раздел)
+  trainers: { visible: true, label: 'Тренажёры', icon: '⏱️' },
 }
 
 // Сохранённые настройки создания дуэли (курс, юниты, кол-во вопросов, время, раскладка, ставка)
@@ -295,6 +298,7 @@ const DEFAULT_PROFILE: Profile = {
   soloTotal: 0,
   studyStreak: 0,
   studyStreakRaw: 0,
+  lastStudyDay: '',
   bestStudyStreak: 0,
   bips: 0,
   bunsEarned: 0,
@@ -711,6 +715,7 @@ export function applyServerStats(stats: ServerStats) {
     ownedItems: stats.owned ?? [],
     studyStreak: stats.studyStreak ?? 0,
     studyStreakRaw: stats.studyStreakRaw ?? 0,
+    lastStudyDay: stats.lastStudyDay ?? '',
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
     bunsEarned: stats.bunsEarned ?? 0,

@@ -5,14 +5,16 @@ import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
 import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
 import { Settings } from 'lucide-react'
 
-export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings' | 'homework'
+export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings' | 'homework' | 'trainers'
 
 // Порядок обычных кнопок на панели задач. «Настройки» всегда в конце (скрывать
 // нельзя — иначе в настройки не попасть), а пилюля «знакомы?» стоит СПРАВА ОТ
 // Настроек, как просил игрок, и открывает панель друзей.
 // «Домашка» — папка домашних заданий: у учеников свои работы и ревью, у учителя
 // (Li) — присланные на проверку. Значок есть у ВСЕХ пользователей.
-const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'homework', 'top', 'profile']
+// «Тренажёры» — отдельный раздел: времена английского / канна японского
+// (настройки — скрытая панель, выбор рядов каны, пул ведёт учитель)
+const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 'galinki', 'homework', 'trainers', 'top', 'profile']
 
 // ─── Живой значок «Побега» на панели задач ────────────────────────────────────
 // Не кормил(а) — таймер до прихода Оли; покормил(а) — сытая жаба; съели — надгробие.

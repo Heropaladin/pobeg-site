@@ -6,6 +6,7 @@ import { BottomNav, type Tab } from './bottom-nav'
 import { SoloView, type SoloPreset } from './solo-view'
 import { StudyView } from './study-view'
 import { DecksView } from './decks-view'
+import { TrainersView } from './trainers-view'
 import { DuelView } from './duel-view'
 import { BroccoliView } from './broccoli-view'
 import { FrogView } from './frog-view'
@@ -345,6 +346,7 @@ export default function App() {
               />
             )}
             {tab === 'galinki' && <DecksView />}
+            {tab === 'trainers' && <TrainersView />}
             {tab === 'homework' && <HomeworkView />}
             {tab === 'solo' && <SoloView preset={soloPreset} onPresetConsumed={() => setSoloPreset(null)} />}
             {tab === 'duels' && <DuelView onBusyChange={onDuelBusyChange} />}
@@ -412,6 +414,7 @@ const TAB_TITLES: Record<string, string> = {
   study: 'Обучение',
   galinki: 'ГалИНКИ',
   homework: 'Домашка',
+  trainers: 'Тренажёры',
   top: 'Топ',
   profile: 'Профиль',
   settings: 'Настройки',

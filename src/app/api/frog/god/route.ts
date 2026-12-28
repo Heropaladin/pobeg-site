@@ -10,10 +10,15 @@ import { godFrogAction, godFrogState } from '@/lib/server/frog'
 //                            Читается строка напрямую: день НЕ закрывается,
 //                            часовой пояс игрока НЕ трогается.
 // POST { targetPlayerId, action, frogName? }:
-//   • rename — сменить имя лягушки игроку;
-//   • unlock — снять дневной лимит: выполненные дни засчитываются сразу,
+//   • rename        — сменить имя лягушки игроку;
+//   • unlock        — снять дневной лимит: выполненные дни засчитываются сразу,
 //     игрок вводит первые 10 слов, потом 11, 12 и т.д. без ожидания полуночи;
-//   • lock   — вернуть обычный дневной лимит.
+//   • lock          — вернуть обычный дневной лимит;
+//   • extend        — одноразовая отсрочка +1 час: судный день наступает не в
+//     00:00, а в 01:00 (компенсация сбоя сервера). Завтра уже НЕ действует;
+//   • cancel_extend — отменить отсрочку до её срабатывания;
+//   • resurrect     — мгновенное воскрешение погибшей лягушки (без обряда);
+//   • delete        — удалить лягушку целиком (забег, слова, очередь проверок).
 
 function godForbidden() {
   return NextResponse.json({ error: 'God-режим доступен только аккаунту Li' }, { status: 403 })
@@ -39,9 +44,11 @@ export async function POST(req: NextRequest) {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
     if (!(await isAuthorizedGod(req, body.godUser, body.godPass))) return godForbidden()
     const targetPlayerId = String(body.targetPlayerId ?? '').trim()
-    const action = String(body.action ?? '')
+    const allowed = ['rename', 'unlock', 'lock', 'extend', 'cancel_extend', 'resurrect', 'delete'] as const
+    type GodFrogActionName = (typeof allowed)[number]
+    const action = String(body.action ?? '') as GodFrogActionName
     if (!targetPlayerId) return NextResponse.json({ error: 'targetPlayerId обязателен' }, { status: 400 })
-    if (action !== 'rename' && action !== 'unlock' && action !== 'lock') {
+    if (!allowed.includes(action)) {
       return NextResponse.json({ error: 'Неизвестное действие' }, { status: 400 })
     }
     const result = await godFrogAction({

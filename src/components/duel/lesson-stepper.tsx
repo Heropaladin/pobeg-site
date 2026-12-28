@@ -402,6 +402,47 @@ interface VocabTestProps {
   speechLang: string
   speechRate: number
   onFinish: (correct: number, total: number, extra: { correctWordIds: string[]; wrongCount: number }) => void
+  /** Персистентный прогресс шага: возврат к шагу не сбрасывает пройденное */
+  progress?: QuizProgressBinding
+}
+
+// Связка legacy-тестов (QUIZ / адаптивный / VOCAB_TEST) с персистентным прогрессом
+// шага: решённые вопросы (solvedTasks) и счётчики (quizAnswered/quizCorrect) живут
+// в LessonProgress — «К следующему шагу» → «Назад» ВОССТАНАВЛИВАЕТ пройденное,
+// а не заставляет отвечать заново (жалоба игрока на сброс прогресса)
+interface QuizProgressBinding {
+  store: LessonProgressStore
+  stepId: string
+  persist: (data: StoredStepProgress) => void
+}
+
+// Прочитать сохранённый прогресс legacy-теста шага (пустой — если связки нет)
+function readQuizResume(progress?: QuizProgressBinding): { solved: Set<string>; answered: number; correct: number } {
+  if (!progress) return { solved: new Set(), answered: 0, correct: 0 }
+  const d = progress.store.getStep(progress.stepId)
+  return {
+    solved: new Set((d?.solvedTasks ?? []).filter(Boolean)),
+    answered: Math.max(0, Math.floor(Number(d?.quizAnswered) || 0)),
+    correct: Math.max(0, Math.floor(Number(d?.quizCorrect) || 0)),
+  }
+}
+
+// Записать ответ на вопрос/слово в персистентный прогресс шага (вызывается из settle)
+function writeQuizAnswer(
+  progress: QuizProgressBinding | undefined,
+  taskId: string | undefined,
+  isCorrect: boolean,
+): void {
+  if (!progress) return
+  const prev = progress.store.getStep(progress.stepId)
+  const solved = new Set(prev.solvedTasks ?? [])
+  if (isCorrect && taskId) solved.add(taskId)
+  progress.persist({
+    ...prev,
+    solvedTasks: [...solved],
+    quizAnswered: Math.max(0, Math.floor(Number(prev.quizAnswered) || 0)) + 1,
+    quizCorrect: Math.max(0, Math.floor(Number(prev.quizCorrect) || 0)) + (isCorrect ? 1 : 0),
+  })
 }
 
 // Равнозначные переводы хранятся в одной строке через «|» («готовить|варить») —
@@ -410,7 +451,7 @@ function translationsOf(word: WordItem): string[] {
   return splitTranslations(word.translation)
 }
 
-function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTestProps) {
+function VocabTestView({ body, unit, speechLang, speechRate, onFinish, progress }: VocabTestProps) {
   const settings = usePlayer((s) => s.settings)
   const addWordMistake = usePlayer((s) => s.addWordMistake)
   const markWordCorrect = usePlayer((s) => s.markWordCorrect)
@@ -423,33 +464,83 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     .map((w) => ({ id: w.id, term: w.term, translations: translationsOf(w), transcription: w.transcription, example: w.example }))
     .filter((w) => w.term && w.translations.some(Boolean))
   const words: VocabTestWord[] = fromUnitWords.length > 0 ? fromUnitWords : (body.words ?? [])
-  // stage: study → test (обязательные 30) → choice (выбор: доучить остальные или идти дальше) → done
-  const [stage, setStage] = useState<'study' | 'test' | 'choice' | 'done'>('study')
-  // phase: mandatory — обязательная тридцатка, extended — «остальные слова» по выбору ученика
-  const [phase, setPhase] = useState<'mandatory' | 'extended'>('mandatory')
-  const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
-  const [queue, setQueue] = useState<VocabTestQ[]>([])
-  const [index, setIndex] = useState(0)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [typed, setTyped] = useState('')
-  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
-  const [totalCorrect, setTotalCorrect] = useState(0)
-  const [totalAnswered, setTotalAnswered] = useState(0)
-  const [seenCount, setSeenCount] = useState(0) // уникальных слов встречено в тесте
-  const [mandatorySize, setMandatorySize] = useState(Math.min(VOCAB_BASE_SIZE, words.length))
-  const [pendingRetries, setPendingRetries] = useState(0) // слов ждут своего 30-секундного таймера
-  const correctTerms = useRef<Set<string>>(new Set())
-  const correctWordIds = useRef<Set<string>>(new Set())
-  const wrongCountRef = useRef(0)
   // Таймеры повторов (анки): слово → момент, когда оно вернётся в очередь
   const retries = useRef<Map<string, { word: VocabTestWord; dueAt: number }>>(new Map())
   // «Остальные слова» списка (после обязательной тридцатки) — state, потому что
   // их количество показывается на choice/done-экранах. Это же — резерв пенальти:
   // за каждую ошибку в конец очереди добавляется 1 НОВОЕ слово (31-е, 32-е…).
-  const [remainingWords, setRemainingWords] = useState<VocabTestWord[]>([])
   const penaltyPool = useRef<VocabTestWord[]>([])
   const translationsPool = useRef<string[]>([])
   const prevKindByTerm = useRef<Map<string, VocabQKind>>(new Map())
+
+  // ── Возврат к шагу: восстанавливаем пройденное («Следующий шаг» → «Назад» не сбрасывает) ──
+  const [resume] = useState(() => readQuizResume(progress))
+  const mandatoryCount = Math.min(VOCAB_BASE_SIZE, words.length)
+  const resumedToChoice = resume.answered > 0 && resume.solved.size >= mandatoryCount
+  // Одноразовая сборка возобновлённой очереди (без обращения к refs в рендере):
+  // в очереди только ещё НЕ решённые слова, хвост — резерв пенальти
+  const [resumeInit] = useState(() => {
+    const empty = { queue: [] as VocabTestQ[], penalty: [] as VocabTestWord[] }
+    if (resume.answered === 0 && resume.solved.size === 0) return empty
+    if (resumedToChoice) return empty
+    const translations = Array.from(new Set(words.flatMap((w) => w.translations)))
+    const rest = shuffleArr(words.filter((w) => !w.id || !resume.solved.has(w.id)))
+    const base = rest.slice(0, Math.max(1, mandatoryCount - resume.solved.size))
+    return {
+      queue: base.map(
+        (w) =>
+          ({
+            ...makeVocabQuestion(w, undefined, translations),
+            wordId: w.id,
+            transcription: w.transcription,
+            example: w.example,
+          }) as VocabTestQ,
+      ),
+      penalty: rest.slice(base.length),
+    }
+  })
+
+  // Вопрос по слову (формат отличается от прошлого) + данные для «работы над ошибками»
+  const makeQueueItem = (w: VocabTestWord): VocabTestQ => ({
+    ...makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current),
+    wordId: w.id,
+    transcription: w.transcription,
+    example: w.example,
+  })
+
+  // stage: study → test (обязательные 30) → choice (выбор: доучить остальные или идти дальше) → done
+  const [stage, setStage] = useState<'study' | 'test' | 'choice' | 'done'>(() => {
+    if (resume.answered === 0 && resume.solved.size === 0) return 'study'
+    return resumedToChoice ? 'choice' : 'test'
+  })
+  // phase: mandatory — обязательная тридцатка, extended — «остальные слова» по выбору ученика
+  const [phase, setPhase] = useState<'mandatory' | 'extended'>('mandatory')
+  const [qPhase, setQPhase] = useState<'answering' | 'revealed'>('answering')
+  const [queue, setQueue] = useState<VocabTestQ[]>(resumeInit.queue)
+  const [index, setIndex] = useState(0)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [typed, setTyped] = useState('')
+  const [reveal, setReveal] = useState<QuizRevealData | null>(null)
+  const [totalCorrect, setTotalCorrect] = useState(resume.correct)
+  const [totalAnswered, setTotalAnswered] = useState(resume.answered)
+  const [seenCount, setSeenCount] = useState(resume.solved.size) // уникальных слов встречено в тесте
+  const [mandatorySize, setMandatorySize] = useState(mandatoryCount)
+  const [pendingRetries, setPendingRetries] = useState(0) // слов ждут своего 30-секундного таймера
+  const [remainingWords, setRemainingWords] = useState<VocabTestWord[]>(() =>
+    resumedToChoice ? words.filter((w) => !w.id || !resume.solved.has(w.id)) : [],
+  )
+  const correctTerms = useRef<Set<string>>(new Set())
+  const correctWordIds = useRef<Set<string>>(new Set())
+  const wrongCountRef = useRef(0)
+
+  // Возобновлённая сессия: словарь переводов + резерв пенальти — заполняем refs
+  // в ЭФФЕКТЕ (не в рендере): дальше их читают makeQueueItem/applyPenalty
+  useEffect(() => {
+    if (resume.answered === 0 && resume.solved.size === 0) return
+    translationsPool.current = Array.from(new Set(words.flatMap((w) => w.translations)))
+    penaltyPool.current = resumeInit.penalty
+    // Один раз при монтировании шага
+  }, [])
 
   const soundOn = settings.sound
   const q = queue[index]
@@ -461,14 +552,6 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
     if (!cur) return
     updateBugContext({ taskTitle: `Слова юнита: ${unit.title}`, prompt: cur.prompt })
   }, [queue, index, unit.title])
-
-  // Вопрос по слову (формат отличается от прошлого) + данные для «работы над ошибками»
-  const makeQueueItem = (w: VocabTestWord): VocabTestQ => ({
-    ...makeVocabQuestion(w, prevKindByTerm.current.get(w.term), translationsPool.current),
-    wordId: w.id,
-    transcription: w.transcription,
-    example: w.example,
-  })
 
   // Очередь из списка слов: перемешиваем и делаем вопросы
   const makeQueue = (list: VocabTestWord[]) => shuffleArr(list).map(makeQueueItem)
@@ -585,6 +668,8 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish }: VocabTe
       })
       applyPenalty(q)
     }
+    // Прогресс шага: слово отвечено — сохраняем (возврат к шагу не задаст его заново)
+    writeQuizAnswer(progress, q.wordId, isCorrect)
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
   }
 
@@ -852,9 +937,11 @@ interface LessonQuizProps {
   onFinish: (correct: number, total: number, wrong: number) => void
   /** Юнит-владелец: ошибки уходят в «Работу над ошибками» с его id */
   unitMeta?: { id: string; title: string }
+  /** Персистентный прогресс шага: возврат к шагу не сбрасывает пройденное */
+  progress?: QuizProgressBinding
 }
 
-function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: LessonQuizProps) {
+function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta, progress }: LessonQuizProps) {
   const settings = usePlayer((s) => s.settings)
   const addMistakes = usePlayer((s) => s.addMistakes)
   const clearMistake = usePlayer((s) => s.clearMistake)
@@ -862,16 +949,22 @@ function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: Lesso
   // вопрос 10 раз = одна запись со счётчиком), 3 верных подряд — исправлен
   const addQuizMistake = usePlayer((s) => s.addQuizMistake)
   const markQuizCorrect = usePlayer((s) => s.markQuizCorrect)
-  // Очередь — state: за ошибку в неё дописываются похожие вопросы
-  const [queue, setQueue] = useState<QuizQuestion[]>(questions)
+  // Очередь — state: за ошибку в неё дописываются похожие вопросы.
+  // Возврат к шагу: уже решённые (solvedTasks) вопросы в очередь не попадают,
+  // счётчики продолжаются с сохранённых — «Следующий шаг» → «Назад» не сбрасывает
+  const [resume] = useState(() => readQuizResume(progress))
+  const [queue, setQueue] = useState<QuizQuestion[]>(() => questions.filter((x) => !resume.solved.has(x.id)))
   const [index, setIndex] = useState(0)
   const [phase, setPhase] = useState<'answering' | 'revealed'>('answering')
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
   const [reveal, setReveal] = useState<QuizRevealData | null>(null)
-  const [correctCount, setCorrectCount] = useState(0)
-  const [wrongCount, setWrongCount] = useState(0)
-  const [finished, setFinished] = useState(false)
+  const [correctCount, setCorrectCount] = useState(resume.correct)
+  const [wrongCount, setWrongCount] = useState(Math.max(0, resume.answered - resume.correct))
+  // Все вопросы шага уже были решены (в прошлый заход) — сразу показываем результат
+  const [finished, setFinished] = useState(
+    () => questions.length > 0 && resume.answered > 0 && resume.solved.size >= questions.length,
+  )
 
   const q = queue[index]
   const total = queue.length
@@ -932,6 +1025,8 @@ function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: Lesso
       // Пенальти: в конец очереди добавляются похожие вопросы
       appendSimilar(q)
     }
+    // Прогресс шага: вопрос отвечен — сохраняем (возврат к шагу не задаст его заново)
+    writeQuizAnswer(progress, q.id, isCorrect)
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
     stopQuestionAudio()
   }
@@ -960,16 +1055,10 @@ function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: Lesso
   // Enter жмёт «Далее» на экране результата
   useEnterAction(phase === 'revealed' && Boolean(reveal), next)
 
-  if (!q) {
-    return (
-      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
-        Для проверки пока нет вопросов.
-      </div>
-    )
-  }
-
+  // Сначала «завершён» (восстановленный прогресс мог опустошить очередь), потом пустая очередь
   if (finished) {
-    const pct = total ? Math.round((correctCount / total) * 100) : 0
+    const doneTotal = Math.max(total, questions.length) // с пенальти или как в шаге
+    const pct = doneTotal ? Math.round((correctCount / doneTotal) * 100) : 0
     return (
       <div className="rounded-3xl border border-teal-200 bg-white p-6 text-center shadow-sm">
         <div className="text-5xl" aria-hidden>
@@ -977,9 +1066,17 @@ function LessonQuiz({ questions, intro, similarPool, onFinish, unitMeta }: Lesso
         </div>
         <h3 className="mt-2 text-xl font-black text-gray-900">Проверка пройдена!</h3>
         <p className="mt-1 font-bold text-gray-600">
-          Верно {correctCount} из {total} ({pct}%)
+          Верно {correctCount} из {doneTotal} ({pct}%)
         </p>
         <p className="mt-2 text-sm text-gray-400">{pct >= 80 ? 'Отлично — можно двигаться дальше!' : 'Ничего страшного: нажмите «Назад» и повторите шаги теории.'}</p>
+      </div>
+    )
+  }
+
+  if (!q) {
+    return (
+      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+        Для проверки пока нет вопросов.
       </div>
     )
   }
@@ -1162,19 +1259,25 @@ interface AdaptiveQuizProps {
   onFinish: (correct: number, total: number, wrong: number) => void
   /** Юнит-владелец: ошибки уходят в «Работу над ошибками» с его id */
   unitMeta?: { id: string; title: string }
+  /** Персистентный прогресс шага: возврат к шагу не сбрасывает пройденное */
+  progress?: QuizProgressBinding
 }
 
-function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish, unitMeta }: AdaptiveQuizProps) {
+function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRate, onFinish, unitMeta, progress }: AdaptiveQuizProps) {
   const settings = usePlayer((s) => s.settings)
   const addMistakes = usePlayer((s) => s.addMistakes)
   const clearMistake = usePlayer((s) => s.clearMistake)
   // «Работа над ошибками»: дедуп по вопросу, 3 верных подряд — исправлен
   const addQuizMistake = usePlayer((s) => s.addQuizMistake)
   const markQuizCorrect = usePlayer((s) => s.markQuizCorrect)
+  // Возврат к шагу: уже решённые вопросы не задаются заново (correctEver — из сохранённых)
+  const [resume] = useState(() => readQuizResume(progress))
   const [roundNumber, setRoundNumber] = useState(1)
-  const [queue, setQueue] = useState<QuizQuestion[]>(() => buildRound(questions, [], new Set(), new Set(), batchSize))
+  const [queue, setQueue] = useState<QuizQuestion[]>(() => buildRound(questions, [], resume.solved, new Set(), batchSize))
   const [index, setIndex] = useState(0)
-  const [phase, setPhase] = useState<'answering' | 'revealed' | 'rules' | 'finished'>('answering')
+  const [phase, setPhase] = useState<'answering' | 'revealed' | 'rules' | 'finished'>(
+    () => (questions.length > 0 && resume.answered > 0 && resume.solved.size >= questions.length ? 'finished' : 'answering'),
+  )
   const [selected, setSelected] = useState<string | null>(null)
   const [typed, setTyped] = useState('')
   const [reveal, setReveal] = useState<QuizRevealData | null>(null)
@@ -1182,9 +1285,9 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   const [roundWrong, setRoundWrong] = useState(0)
   const [wrongTags, setWrongTags] = useState<string[]>([])
   const [shownRules, setShownRules] = useState<QuizRule[]>([])
-  const [totalCorrect, setTotalCorrect] = useState(0)
-  const [totalAnswered, setTotalAnswered] = useState(0)
-  const correctEver = useRef<Set<string>>(new Set())
+  const [totalCorrect, setTotalCorrect] = useState(resume.correct)
+  const [totalAnswered, setTotalAnswered] = useState(resume.answered)
+  const correctEver = useRef<Set<string>>(resume.solved)
   const lastRound = useRef<Set<string>>(new Set())
 
   const q = queue[index]
@@ -1231,6 +1334,8 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
       })
       if (q.ruleTag) setWrongTags((tags) => (tags.includes(q.ruleTag!) ? tags : [...tags, q.ruleTag!]))
     }
+    // Прогресс шага: вопрос отвечен — сохраняем (возврат к шагу не задаст его заново)
+    writeQuizAnswer(progress, q.id, isCorrect)
     if (soundOn) (isCorrect ? sfx.correct : sfx.wrong)()
     stopQuestionAudio()
   }
@@ -1283,14 +1388,7 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
   useEnterAction(phase === 'revealed' && Boolean(reveal), next)
   useEnterAction(phase === 'rules', startNextRound)
 
-  if (!q) {
-    return (
-      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
-        Для проверки пока нет вопросов.
-      </div>
-    )
-  }
-
+  // Сначала «завершён» (восстановленный прогресс мог опустошить раунд), потом пустая очередь
   if (phase === 'finished') {
     const pct = totalAnswered ? Math.round((totalCorrect / totalAnswered) * 100) : 0
     return (
@@ -1305,6 +1403,14 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
         <p className="mt-1 text-sm text-gray-400">
           Всего ответов: {totalAnswered}, верных: {totalCorrect} ({pct}%) · раундов всего: {roundNumber}
         </p>
+      </div>
+    )
+  }
+
+  if (!q) {
+    return (
+      <div className="rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
+        Для проверки пока нет вопросов.
       </div>
     )
   }
@@ -2661,6 +2767,20 @@ export function LessonStepper({
         if (fromServer.length > 0) {
           setCompleted((prev) => Array.from(new Set([...prev, ...fromServer])).sort((a, b) => a - b))
         }
+        // Результаты тестов шагов тоже восстанавливаем (quizAnswered/quizCorrect):
+        // без этого возврат к пройденному шагу не переспрашивает вопросы (resume),
+        // и сводка попытки юнита оставалась бы пустой
+        const restoredResults: Record<number, { correct: number; total: number }> = {}
+        for (const [sid, d] of Object.entries(loaded)) {
+          const idx = idToIdx.get(sid)
+          const answered = Math.floor(Number(d?.quizAnswered) || 0)
+          if (idx !== undefined && answered > 0) {
+            restoredResults[idx] = { correct: Math.floor(Number(d?.quizCorrect) || 0), total: answered }
+          }
+        }
+        if (Object.keys(restoredResults).length > 0) {
+          setQuizResults((prev) => ({ ...restoredResults, ...prev }))
+        }
       })
       .catch(() => {
         if (alive) setServerSteps({}) // сервер недоступен — живём на localStorage
@@ -2708,9 +2828,14 @@ export function LessonStepper({
       const st = steps[i]
       if (!st) return
       const isGeminiBlocks = st.kind === 'BLOCKS' && (st.body as { format?: string } | null)?.format === 'gemini'
-      if (!isGeminiBlocks) persistStep(st.id, { completed: true })
+      if (!isGeminiBlocks) {
+        // MERGE, а не замена: запись {completed:true} стирала бы решённые вопросы
+        // и счётчики legacy-тестов — возврат к шагу сбрасывал бы прогресс
+        const prev = progressStore.getStep(st.id)
+        persistStep(st.id, { ...prev, completed: true })
+      }
     },
-    [steps, persistStep],
+    [steps, persistStep, progressStore],
   )
 
   // ── Бипки: юнит пройден — отмечаем учебный день на сервере ──
@@ -2927,6 +3052,14 @@ export function LessonStepper({
     (step.kind === 'QUIZ' || step.kind === 'VOCAB_TEST' || (step.kind === 'BLOCKS' && hasGateBlocks(step.body))) &&
     !completed.includes(current)
   const isLast = current === steps.length - 1
+  // Связка legacy-тестов шага с персистентным прогрессом: решённые вопросы
+  // восстанавливаются при возврате (кнопки «Назад»/чипсы шагов).
+  // Обычный объект, НЕ useMemo: после ранних возвратов хуки вызывать нельзя.
+  const quizProgressBinding: QuizProgressBinding = {
+    store: progressStore,
+    stepId: step.id,
+    persist: (data: StoredStepProgress) => persistStep(step.id, data),
+  }
 
   return (
     <div className="space-y-4">
@@ -2983,6 +3116,35 @@ export function LessonStepper({
           })}
         </div>
       </div>
+
+      {/* ── Навигация шагов (НАВЕРХУ, сразу под прогрессом) ──
+          Раньше «К следующему шагу» висела под заданиями — на телефоне она
+          оказывалась прямо под пальцем, и случайный тап уводил вперёд посреди
+          теста (жалоба игрока). Теперь кнопки стоят над контентом шага:
+          случайно задеть их при вводе ответа невозможно.
+          Пока шаг не пройден, кнопки «Дальше» нет вообще (запрос игрока):
+          она не отвлекает и не позволяет перепрыгнуть непройденные тесты. */}
+      {!finished && (
+        <nav className="flex gap-2" aria-label="Навигация по шагам урока">
+          <Button
+            onClick={goBack}
+            disabled={current === 0}
+            variant="outline"
+            className="h-12 flex-1 rounded-2xl border-2 border-orange-100 font-black text-gray-500 hover:bg-orange-50 disabled:opacity-30"
+          >
+            <ChevronLeft className="h-5 w-5" /> Назад
+          </Button>
+          {!stepBlocked && (
+            <Button
+              onClick={goNext}
+              className="h-12 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
+            >
+              {isLast ? 'Завершить урок' : 'К следующему шагу'}
+              <ChevronRight className="ml-1 h-5 w-5" />
+            </Button>
+          )}
+        </nav>
+      )}
 
       {/* ── Контент шага ── */}
       {finished ? (
@@ -3155,6 +3317,7 @@ export function LessonStepper({
                   unit={unit}
                   speechLang={speechLang}
                   speechRate={speechRate}
+                  progress={quizProgressBinding}
                   onFinish={(correct, total, extra) => {
                     setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                     markCompleted(current)
@@ -3174,6 +3337,7 @@ export function LessonStepper({
                     speechLang={speechLang}
                     speechRate={speechRate}
                     unitMeta={{ id: unit.id, title: unit.title }}
+                    progress={quizProgressBinding}
                     onFinish={(correct, total, wrong) => {
                       setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                       markCompleted(current)
@@ -3188,6 +3352,7 @@ export function LessonStepper({
                     unitMeta={{ id: unit.id, title: unit.title }}
                     // Пул похожих вопросов юнита — для пенальти «+5 похожих» за ошибку
                     similarPool={unit.questions.map(toQuizQuestion)}
+                    progress={quizProgressBinding}
                     onFinish={(correct, total, wrong) => {
                       setQuizResults((prev) => ({ ...prev, [current]: { correct, total } }))
                       markCompleted(current)
@@ -3197,31 +3362,6 @@ export function LessonStepper({
                 ))}
             </>
           )}
-
-          {/* ── Навигация шагов ──
-              Пока шаг не пройден, кнопки «Дальше» нет вообще (запрос игрока):
-              она не отвлекает и не позволяет перепрыгнуть непройденные тесты.
-              Прошёл все задания — появляется «К следующему шагу» (на последнем
-              шаге — «Завершить урок»). */}
-          <nav className="flex gap-2 pt-1" aria-label="Навигация по шагам урока">
-            <Button
-              onClick={goBack}
-              disabled={current === 0}
-              variant="outline"
-              className="h-14 flex-1 rounded-2xl border-2 border-orange-100 font-black text-gray-500 hover:bg-orange-50 disabled:opacity-30"
-            >
-              <ChevronLeft className="h-5 w-5" /> Назад
-            </Button>
-            {!stepBlocked && (
-              <Button
-                onClick={goNext}
-                className="h-14 flex-[2] rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
-              >
-                {isLast ? 'Завершить урок' : 'К следующему шагу'}
-                <ChevronRight className="ml-1 h-5 w-5" />
-              </Button>
-            )}
-          </nav>
         </>
       )}
     </div>

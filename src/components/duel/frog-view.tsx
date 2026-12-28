@@ -10,6 +10,7 @@ import {
   FROG_XP_PER_REPEAT,
   FROG_XP_PER_WORD,
   frogEvolutionProgress,
+  frogLocalDayKey,
   frogStageOf,
   type FrogCheckDto,
   type FrogFedWord,
@@ -34,7 +35,7 @@ import { sfx } from '@/lib/sound'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
 import { useAuthState } from '@/lib/account'
 import { isGodAccount, useGodMode } from '@/lib/god-mode'
-import { BookOpen, Check, Dices, Flame, Loader2, Lock, Pencil, Plus, RotateCcw, SkipForward, Sparkles, Unlock, X } from 'lucide-react'
+import { BookOpen, Check, Dices, Flame, Loader2, Lock, Pencil, Plus, RotateCcw, SkipForward, Sparkles, Trash2, Unlock, X } from 'lucide-react'
 
 // ─── «Побег от Оли»: самостоятельное вспоминание слов ────────────────────────
 // Игрок сам вспоминает пары и кормит ими лягушку, чтобы та набрала сил сбежать
@@ -508,6 +509,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // Рестарт погибшей лягушки: новое имя (спросим в диалоге)
   const [restartOpen, setRestartOpen] = useState(false)
   const [restartName, setRestartName] = useState(() => pickName())
+  // ── Удаление ненужной лягушки (подтверждение в диалоге) ──
+  const [deleteFrogTarget, setDeleteFrogTarget] = useState<FrogSummary | null>(null)
+  const [deleteFrogBusy, setDeleteFrogBusy] = useState(false)
   // ── Очередь проверки слов ──
   const [checks, setChecks] = useState<FrogCheckDto[]>([])
   const hiddenCheckIdsRef = useRef<Set<string>>(new Set())
@@ -645,13 +649,17 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   }
 
   // ── Таймер до прихода Оли ──────────────────────────────────────────────────
+  // Отсрочка (+1 час) сдвигает судный день: сервер судит по «сейчас − extendMinutes»,
+  // значит реальный дедлайн — локальная полночь + extendMinutes. Без учёта отсрочки
+  // таймер показал бы 00:00, а день бы закрывался только в 01:00.
+  const extendMin = Math.max(0, Math.min(1440, state?.extendMinutes ?? 0))
   useEffect(() => {
     if (phase !== 'game') return
-    const tick = () => setCountdown(msUntilMidnight())
+    const tick = () => setCountdown(msUntilMidnight() + extendMin * 60_000)
     tick()
     const timer = window.setInterval(tick, 1000)
     return () => window.clearInterval(timer)
-  }, [phase])
+  }, [phase, extendMin])
 
   // Полночь наступила: сервер должен закрыть день (побег или смерть).
   useEffect(() => {
@@ -1152,6 +1160,39 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   const vocab = state?.fedWords ?? []
   const activeLang = frogLangByCode(state?.lang ?? newLang)
 
+  // ── Удаление лягушки: подтверждение «уверены ли вы, что хотите избавиться
+  // от бедной лягушки» — после него забег, слова и очередь проверок исчезают навсегда.
+  // useCallback стоит ДО ранних возвратов (rules-of-hooks): хук не может быть
+  // после условного рендера обряда/экранов.
+  const confirmDeleteFrog = useCallback(async () => {
+    if (!deleteFrogTarget || deleteFrogBusy) return
+    const target = deleteFrogTarget
+    const wasActive = target.frogId === state?.frogId
+    setDeleteFrogBusy(true)
+    try {
+      await api.deleteFrog({ playerId: profile.id, frogId: target.frogId })
+      if (!mountedRef.current) return
+      setDeleteFrogTarget(null)
+      await loadFrogs()
+      if (wasActive) {
+        // Удалили активную лягушку: сервер откатится на другую (или пустое состояние)
+        setChecks([])
+        hiddenCheckIdsRef.current = new Set()
+        celebratedRef.current = new Set()
+        await loadState()
+      }
+      if (mountedRef.current) {
+        setBubble({ text: `Лягушка «${target.frogName}» отпущена на волю — её забег удалён.`, tone: 'info' })
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        setBubble({ text: e instanceof Error ? e.message : 'Не удалось удалить лягушку', tone: 'warn' })
+      }
+    } finally {
+      if (mountedRef.current) setDeleteFrogBusy(false)
+    }
+  }, [deleteFrogTarget, deleteFrogBusy, profile.id, loadFrogs, loadState, state?.frogId])
+
   // ── Экран ошибки ───────────────────────────────────────────────────────────
   if (phase === 'loading') {
     return (
@@ -1358,6 +1399,41 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
             className="rounded-xl bg-gradient-to-b from-sky-400 to-cyan-600 font-black tracking-wide text-white hover:from-sky-300 hover:to-cyan-500"
           >
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Начать заново'}
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+
+
+  const deleteFrogDialog = (
+    <AlertDialog open={Boolean(deleteFrogTarget)} onOpenChange={(v) => !v && setDeleteFrogTarget(null)}>
+      <AlertDialogContent className="max-w-md rounded-2xl border-slate-400/30 bg-[#0a1523] text-white">
+        <AlertDialogHeader>
+          <AlertDialogTitle className="text-red-300">Избавиться от бедной лягушки?</AlertDialogTitle>
+          <AlertDialogDescription className="text-slate-300">
+            «{deleteFrogTarget?.frogName}» ({deleteFrogTarget ? frogLangByCode(deleteFrogTarget.lang).name : ''}, день{' '}
+            {deleteFrogTarget?.dayNumber}, {deleteFrogTarget?.totalWords} слов) исчезнет навсегда вместе со своим забегом:
+            слова, дни и рекорды не восстановить. Уверены?
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel
+            disabled={deleteFrogBusy}
+            className="rounded-xl border-slate-500/50 bg-slate-800/80 font-bold text-slate-200 hover:bg-slate-700/80"
+          >
+            Оставить лягушку
+          </AlertDialogCancel>
+          <AlertDialogAction
+            onClick={(e) => {
+              e.preventDefault()
+              void confirmDeleteFrog()
+            }}
+            disabled={deleteFrogBusy}
+            className="rounded-xl bg-gradient-to-b from-red-500 to-red-700 font-black tracking-wide text-white hover:from-red-400 hover:to-red-600"
+          >
+            {deleteFrogBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}
+            Избавиться
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -1651,6 +1727,7 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
         </div>
         {restartDialog}
         {manageDialog}
+        {deleteFrogDialog}
       </FullScreen>
     )
   }
@@ -1658,6 +1735,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
   // ── Игровая сцена (fullscreen) ─────────────────────────────────────────────
   if (!state || !stageInfo || !evo) return null
   const rationDone = state.rationDone
+  // Бипка за сегодня получена? Сервер хранит последний учебный день (lastStudyDay),
+  // сравниваем с локальным календарным днём устройства игрока.
+  const bipToday = profile.lastStudyDay === frogLocalDayKey(Date.now(), tzOffset)
   // Новая часть рациона закрыта? Повторная — отдельная панель (лгушка предлагает слова)
   const newWordsDone = !state.godUnlocked && state.fedToday >= state.newWordsGoal
   const repeatActive =
@@ -1688,6 +1768,14 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
               {rationDone ? 'До следующего дня' : 'До прихода Оли'}
             </span>
             <span className="rounded-full bg-sky-500/25 px-2 py-0.5 text-[10px] font-black text-sky-100">День {state.dayNumber}</span>
+            {extendMin > 0 && (
+              <span
+                className="rounded-full bg-amber-400/25 px-2 py-0.5 text-[10px] font-black text-amber-100"
+                title={`God-отсрочка: сегодня судный день на ${extendMin} минут позже (в ${String(Math.floor(extendMin / 60)).padStart(2, '0')}:${String(extendMin % 60).padStart(2, '0')})`}
+              >
+                ⏳ +{extendMin} мин
+              </span>
+            )}
           </div>
           <div className="frog-timer-glow font-mono text-2xl font-black tabular-nums text-cyan-300 sm:text-3xl">
             {countdown === null ? '--:--:--' : formatCountdown(countdown)}
@@ -1757,6 +1845,16 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
               </span>
               ✨ Новые: <span className="text-emerald-400">{state.fedToday}</span>
               <span className="text-slate-400">/{state.newWordsGoal}</span>
+            </span>
+            {/* Индикатор «бипка за сегодня получена?» — рядом с рационом дня:
+                две ежедневные обязанности видно одним взглядом */}
+            <span
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black sm:text-[11px] ${
+                bipToday ? 'bg-amber-400/90 text-slate-950' : 'bg-slate-700/80 text-slate-300'
+              }`}
+              title={bipToday ? 'Бипка за сегодня получена (юнит пройден)' : 'Бипка за сегодня ещё не получена — пройдите юнит'}
+            >
+              ⚡ бипка: {bipToday ? 'есть' : 'нет'}
             </span>
             <span className="hidden shrink-0 rounded-full bg-amber-400/90 px-2 py-0.5 text-[10px] font-black text-slate-950 sm:inline">
               +{FROG_XP_PER_WORD} XP слово · +{FROG_XP_PER_REPEAT} повтор
@@ -1877,6 +1975,16 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                       className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-400/30 text-slate-300 transition hover:bg-slate-600/60"
                     >
                       <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    {/* Удалить ненужную лягушку — с подтверждением «уверены ли вы» */}
+                    <button
+                      type="button"
+                      onClick={() => setDeleteFrogTarget(f)}
+                      aria-label={`Удалить ${f.frogName}`}
+                      title="Удалить лягушку (необратимо)"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-red-500/30 text-red-300/80 transition hover:bg-red-900/40 hover:text-red-200"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 )
@@ -2167,6 +2275,9 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
 
       {/* Диалог рестарта — общая переменная restartDialog (рендерится и на экране смерти) */}
       {restartDialog}
+
+      {/* Диалог удаления лягушки — общая переменная deleteFrogDialog (обе ветки) */}
+      {deleteFrogDialog}
 
       {/* ── Оверлей празднования побега ── */}
       {celebrate && (

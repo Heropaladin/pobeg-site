@@ -893,3 +893,39 @@ model UnitExamAttempt {
   @@index([playerId])
   @@map("unit_exam_attempts")
 }
+
+// ─── Тренажёры: времена английского / канна японского ─────────────────────────
+// Пул предложений тренажёра времён: учитель (god) добавляет русское предложение,
+// приложение само подсказывает перевод (можно поправить перед сохранением),
+// равнозначные варианты ответа — через «|» (формат эталонов answer-match).
+model TenseCard {
+  id           String   @id @default(cuid())
+  tense        String   // ключ времени: present_simple | present_continuous | past_simple | …
+  sentenceType String   @default("affirmative") // affirmative | negative | question
+  ru           String   // предложение на русском («Я работаю»)
+  en           String   // ожидаемый перевод («I'm working» или варианты «I'm working|I am working»)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt
+
+  @@unique([tense, sentenceType, ru])
+  @@map("tense_cards")
+}
+
+// Статистика ответов игрока по заданиям тренажёров: задания, в которых были
+// ошибки, показываются ЧАЩЕ, безошибочные — реже (адаптивная повторяемость).
+// kind: 'tense' (key = id TenseCard) | 'kana' (key = «h:え» / «k:エ» — алфавит:символ)
+model TrainerStat {
+  id         String    @id @default(cuid())
+  playerId   String
+  kind       String
+  key        String
+  correct    Int       @default(0)
+  wrong      Int       @default(0)
+  lastWrongAt DateTime?
+  lastSeenAt DateTime?
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@unique([playerId, kind, key])
+  @@index([playerId, kind])
+  @@map("trainer_stats")
+}
