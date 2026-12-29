@@ -7,8 +7,9 @@
 // (без задержек), верно → сразу следующее, ошибка → красная подсветка и верный
 // ответ. Проверка снисходительная: регистр не важен, краткие формы (i'm/am),
 // слова-маячки (now, сейчас) — не ошибка; при включённой формуле проверяется
-// и формула времени (S + am/is/are + V-ing…). Учитель (god) ведёт пул
-// предложений: приложение само подсказывает перевод, можно поправить.
+// и формула времени (S + am/is/are + V-ing…). Пул предложений ОТКРЫТ КАЖДОМУ
+// (запрос игроков): приложение само подсказывает перевод, свои карточки можно
+// править и удалять; god правит любые.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -39,6 +40,8 @@ interface TenseCard {
   sentenceType: string
   ru: string
   en: string
+  authorId: string | null
+  authorName: string | null
 }
 
 interface Settings {
@@ -296,7 +299,7 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
             </label>
           </div>
           <p className="mt-2 text-[11px] font-semibold text-gray-400">
-            Выбрано {pool.length} {pool.length === 1 ? 'предложение' : pool.length % 10 === 1 && pool.length !== 11 ? 'предложение' : 'предложений'} из пула. Учитель пополняет пул — новые предложения появятся здесь автоматически.
+            Выбрано {pool.length} {pool.length === 1 ? 'предложение' : pool.length % 10 === 1 && pool.length !== 11 ? 'предложение' : 'предложений'} из пула. Пул общий — добавлять свои предложения может каждый (форма ниже).
           </p>
         </div>
       )}
@@ -304,7 +307,7 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
       {/* ── Практика ── */}
       {pool.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-5 text-center text-sm text-gray-500">
-          В пуле нет предложений для выбранных времён и типов. Попросите учителя добавить их (или выберите другие времена).
+          В пуле нет предложений для выбранных времён и типов. Добавьте свои в форме ниже — автоперевод подставится сам (или выберите другие времена).
         </div>
       ) : current && meta ? (
         <div className="rounded-2xl border border-orange-100 bg-white p-4 shadow-sm">
@@ -406,13 +409,24 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
         </div>
       ) : null}
 
-      {god && <TenseAdmin cards={cards} onChanged={reload} />}
+      {/* Пул предложений: открыт КАЖДОМУ (запрос игроков) — добавляй, правь, удаляй свои */}
+      <TenseAdmin cards={cards} onChanged={reload} playerId={playerId} isGod={god} />
     </div>
   )
 }
 
-// ─── Панель учителя: пул предложений времён ───────────────────────────────────
-function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () => Promise<void> }) {
+// ─── Пул предложений тренажёра (открыт всем) ──────────────────────────────────
+function TenseAdmin({
+  cards,
+  onChanged,
+  playerId,
+  isGod,
+}: {
+  cards: TenseCard[]
+  onChanged: () => Promise<void>
+  playerId: string
+  isGod: boolean
+}) {
   const [tense, setTense] = useState<TenseKey>('present_simple')
   const [type, setType] = useState<SentenceType>('affirmative')
   const [ru, setRu] = useState('')
@@ -433,7 +447,7 @@ function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () =>
     if (!ru.trim() || !en.trim() || busy) return
     setBusy(true)
     try {
-      await api.createTenseCard({ tense, sentenceType: type, ru: ru.trim(), en: en.trim() })
+      await api.createTenseCard({ tense, sentenceType: type, ru: ru.trim(), en: en.trim(), playerId })
       setRu('')
       setEn('')
       setEnEdited(false)
@@ -449,7 +463,7 @@ function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () =>
     if (!editEn.trim() || busy) return
     setBusy(true)
     try {
-      await api.updateTenseCard(id, { en: editEn.trim() })
+      await api.updateTenseCard(id, { en: editEn.trim() }, playerId)
       setEditingId(null)
       await onChanged()
     } catch (e) {
@@ -463,7 +477,7 @@ function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () =>
     if (!confirm('Удалить это предложение из пула?')) return
     setBusy(true)
     try {
-      await api.deleteTenseCard(id)
+      await api.deleteTenseCard(id, playerId)
       await onChanged()
     } catch (e) {
       alert(e instanceof Error ? e.message : 'Не удалось удалить')
@@ -485,7 +499,12 @@ function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () =>
 
   return (
     <div className="rounded-2xl border-2 border-purple-200 bg-purple-50/40 p-3">
-      <div className="text-sm font-black text-purple-900">🧪 Пул предложений (учитель)</div>
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <div className="text-sm font-black text-purple-900">🧪 Пул предложений</div>
+        <div className="text-[11px] font-semibold text-purple-400">
+          {isGod ? 'god: можно править любые' : 'добавляйте свои — их можно править и удалять'}
+        </div>
+      </div>
 
       {/* Форма добавления */}
       <div className="mt-2 space-y-2 rounded-xl bg-white p-2.5">
@@ -571,54 +590,68 @@ function TenseAdmin({ cards, onChanged }: { cards: TenseCard[]; onChanged: () =>
                 </span>
                 <span className="text-[10px] font-bold text-gray-400">{list.length}</span>
               </div>
-              {list.map((c) => (
-                <div key={c.id} className="mb-1 rounded-lg bg-white px-2 py-1.5 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="w-4 shrink-0 text-center font-black text-gray-400">
-                      {c.sentenceType === 'negative' ? '−' : c.sentenceType === 'question' ? '?' : '+'}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate font-bold text-gray-800">{c.ru}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingId(editingId === c.id ? null : c.id)
-                        setEditEn(c.en)
-                      }}
-                      aria-label="Поправить перевод"
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-purple-600"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void remove(c.id)}
-                      aria-label="Удалить из пула"
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-gray-400 hover:bg-red-50 hover:text-red-600"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                  {editingId === c.id ? (
-                    <div className="mt-1 flex items-center gap-1.5">
-                      <Input
-                        value={editEn}
-                        onChange={(e) => setEditEn(e.target.value)}
-                        onKeyDown={(e) => e.key === 'Enter' && void saveEdit(c.id)}
-                        className="h-8 flex-1 rounded-lg text-xs"
-                        aria-label="Перевод карточки"
-                      />
-                      <Button onClick={() => void saveEdit(c.id)} disabled={busy} className="h-8 rounded-lg bg-purple-600 px-2 text-[10px] font-black text-white hover:bg-purple-700">
-                        Сохранить
-                      </Button>
-                      <Button onClick={() => setEditingId(null)} variant="outline" className="h-8 rounded-lg px-2 text-[10px] font-black text-gray-500">
-                        <X className="h-3 w-3" />
-                      </Button>
+              {list.map((c) => {
+                // Править/удалять можно свои карточки (или любые — god);
+                // карточки без автора — старый учительский пул, правит только god
+                const canEdit = isGod || (Boolean(c.authorId) && c.authorId === playerId)
+                return (
+                  <div key={c.id} className="mb-1 rounded-lg bg-white px-2 py-1.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="w-4 shrink-0 text-center font-black text-gray-400">
+                        {c.sentenceType === 'negative' ? '−' : c.sentenceType === 'question' ? '?' : '+'}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate font-bold text-gray-800">{c.ru}</span>
+                      {c.authorName && c.authorId !== playerId && (
+                        <span className="shrink-0 text-[10px] font-semibold text-gray-300" title={`Добавил(а): ${c.authorName}`}>
+                          {c.authorName}
+                        </span>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(editingId === c.id ? null : c.id)
+                            setEditEn(c.en)
+                          }}
+                          aria-label="Поправить перевод"
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-purple-600"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => void remove(c.id)}
+                          aria-label="Удалить из пула"
+                          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-gray-400 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
-                  ) : (
-                    <p className="ml-6 truncate font-bold text-teal-700">{c.en}</p>
-                  )}
-                </div>
-              ))}
+                    {editingId === c.id ? (
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <Input
+                          value={editEn}
+                          onChange={(e) => setEditEn(e.target.value)}
+                          onKeyDown={(e) => e.key === 'Enter' && void saveEdit(c.id)}
+                          className="h-8 flex-1 rounded-lg text-xs"
+                          aria-label="Перевод карточки"
+                        />
+                        <Button onClick={() => void saveEdit(c.id)} disabled={busy} className="h-8 rounded-lg bg-purple-600 px-2 text-[10px] font-black text-white hover:bg-purple-700">
+                          Сохранить
+                        </Button>
+                        <Button onClick={() => setEditingId(null)} variant="outline" className="h-8 rounded-lg px-2 text-[10px] font-black text-gray-500">
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className="ml-6 truncate font-bold text-teal-700">{c.en}</p>
+                    )}
+                  </div>
+                )
+              })}
             </div>
           )
         })}

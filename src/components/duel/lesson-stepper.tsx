@@ -2802,9 +2802,10 @@ export function LessonStepper({
   }, [serverSteps, profile.id, unit.id])
 
   const persistStep = useCallback(
-    (stepId: string, data: StoredStepProgress) => {
+    (stepId: string, data: StoredStepProgress): Promise<void> => {
       progressStore.setStep(stepId, data)
-      persistStepProgress(profile.id, unit.id, stepId, data)
+      // Возвращаем промис: перед «Завершить урок» дождёмся записи на сервер
+      return persistStepProgress(profile.id, unit.id, stepId, data)
     },
     [progressStore, profile.id, unit.id],
   )
@@ -2819,21 +2820,21 @@ export function LessonStepper({
   }, [completed, unit.id, signature])
 
   const markCompleted = useCallback(
-    (i: number) => {
+    (i: number): Promise<void> => {
       setCompleted((prev) => (prev.includes(i) ? prev : [...prev, i].sort((a, b) => a - b)))
       // Флаг шага на сервер: для legacy-шагов (теория, проверка, тест слов,
       // старые блочные) это ЕДИНСТВЕННЫЙ сигнал завершённости — сервер требует
       // его при валидации «Завершить урок». Блочным шагам «эталона Gemini»
       // флаг ставит сам LessonContentView (вместе с решёнными заданиями).
       const st = steps[i]
-      if (!st) return
+      if (!st) return Promise.resolve()
       const isGeminiBlocks = st.kind === 'BLOCKS' && (st.body as { format?: string } | null)?.format === 'gemini'
-      if (!isGeminiBlocks) {
-        // MERGE, а не замена: запись {completed:true} стирала бы решённые вопросы
-        // и счётчики legacy-тестов — возврат к шагу сбрасывал бы прогресс
-        const prev = progressStore.getStep(st.id)
-        persistStep(st.id, { ...prev, completed: true })
-      }
+      if (isGeminiBlocks) return Promise.resolve()
+      // MERGE, а не замена: запись {completed:true} стирала бы решённые вопросы
+      // и счётчики legacy-тестов — возврат к шагу сбрасывал бы прогресс.
+      // Промис возвращаем: goNext дождётся его перед «Завершить урок»
+      const prev = progressStore.getStep(st.id)
+      return persistStep(st.id, { ...prev, completed: true })
     },
     [steps, persistStep, progressStore],
   )
@@ -2854,13 +2855,23 @@ export function LessonStepper({
     // СЕРВЕРНАЯ ПРОВЕРКА: бипка и «урок пройден» только если решены задания
     // ВСЕХ шагов. Раньше можно было допрыгнуть до последнего шага чипсами и
     // получить бипку, не проходя сам урок — теперь сервер это отсекает.
-    api
-      .completeLesson({ playerId: p.id, unitId: unit.id })
+    // Один повтор через 1.2 с: последний persist шага мог ещё лететь, когда
+    // сервер проверял (гонка «Дальше» → completeLesson — урок не завершался).
+    const completeOnce = () => api.completeLesson({ playerId: p.id, unitId: unit.id })
+    completeOnce()
+      .then((res) => {
+        if (!res.ok && (res.unsolved ?? 0) > 0) {
+          return new Promise<typeof res>((resolve) => window.setTimeout(() => resolve(completeOnce()), 1200))
+        }
+        return res
+      })
       .then((res) => {
         if (!res.ok) {
           toast({
             title: 'Урок ещё не пройден полностью',
-            description: 'Пройдите задания всех шагов урока — бипка начисляется только за полностью пройденный урок.',
+            description: res.unsolvedTitles?.length
+              ? `Не доведены шаги: ${res.unsolvedTitles.slice(0, 4).join(' · ')}${res.unsolvedTitles.length > 4 ? '…' : ''}`
+              : 'Пройдите задания всех шагов урока — бипка начисляется только за полностью пройденный урок.',
             variant: 'destructive',
           })
           return
@@ -2953,9 +2964,13 @@ export function LessonStepper({
   }, [])
 
   const goNext = useCallback(() => {
-    markCompleted(current)
-    // Завершение последнего шага = юнит пройден → учебный день в копилку бипок
-    if (current === steps.length - 1) finishLesson()
+    // Последний шаг: сначала ДОЖИДАЕМСЯ записи флага шага на сервер, только
+    // потом «Завершить урок» — иначе completeLesson приходил раньше persist,
+    // сервер не видел последний шаг и не пускал завершить юнит (жалоба игрока)
+    const persist = markCompleted(current)
+    if (current === steps.length - 1) {
+      void Promise.resolve(persist).then(() => finishLesson())
+    }
     setCurrent((c) => Math.min(c + 1, steps.length))
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }, [current, markCompleted, steps.length, finishLesson])

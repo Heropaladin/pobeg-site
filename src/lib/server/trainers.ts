@@ -1,8 +1,11 @@
 import { db } from '@/lib/db'
 
 // ─── Серверная логика тренажёров (времена английского / канна японского) ──────
-// Пул предложений времён (TenseCard) ведёт учитель через god-API, статистика
-// ответов (TrainerStat) копится у каждого игрока — ошибочные задания показываются чаще.
+// Пул предложений времён открыт КАЖДОМУ игроку (запрос: «все должны мочь
+// добавлять свои вопросы, не только в гад моде»): карточка запоминает автора
+// (authorId/authorName), свои карточки игрок правит/удаляет сам, god — любые.
+// Статистика ответов (TrainerStat) копится у каждого игрока — ошибочные
+// задания показываются чаще.
 
 export interface TenseCardDto {
   id: string
@@ -10,6 +13,8 @@ export interface TenseCardDto {
   sentenceType: string
   ru: string
   en: string
+  authorId: string | null
+  authorName: string | null
 }
 
 export interface TrainerStatDto {
@@ -26,8 +31,10 @@ export function tenseCardDto(row: {
   sentenceType: string
   ru: string
   en: string
+  authorId?: string | null
+  authorName?: string | null
 }): TenseCardDto {
-  return { id: row.id, tense: row.tense, sentenceType: row.sentenceType, ru: row.ru, en: row.en }
+  return { id: row.id, tense: row.tense, sentenceType: row.sentenceType, ru: row.ru, en: row.en, authorId: row.authorId ?? null, authorName: row.authorName ?? null }
 }
 
 export async function listTenseCards(): Promise<TenseCardDto[]> {
@@ -46,7 +53,13 @@ function cleanRu(raw: string): string {
   return String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
 }
 
-export async function createTenseCard(params: { tense: string; sentenceType: string; ru: string; en: string }): Promise<TenseCardDto> {
+export async function createTenseCard(params: {
+  tense: string
+  sentenceType: string
+  ru: string
+  en: string
+  author?: { id: string; name: string } // добавлять может любой игрок — запоминаем автора
+}): Promise<TenseCardDto> {
   const tense = String(params.tense ?? '').trim()
   const sentenceType = String(params.sentenceType ?? 'affirmative').trim()
   const ru = cleanRu(params.ru)
@@ -57,8 +70,19 @@ export async function createTenseCard(params: { tense: string; sentenceType: str
   if (!en) throw new Error('Английский перевод обязателен')
   const created = await db.tenseCard.upsert({
     where: { tense_sentenceType_ru: { tense, sentenceType, ru } },
-    create: { tense, sentenceType, ru, en },
-    update: { en },
+    create: {
+      tense,
+      sentenceType,
+      ru,
+      en,
+      authorId: params.author?.id ?? null,
+      authorName: params.author?.name ?? null,
+    },
+    update: {
+      en,
+      // Автор перезаписывается только если запрос пришёл с автором
+      ...(params.author ? { authorId: params.author.id, authorName: params.author.name } : {}),
+    },
   })
   return tenseCardDto(created)
 }

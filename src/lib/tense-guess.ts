@@ -204,6 +204,19 @@ const WORDS: [string, string][] = [
   ['утром', 'in the morning'], ['ночью', 'at night'], ['в данный момент', 'at the moment'],
   ['в это время', 'at this time'], ['в течении часа', 'for an hour'], ['уже два часа', 'for two hours'],
   ['к пятнице', 'by Friday'], ['к утру', 'by morning'], ['до понедельника', 'by Monday'],
+  // дни недели: «по субботам» / «в субботу» — частые обстоятельства в упражнениях
+  // (жалоба: автоперевод оставлял «по субботам» непереведённым)
+  ['по понедельникам', 'on Mondays'], ['по вторникам', 'on Tuesdays'], ['по средам', 'on Wednesdays'],
+  ['по четвергам', 'on Thursdays'], ['по пятницам', 'on Fridays'], ['по субботам', 'on Saturdays'],
+  ['по воскресеньям', 'on Sundays'], ['по выходным', 'on weekends'],
+  ['в понедельник', 'on Monday'], ['во вторник', 'on Tuesday'], ['в среду', 'on Wednesday'],
+  ['в четверг', 'on Thursday'], ['в пятницу', 'on Friday'], ['в субботу', 'on Saturday'],
+  ['в воскресенье', 'on Sunday'], ['на выходных', 'on the weekend'],
+  ['по вечерам', 'in the evenings'], ['по утрам', 'in the mornings'], ['по ночам', 'at night'],
+  ['каждый вечер', 'every evening'], ['каждую неделю', 'every week'], ['каждый месяц', 'every month'],
+  ['каждый год', 'every year'], ['каждое лето', 'every summer'], ['каждую зиму', 'every winter'],
+  ['понедельник', 'Monday'], ['вторник', 'Tuesday'], ['среда', 'Wednesday'], ['четверг', 'Thursday'],
+  ['пятница', 'Friday'], ['суббота', 'Saturday'], ['воскресенье', 'Sunday'], ['выходные', 'the weekend'],
   // местоимения
   ['я', 'I'], ['ты', 'you'], ['он', 'he'], ['она', 'she'], ['оно', 'it'], ['мы', 'we'],
   ['вы', 'you'], ['они', 'they'], ['это', 'it'],

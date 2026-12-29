@@ -52,6 +52,7 @@ export async function POST(req: NextRequest) {
     for (const r of rows) byStep.set(r.stepId, (r.data ?? {}) as StoredStep)
 
     const unsolved: string[] = []
+    const unsolvedTitles: string[] = []
     for (const s of steps) {
       const stored = byStep.get(s.id)
       let solved = false
@@ -71,10 +72,17 @@ export async function POST(req: NextRequest) {
         // Остальные шаги (THEORY/QUIZ/VOCAB_TEST/legacy-BLOCKS): флаг завершения
         solved = stored?.completed === true
       }
-      if (!solved) unsolved.push(s.id)
+      if (!solved) {
+        unsolved.push(s.id)
+        // Название шага — чтобы клиент мог показать игроку, ЧТО именно не доведено
+        unsolvedTitles.push(s.title || `Шаг ${unsolved.length}`)
+      }
     }
     if (unsolved.length > 0) {
-      return NextResponse.json({ ok: false, unsolved: unsolved.length, error: 'Не все задания урока пройдены' }, { status: 200 })
+      return NextResponse.json(
+        { ok: false, unsolved: unsolved.length, unsolvedTitles, error: 'Не все задания урока пройдены' },
+        { status: 200 },
+      )
     }
 
     // Всё пройдено: отмечаем юнит завершённым (completed не сбрасывается)

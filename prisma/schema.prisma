@@ -895,19 +895,23 @@ model UnitExamAttempt {
 }
 
 // ─── Тренажёры: времена английского / канна японского ─────────────────────────
-// Пул предложений тренажёра времён: учитель (god) добавляет русское предложение,
-// приложение само подсказывает перевод (можно поправить перед сохранением),
-// равнозначные варианты ответа — через «|» (формат эталонов answer-match).
+// Пул предложений тренажёра времён: карточку может добавить КАЖДЫЙ игрок
+// (автоперевод подсказывается и правится перед сохранением), равнозначные
+// варианты ответа — через «|» (формат эталонов answer-match). authorId — кто
+// добавил: свой карточки игрок правит/удаляет сам, god — любые.
 model TenseCard {
   id           String   @id @default(cuid())
   tense        String   // ключ времени: present_simple | present_continuous | past_simple | …
   sentenceType String   @default("affirmative") // affirmative | negative | question
   ru           String   // предложение на русском («Я работаю»)
   en           String   // ожидаемый перевод («I'm working» или варианты «I'm working|I am working»)
+  authorId     String?  // playerId добавившего (null — карточки раннего учительского пула)
+  authorName   String?  // имя автора для показа в пуле
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt
 
   @@unique([tense, sentenceType, ru])
+  @@index([authorId])
   @@map("tense_cards")
 }
 

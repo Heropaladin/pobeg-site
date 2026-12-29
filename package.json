@@ -9,7 +9,7 @@
     "start": "NODE_ENV=production HOSTNAME=0.0.0.0 node server.js",
     "build:sockets": "bun build mini-services/duel-service/index.ts --target=node --format=cjs --external:socket.io --outfile socket-dist/duel.cjs && bun build mini-services/broccoli-service/index.ts --target=node --format=cjs --external:socket.io --outfile socket-dist/broccoli.cjs",
     "lint": "eslint .",
-    "db:push": "prisma db push",
+    "db:push": "if [ -z \"$DIRECT_URL\" ] && [ -n \"$DATABASE_URL\" ]; then export DIRECT_URL=\"$DATABASE_URL\"; fi; if echo \"$DATABASE_URL\" | grep -q '^file:'; then echo '[db:push] SQLite-заглушка песочницы → встроенный PostgreSQL (127.0.0.1:5432/custom)'; export DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/custom'; export DIRECT_URL='postgresql://postgres:postgres@127.0.0.1:5432/custom'; fi; prisma db push",
     "db:generate": "prisma generate",
     "db:up": "node scripts/local-db.mjs",
     "db:migrate": "prisma migrate dev",

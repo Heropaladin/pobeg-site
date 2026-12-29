@@ -41,6 +41,9 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 local-*
+# НО скрипт подъёма встроенного PostgreSQL нужен в репо (bun run db:up,
+# см. src/lib/db.ts) — исключение из правила local-*
+!scripts/local-db.mjs
 .claude
 .z-ai-config
 *.log

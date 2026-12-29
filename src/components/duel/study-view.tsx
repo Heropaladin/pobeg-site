@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { api } from '@/lib/api'
+import { clearLocalUnitProgress } from '@/lib/lesson-progress'
 import { pluralRu } from '@/lib/player'
 import { usePlayer } from '@/lib/player'
 import { useActivity } from '@/lib/use-activity' // Task 2-b: активность для списка друзей
@@ -303,6 +304,10 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     setResetting(true)
     try {
       await api.resetUnitProgress(playerId, resetUnitId)
+      // Чистим и ЛОКАЛЬНЫЙ прогресс юнита: без этого степпер «воскресал» из
+      // localStorage уже пройденным, тесты считались решёнными, а сервер при
+      // завершении отвечал «не все задания пройдены» — юнит нельзя было завершить
+      clearLocalUnitProgress(playerId, resetUnitId)
       toast({ title: 'Прогресс юнита сброшен', description: 'Юнит начинается с первого шага — слова в словаре остались.' })
       setResetUnitId(null)
       reloadProgress()
@@ -675,33 +680,31 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                 </Button>
               </div>
               {/* Вторая строка: «Экзамен юнита» (если учитель создал экзамен) и
-                  «Начать заново» (юнит пройден — можно перепройти с нуля) */}
-              {(Boolean(u.exam && u.exam.total > 0) || completed) && (
-                <div className="mt-2 flex gap-2">
-                  {u.exam && u.exam.total > 0 && (
-                    <Button
-                      onClick={() => setExamUnitId(u.id)}
-                      className={
-                        u.exam.passed
-                          ? 'h-10 flex-1 rounded-2xl bg-emerald-500 font-black text-white hover:bg-emerald-600'
-                          : 'h-10 flex-1 rounded-2xl bg-violet-500 font-black text-white hover:bg-violet-600'
-                      }
-                    >
-                      {u.exam.passed ? <CheckCircle2 className="mr-1 h-4 w-4" /> : <GraduationCap className="mr-1 h-4 w-4" />}
-                      Экзамен{u.exam.passed ? ' сдан' : ''}
-                    </Button>
-                  )}
-                  {completed && (
-                    <Button
-                      onClick={() => setResetUnitId(u.id)}
-                      variant="outline"
-                      className="h-10 flex-1 rounded-2xl border-2 border-gray-200 font-black text-gray-500 hover:bg-gray-50"
-                    >
-                      <RotateCcw className="mr-1 h-4 w-4" /> Начать заново
-                    </Button>
-                  )}
-                </div>
-              )}
+                  «Начать заново» — ВСЕГДА, не только у пройденных: юнит мог остаться
+                  в странном состоянии (прошёл урок — сервер не засчитал), и без
+                  кнопки игрок был заперт (жалоба: «кнопка пропадает») */}
+              <div className="mt-2 flex gap-2">
+                {u.exam && u.exam.total > 0 && (
+                  <Button
+                    onClick={() => setExamUnitId(u.id)}
+                    className={
+                      u.exam.passed
+                        ? 'h-10 flex-1 rounded-2xl bg-emerald-500 font-black text-white hover:bg-emerald-600'
+                        : 'h-10 flex-1 rounded-2xl bg-violet-500 font-black text-white hover:bg-violet-600'
+                    }
+                  >
+                    {u.exam.passed ? <CheckCircle2 className="mr-1 h-4 w-4" /> : <GraduationCap className="mr-1 h-4 w-4" />}
+                    Экзамен{u.exam.passed ? ' сдан' : ''}
+                  </Button>
+                )}
+                <Button
+                  onClick={() => setResetUnitId(u.id)}
+                  variant="outline"
+                  className="h-10 flex-1 rounded-2xl border-2 border-gray-200 font-black text-gray-500 hover:bg-gray-50"
+                >
+                  <RotateCcw className="mr-1 h-4 w-4" /> Начать заново
+                </Button>
+              </div>
             </div>
           )
         })}

@@ -72,6 +72,23 @@ export function saveLocalLessonProgress(playerId: string, unitId: string, steps:
   }
 }
 
+/**
+ * Полная очистка ЛОКАЛЬНОГО прогресса юнита (кнопка «Начать заново»).
+ * Серверный сброс (unit-progress/reset) удаляет UnitProgress/LessonProgress в БД,
+ * но без этой чистки урок «воскресал» из localStorage: степпер открывался уже
+ * пройденным, тесты считались решёнными, а сервер при «Завершить урок» отвечал
+ * «не все задания пройдены» — юнит нельзя было завершить (жалоба игрока).
+ */
+export function clearLocalUnitProgress(playerId: string, unitId: string): void {
+  try {
+    localStorage.removeItem(`idioma-lesson-${unitId}`) // флаги пройденных шагов + позиция
+    localStorage.removeItem(lsKey(playerId, unitId)) // детальный прогресс шагов (решённые задания, очереди)
+    localStorage.removeItem(`idioma-unit-counted-${unitId}`) // флаг «задним числом засчитан»
+  } catch {
+    // localStorage недоступен — чистить нечего
+  }
+}
+
 /** Мини-стор состояния шагов юнита (память): LessonStepper создаёт один на юнит */
 export interface LessonProgressStore {
   getStep: (stepId: string) => StoredStepProgress
@@ -89,15 +106,18 @@ export function createLessonProgressStore(initial: Record<string, StoredStepProg
 }
 
 /**
- * Сохранить состояние шага: зеркало в localStorage + на сервер (fire-and-forget).
- * Сбой сервера не роняет интерфейс — данные остаются в localStorage и уйдут
- * при следующем событии.
+ * Сохранить состояние шага: зеркало в localStorage + на сервер.
+ * Возвращает промис записи на сервер: вызывающий может ДОЖДАТЬСЯ её перед
+ * «Завершить урок» (иначе completeLesson приходил раньше и не видел последний
+ * шаг решённым — урок «не завершался», жалоба игрока). Сбой сервера не роняет
+ * интерфейс — данные остаются в localStorage и уйдут при следующем событии.
  */
-export function persistStepProgress(playerId: string, unitId: string, stepId: string, data: StoredStepProgress) {
+export function persistStepProgress(playerId: string, unitId: string, stepId: string, data: StoredStepProgress): Promise<void> {
   const local = loadLocalLessonProgress(playerId, unitId)
   local[stepId] = data
   saveLocalLessonProgress(playerId, unitId, local)
-  import('./api')
+  return import('./api')
     .then(({ api }) => api.saveLessonProgress({ playerId, unitId, stepId, data }))
+    .then(() => undefined) // Promise<void>: вызывающему важен только факт записи
     .catch(() => undefined)
 }

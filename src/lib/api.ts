@@ -1004,9 +1004,10 @@ export const api = {
     }),
 
   // Завершение урока с серверной проверкой: бипка ставится только если
-  // сервер видит решёнными ВСЕ задания урока (нельзя допрыгнуть до конца)
+  // сервер видит решёнными ВСЕ задания урока (нельзя допрыгнуть до конца).
+  // unsolvedTitles — названия недоведённых шагов (для понятного тоста)
   completeLesson: (data: { playerId: string; unitId: string }) =>
-    json<{ ok: boolean; unsolved?: number; error?: string }>('/api/player/lesson-complete', {
+    json<{ ok: boolean; unsolved?: number; unsolvedTitles?: string[]; error?: string }>('/api/player/lesson-complete', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -1500,30 +1501,34 @@ export const api = {
 
   // ─── Тренажёры: времена английского / канна японского ─────────────────────
 
-  // Пул предложений тренажёра времён (публично — ученикам нужен пул)
-  listTenseCards: () => json<{ ok: boolean; cards: { id: string; tense: string; sentenceType: string; ru: string; en: string }[] }>('/api/trainers/tenses'),
-
-  // Добавить карточку в пул (god): ru-предложение + перевод (обычно подсказан автоматически)
-  createTenseCard: (data: { tense: string; sentenceType: string; ru: string; en: string }) =>
-    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string } }>('/api/trainers/tenses', {
-      method: 'POST',
-      headers: api.godAuthHeaders(),
-      body: JSON.stringify(data),
-    }),
-
-  // Поправить карточку (god): перевод, предложение, время или тип
-  updateTenseCard: (id: string, data: { en?: string; ru?: string; tense?: string; sentenceType?: string }) =>
-    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string } }>(
-      `/api/trainers/tenses/${encodeURIComponent(id)}`,
-      { method: 'PATCH', headers: api.godAuthHeaders(), body: JSON.stringify(data) },
+  // Пул предложений тренажёра времён (публично — ученикам нужен пул).
+  // authorId/authorName — кто добавил: свои карточки игрок правит/удаляет сам.
+  listTenseCards: () =>
+    json<{ ok: boolean; cards: { id: string; tense: string; sentenceType: string; ru: string; en: string; authorId: string | null; authorName: string | null }[] }>(
+      '/api/trainers/tenses',
     ),
 
-  // Удалить карточку из пула (god)
-  deleteTenseCard: (id: string) =>
+  // Добавить карточку в пул — МОЖЕТ КАЖДЫЙ игрок (не только god):
+  // ru-предложение + перевод (обычно подсказан автоматически) + playerId автора
+  createTenseCard: (data: { tense: string; sentenceType: string; ru: string; en: string; playerId: string }) =>
+    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string; authorId: string | null; authorName: string | null } }>(
+      '/api/trainers/tenses',
+      { method: 'POST', body: JSON.stringify(data) },
+    ),
+
+  // Поправить карточку: свои — любому игроку, чужие — только god
+  updateTenseCard: (id: string, data: { en?: string; ru?: string; tense?: string; sentenceType?: string }, playerId: string) =>
+    json<{ ok: boolean; card: { id: string; tense: string; sentenceType: string; ru: string; en: string; authorId: string | null; authorName: string | null } }>(
+      `/api/trainers/tenses/${encodeURIComponent(id)}`,
+      { method: 'PATCH', headers: api.godAuthHeaders(), body: JSON.stringify({ ...data, playerId }) },
+    ),
+
+  // Удалить карточку из пула: свои — любому игроку, чужие — только god
+  deleteTenseCard: (id: string, playerId: string) =>
     json<{ ok: boolean }>(`/api/trainers/tenses/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: api.godAuthHeaders(),
-      body: JSON.stringify({}),
+      body: JSON.stringify({ playerId }),
     }),
 
   // Статистика ответов тренажёра (ошибки → задание показывается чаще)

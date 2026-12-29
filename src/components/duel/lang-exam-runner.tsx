@@ -33,7 +33,7 @@ import { api, type ExamDto, type ExamResultDto, type ExamStartDto } from '@/lib/
 import { speak } from '@/lib/speech'
 import { languageLevelLabel } from '@/lib/language-levels'
 import { langLabel } from '@/lib/langs'
-import { Award, Check, ChevronRight, CircleAlert, GraduationCap, Loader2, Lock, Volume2, X } from 'lucide-react'
+import { Award, Check, ChevronRight, ChevronLeft, CircleAlert, GraduationCap, Loader2, Lock, Volume2, X } from 'lucide-react'
 
 const SECTION_ICONS: Record<string, string> = {
   listening: '🎧',
@@ -174,13 +174,25 @@ export function LangExamRunner({
         if (idx >= flat.length - 1) {
           void finish()
         } else {
+          const next = flat[idx + 1]
           setIdx((i) => i + 1)
-          setTyped('')
+          // Поле следующего вопроса: если на него уже отвечали (вернулись листать) —
+          // подставляем сохранённый ответ (как в unit-exam-runner)
+          setTyped(next ? (answers[next.question.id] ?? '') : '')
         }
       }, delayMs)
     },
-    [idx, flat.length, finish],
+    [idx, flat, answers, finish],
   )
+
+  // ── Листание назад: вернуться к уже отвеченному вопросу — посмотреть свой ответ,
+  //    при желании исправить (как в unit-exam-runner) ──
+  const goPrev = useCallback(() => {
+    const prevQ = flat[idx - 1]
+    setIdx((i) => Math.max(0, i - 1))
+    // Сразу подставляем сохранённый ответ: выбор подсветится, ввод заполнится
+    setTyped(prevQ ? (answers[prevQ.question.id] ?? '') : '')
+  }, [idx, flat, answers])
 
   const playAudio = (q: StartQuestion) => {
     if (q.audioUrl) {
@@ -352,6 +364,16 @@ export function LangExamRunner({
                 Вопрос {idx + 1} из {flat.length}
               </div>
             </div>
+            <Button
+              size="icon"
+              variant="outline"
+              aria-label="К предыдущему вопросу"
+              disabled={idx === 0 || phase === 'submitting'}
+              onClick={goPrev}
+              className="h-10 w-10 shrink-0 rounded-full"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
             <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button size="icon" variant="outline" aria-label="Прервать экзамен" className="h-10 w-10 shrink-0 rounded-full">
@@ -406,23 +428,32 @@ export function LangExamRunner({
           {/* Варианты */}
           {q.mode === 'choice' && q.options.length >= 2 ? (
             <div className="mt-4 grid grid-cols-1 gap-2" role="group" aria-label="Варианты ответа">
-              {q.options.map((opt, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => {
-                    recordAnswer(q.id, opt)
-                    advance()
-                  }}
-                  disabled={phase === 'submitting'}
-                  className="flex min-h-14 items-center gap-2 rounded-2xl border-2 border-[#EFECE6] bg-white px-4 py-3 text-left text-[15px] font-bold text-gray-800 transition-all duration-150 hover:border-teal-400/60 hover:bg-[#FAF6EC]/60 active:scale-[0.99]"
-                >
-                  <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#FAF6EC] text-[11px] font-black text-gray-400" aria-hidden>
-                    {i + 1}
-                  </span>
-                  <span className="min-w-0 flex-1 break-words">{opt}</span>
-                </button>
-              ))}
+              {q.options.map((opt, i) => {
+                // Уже отвечали (вернулись листать) — подсвечиваем сохранённый выбор
+                const chosen = answers[q.id] === opt
+                return (
+                  <button
+                    key={i}
+                    type="button"
+                    onClick={() => {
+                      recordAnswer(q.id, opt)
+                      advance()
+                    }}
+                    disabled={phase === 'submitting'}
+                    className={`flex min-h-14 items-center gap-2 rounded-2xl border-2 px-4 py-3 text-left text-[15px] font-bold text-gray-800 transition-all duration-150 active:scale-[0.99] ${
+                      chosen
+                        ? 'border-teal-500 bg-teal-50 ring-1 ring-teal-300'
+                        : 'border-[#EFECE6] bg-white hover:border-teal-400/60 hover:bg-[#FAF6EC]/60'
+                    }`}
+                  >
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-lg bg-[#FAF6EC] text-[11px] font-black text-gray-400" aria-hidden>
+                      {i + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 break-words">{opt}</span>
+                    {chosen && <Check className="h-4 w-4 shrink-0 text-teal-600" aria-label="Ваш сохранённый ответ" />}
+                  </button>
+                )
+              })}
             </div>
           ) : (
             /* Ввод ответа */
@@ -452,6 +483,20 @@ export function LangExamRunner({
                 className="h-12 w-full rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600"
               >
                 {isLast ? 'Завершить экзамен' : 'Ответить'} <ChevronRight className="ml-1 h-4 w-4" aria-hidden />
+              </Button>
+            </div>
+          )}
+
+          {/* Листание назад: вернулись к отвеченному — можно идти дальше без перезаписи */}
+          {answers[q.id] && phase !== 'submitting' && (
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-gray-400">Ответ сохранён — можно изменить или идти дальше</p>
+              <Button
+                onClick={() => advance(0)}
+                variant="outline"
+                className="h-10 shrink-0 rounded-2xl border-2 border-teal-200 px-4 font-black text-teal-700 hover:bg-teal-50"
+              >
+                {isLast ? 'Завершить экзамен' : 'Дальше'} <ChevronRight className="ml-1 h-4 w-4" aria-hidden />
               </Button>
             </div>
           )}
