@@ -10,6 +10,11 @@
 // и формула времени (S + am/is/are + V-ing…). Пул предложений ОТКРЫТ КАЖДОМУ
 // (запрос игроков): приложение само подсказывает перевод, свои карточки можно
 // править и удалять; god правит любые.
+// Выбор следующего предложения — интервальное повторение (SRS,
+// src/lib/trainer-srs.ts): уровни 0–4 задают вес и кулдаун, новичков
+// одновременно не больше 5; ошибка (красная подсветка) или подсказка
+// переводит карточку на уровень ниже. Подсказка формулы (Пробел) — только
+// напоминание, ответ ученик вводит сам, поэтому ошибкой не считается.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -29,9 +34,23 @@ import {
 } from '@/lib/tenses'
 import { guessEnglish } from '@/lib/tense-guess'
 import { evaluateTextAnswerWithRequirements } from '@/lib/answer-match'
-import { pickTrainerItem, type TrainerStatLike } from '@/lib/trainer-pick'
 import {
-  Eye, EyeOff, Loader2, Pencil, Plus, Sparkles, Trash2, X,
+  applySrsMistake,
+  applySrsSkip,
+  applySrsSuccess,
+  loadSrsProgress,
+  pickSrsItem,
+  saveSrsProgress,
+  srsEntryOf,
+  syncSrsUnlocks,
+  tickSrsCooldowns,
+  type SrsOutcome,
+  type SrsProgress,
+  type TrainerStatLike,
+} from '@/lib/trainer-srs'
+import { TrainerSrsStatsPanel, type TrainerSrsRow } from './trainer-srs-stats'
+import {
+  BarChart3, Eye, EyeOff, Loader2, Pencil, Plus, Sparkles, Trash2, X,
 } from 'lucide-react'
 
 interface TenseCard {
@@ -91,7 +110,17 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
   const [result, setResult] = useState<{ correct: boolean; hint?: string; answer?: string } | null>(null)
   const [showFormula, setShowFormula] = useState(false)
   const [session, setSession] = useState({ answered: 0, correct: 0, streak: 0, best: 0 })
-  const recentRef = useRef<string[]>([])
+  const [statsOpen, setStatsOpen] = useState(false)
+  // SRS-прогресс: уровни/кулдауны/разблокировка — единый словарь в localStorage
+  const [srs, setSrs] = useState<SrsProgress>(() => loadSrsProgress())
+  const srsRef = useRef(srs)
+  const lastKeyRef = useRef<string | null>(null)
+
+  const commitSrs = useCallback((p: SrsProgress) => {
+    srsRef.current = p
+    setSrs(p)
+    saveSrsProgress(p)
+  }, [])
 
   // Настройки — в localStorage (панель скрыта/показана, выбор времён/типов/формулы)
   useEffect(() => {
@@ -126,7 +155,7 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
     return () => window.clearTimeout(t)
   }, [reload])
 
-  // ── Выбор следующего задания (адаптивно: ошибки — чаще) ──
+  // ── Выбор следующего задания (SRS: интервальное повторение с весами) ──
   const pool = useMemo(() => {
     if (!cards) return []
     return cards.filter(
@@ -134,25 +163,31 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
     )
   }, [cards, settings.tenses, settings.types])
 
-  const nextCard = useCallback(() => {
-    const card = pickTrainerItem(
-      pool.map((c) => ({ ...c, key: c.id })),
-      statsMap,
-      recentRef.current,
-    )
-    recentRef.current = [...recentRef.current, card?.key ?? ''].slice(-6)
+  // Карточки с ключом SRS (прогресс хранится по id карточки)
+  const keyedPool = useMemo(() => pool.map((c) => ({ ...c, key: c.id })), [pool])
+
+  // ── Ход тренировки: кулдауны пула −1, добор новичков до лимита 5,
+  // взвешенный выбор следующей карточки по уровню ──
+  const advance = useCallback(() => {
+    const keys = keyedPool.map((x) => x.key)
+    let p = srsRef.current
+    p = tickSrsCooldowns(p, keys)
+    p = syncSrsUnlocks(p, keys)
+    const card = pickSrsItem(keyedPool, p, lastKeyRef.current)
+    lastKeyRef.current = card?.key ?? null
+    commitSrs(p)
     setCurrent(card)
     setTyped('')
     setResult(null)
     setShowFormula(false)
-  }, [pool, statsMap])
+  }, [keyedPool, commitSrs])
 
   // Первый выбор после загрузки пула / смены настроек. Пустой пул не трогаем:
   // рендер и так показывает заглушку, а setCurrent(null) в эффекте — лишний каскад
   const poolKey = pool.map((c) => c.id).join(',')
   useEffect(() => {
     if (pool.length === 0) return
-    nextCard()
+    advance()
   }, [poolKey])
 
   const recordStat = useCallback(
@@ -170,6 +205,21 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
       void api.recordTrainerAnswer({ playerId, kind: 'tense', key: card.id, correct }).catch(() => undefined)
     },
     [playerId],
+  )
+
+  // Учесть раунд в SRS: успех (верно с первой попытки) / ошибка
+  const registerRound = useCallback(
+    (card: TenseCard, outcome: SrsOutcome) => {
+      const p = srsRef.current
+      const next =
+        outcome === 'correct'
+          ? applySrsSuccess(p, card.id)
+          : outcome === 'mistake'
+            ? applySrsMistake(p, card.id)
+            : applySrsSkip(p, card.id)
+      commitSrs(next)
+    },
+    [commitSrs],
   )
 
   // ── Проверка ответа (мгновенная, Enter) ──
@@ -192,17 +242,38 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
       }
     })
     recordStat(current, ok)
+    registerRound(current, ok ? 'correct' : 'mistake')
     if (ok) sfx.correct()
     else sfx.wrong()
-  }, [current, result, typed, settings.formula, recordStat])
+  }, [current, result, typed, settings.formula, recordStat, registerRound])
 
   // Верно → следующее сразу (без задержек); ошибка → ждём Enter/кнопку
   useEffect(() => {
     if (result?.correct) {
-      const t = window.setTimeout(() => nextCard(), 350)
+      const t = window.setTimeout(() => advance(), 350)
       return () => window.clearTimeout(t)
     }
-  }, [result, nextCard])
+  }, [result, advance])
+
+  // Сколько карточек пула уже в активной тренировке (для подписи в настройках)
+  const unlockedCount = useMemo(
+    () => keyedPool.reduce((acc, c) => acc + (srsEntryOf(srs, c.id).isUnlocked ? 1 : 0), 0),
+    [keyedPool, srs],
+  )
+
+  // Данные для менюшки статистики: русское предложение + перевод
+  const srsStatItems: TrainerSrsRow[] = useMemo(
+    () => keyedPool.map((c) => ({ key: c.id, label: c.ru, sublabel: c.en })),
+    [keyedPool],
+  )
+
+  // Сброс SRS-прогресса выбранных карточек (уровни и кулдауны обнуляются)
+  const resetSrsPool = useCallback(() => {
+    if (!confirm('Сбросить прогресс SRS для выбранных предложений? Уровни и кулдауны обнулятся.')) return
+    const p = { ...srsRef.current }
+    for (const c of keyedPool) delete p[c.id]
+    commitSrs(syncSrsUnlocks(p, keyedPool.map((c) => c.id)))
+  }, [keyedPool, commitSrs])
 
   if (cards === null) {
     return (
@@ -216,17 +287,27 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
 
   return (
     <div className="space-y-3">
-      {/* ── Заголовок + скрытие настроек ── */}
+      {/* ── Заголовок + статистика + скрытие настроек ── */}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-black text-gray-900">⏱️ Тренажёр времён</h2>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setSettings((s) => ({ ...s, open: !s.open }))}
-          className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
-        >
-          {settings.open ? <><EyeOff className="mr-1 h-3.5 w-3.5" /> Скрыть настройки</> : <><Eye className="mr-1 h-3.5 w-3.5" /> Настройки</>}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setStatsOpen((v) => !v)}
+            className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
+          >
+            <BarChart3 className="mr-1 h-3.5 w-3.5" /> Статистика
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSettings((s) => ({ ...s, open: !s.open }))}
+            className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
+          >
+            {settings.open ? <><EyeOff className="mr-1 h-3.5 w-3.5" /> Скрыть настройки</> : <><Eye className="mr-1 h-3.5 w-3.5" /> Настройки</>}
+          </Button>
+        </div>
       </div>
 
       {/* ── Панель настроек ── */}
@@ -299,10 +380,13 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
             </label>
           </div>
           <p className="mt-2 text-[11px] font-semibold text-gray-400">
-            Выбрано {pool.length} {pool.length === 1 ? 'предложение' : pool.length % 10 === 1 && pool.length !== 11 ? 'предложение' : 'предложений'} из пула. Пул общий — добавлять свои предложения может каждый (форма ниже).
+            Выбрано {pool.length} {pool.length === 1 ? 'предложение' : pool.length % 10 === 1 && pool.length !== 11 ? 'предложение' : 'предложений'} из пула · в тренировке: {unlockedCount} — новые открываются по мере запоминания. Пул общий — добавлять свои предложения может каждый (форма ниже).
           </p>
         </div>
       )}
+
+      {/* Менюшка статистики SRS */}
+      {statsOpen && <TrainerSrsStatsPanel items={srsStatItems} progress={srs} stats={statsMap} onReset={resetSrsPool} />}
 
       {/* ── Практика ── */}
       {pool.length === 0 ? (
@@ -346,10 +430,11 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault()
-                  if (result && !result.correct) nextCard()
+                  if (result && !result.correct) advance()
                   else check()
                 } else if (e.key === ' ' && typed.trim() === '' && !result) {
-                  // Пробел в пустом поле — подсказка формулы (как в референсе)
+                  // Пробел в пустом поле — подсказка формулы (как в референсе).
+                  // Это напоминание, а не ответ — на SRS-прогресс не влияет
                   e.preventDefault()
                   setShowFormula((v) => !v)
                 }
@@ -366,7 +451,7 @@ function TensesTrainerInner({ playerId }: { playerId: string }) {
               }`}
             />
             {result && !result.correct ? (
-              <Button onClick={nextCard} className="h-12 shrink-0 rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600">
+              <Button onClick={advance} className="h-12 shrink-0 rounded-2xl bg-teal-500 font-black text-white hover:bg-teal-600">
                 Дальше →
               </Button>
             ) : (

@@ -4,18 +4,34 @@
 // Как на референсе: выбираем РЯДЫ таблицы галочками (あa, かka, …, дакутэн),
 // алфавит (хирагана / катакана / обе) — и вперёд. Символ крупно, ученик вводит
 // ромадзи латиницей; ответ засчитывается АВТОМАТИЧЕСКИ без Enter (верно — сразу
-// новый символ, задержек нет), пробел подсказывает ответ. Ошибки копятся в
-// статистике: символы с ошибками выпадают чаще, безошибочные — реже.
+// новый символ, задержек нет), пробел подсказывает ответ.
+// Выбор следующего символа — интервальное повторение (SRS, src/lib/trainer-srs.ts):
+// уровни 0–4 задают вес и кулдаун, новичков одновременно не больше 5; ошибка,
+// подсказка (Пробел) и красная подсветка в раунде считаются ошибкой (уровень
+// сбрасывается), пропуск «Другой символ» ставит кулдаун 2.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api } from '@/lib/api'
-import { usePlayer } from '@/lib/player'
 import { KANA_ROWS, isKanaCorrect, kanaItemsOf, type KanaAlphabet, type KanaItem } from '@/lib/kana'
-import { pickTrainerItem, type TrainerStatLike } from '@/lib/trainer-pick'
+import {
+  applySrsMistake,
+  applySrsSkip,
+  applySrsSuccess,
+  loadSrsProgress,
+  pickSrsItem,
+  saveSrsProgress,
+  srsEntryOf,
+  syncSrsUnlocks,
+  tickSrsCooldowns,
+  type SrsOutcome,
+  type SrsProgress,
+  type TrainerStatLike,
+} from '@/lib/trainer-srs'
+import { TrainerSrsStatsPanel, type TrainerSrsRow } from './trainer-srs-stats'
 import { sfx } from '@/lib/sound'
-import { Check, Eye, EyeOff, RotateCcw } from 'lucide-react'
+import { BarChart3, Check, Eye, EyeOff, RotateCcw } from 'lucide-react'
 
 interface Settings {
   rows: string[] // id выбранных рядов
@@ -48,15 +64,25 @@ function loadSettings(): Settings {
 
 export function KanaTrainer({ playerId }: { playerId: string }) {
   const [settings, setSettings] = useState<Settings>(() => loadSettings())
-  const [items, setItems] = useState<KanaItem[]>([])
   const [statsMap, setStatsMap] = useState<Map<string, TrainerStatLike>>(new Map())
   const [current, setCurrent] = useState<KanaItem | null>(null)
   const [typed, setTyped] = useState('')
   const [flash, setFlash] = useState<'good' | 'bad' | null>(null)
   const [hintShown, setHintShown] = useState(false)
   const [session, setSession] = useState({ key: '', answered: 0, correct: 0, streak: 0, best: 0 })
-  const recentRef = useRef<string[]>([])
+  const [statsOpen, setStatsOpen] = useState(false)
+  // SRS-прогресс: уровни/кулдауны/разблокировка — единый словарь в localStorage
+  const [srs, setSrs] = useState<SrsProgress>(() => loadSrsProgress())
+  const srsRef = useRef(srs)
+  const lastKeyRef = useRef<string | null>(null)
+  const hadErrorRef = useRef(false) // в этом раунде была ошибка (красная подсветка)
   const inputRef = useRef<HTMLInputElement | null>(null)
+
+  const commitSrs = useCallback((p: SrsProgress) => {
+    srsRef.current = p
+    setSrs(p)
+    saveSrsProgress(p)
+  }, [])
 
   useEffect(() => {
     try {
@@ -84,27 +110,28 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
     return kanaItemsOf(rows, settings.alphabet)
   }, [settings.rows, settings.alphabet])
 
-  const nextItem = useCallback(
-    (poolItems: KanaItem[], stats: Map<string, TrainerStatLike>) => {
-      const item = pickTrainerItem(poolItems, stats, recentRef.current)
-      recentRef.current = [...recentRef.current, item?.key ?? ''].slice(-6)
+  // Ход тренировки: кулдауны пула −1, добор новичков до лимита 5,
+  // взвешенный выбор следующего символа по уровню
+  const advance = useCallback(
+    (poolItems: KanaItem[]) => {
+      const keys = poolItems.map((x) => x.key)
+      let p = srsRef.current
+      p = tickSrsCooldowns(p, keys)
+      p = syncSrsUnlocks(p, keys)
+      const item = pickSrsItem(poolItems, p, lastKeyRef.current)
+      lastKeyRef.current = item?.key ?? null
+      commitSrs(p)
       setCurrent(item)
       setTyped('')
       setFlash(null)
       setHintShown(false)
+      hadErrorRef.current = false
     },
-    [],
+    [commitSrs],
   )
 
   // Смена настроек/пула — новый символ; сессия сбрасывается ниже (при рендере,
   // паттерн React «derive state from props»), эффект только выбирает символ
-  const resetForPool = useCallback(
-    (poolItems: KanaItem[], stats: Map<string, TrainerStatLike>) => {
-      nextItem(poolItems, stats)
-      inputRef.current?.focus()
-    },
-    [nextItem],
-  )
   const poolKey = pool.map((x) => x.key).join(',')
   if (session.key !== poolKey) {
     // Производный сброс: сменился пул — счёт сессии начинается заново
@@ -112,7 +139,8 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
   }
   useEffect(() => {
     if (pool.length === 0) return
-    resetForPool(pool, statsMap)
+    advance(pool)
+    inputRef.current?.focus()
   }, [poolKey])
 
   // Записать ответ: оптимистично локально + на сервер (fire-and-forget)
@@ -132,41 +160,70 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
     [playerId],
   )
 
+  // Учесть раунд в SRS: успех / ошибка / пропуск
+  const registerRound = useCallback(
+    (item: KanaItem, outcome: SrsOutcome) => {
+      const p = srsRef.current
+      const next =
+        outcome === 'correct'
+          ? applySrsSuccess(p, item.key)
+          : outcome === 'mistake'
+            ? applySrsMistake(p, item.key)
+            : applySrsSkip(p, item.key)
+      commitSrs(next)
+    },
+    [commitSrs],
+  )
+
   // МГНОВЕННАЯ автопроверка на каждый ввод (без Enter) — как на референсе
   const onType = useCallback(
     (value: string) => {
       if (!current || hintShown) return
       setTyped(value)
       if (isKanaCorrect(value, current)) {
-        // Верно: зелёная вспышка + сразу следующий символ (без задержек)
-        recordStat(current, true)
+        // Верно. Успех — только если в раунде не было красной подсветки;
+        // иначе раунд считаем ошибочным для SRS (уровень сбросится)
+        const clean = !hadErrorRef.current
+        hadErrorRef.current = false
+        recordStat(current, clean)
+        registerRound(current, clean ? 'correct' : 'mistake')
         sfx.correct()
         setFlash('good')
         setSession((s) => {
           const streak = s.streak + 1
           return { ...s, answered: s.answered + 1, correct: s.correct + 1, streak, best: Math.max(s.best, streak) }
         })
-        window.setTimeout(() => nextItem(pool, statsMap), 300)
+        window.setTimeout(() => advance(pool), 300)
       } else if (value.trim().length > 0) {
         // Пока не совпало — красная подсветка поля (можно исправить не отрываясь)
+        hadErrorRef.current = true
         setFlash('bad')
       } else {
         setFlash(null)
       }
     },
-    [current, hintShown, recordStat, pool, statsMap, nextItem],
+    [current, hintShown, recordStat, registerRound, advance, pool],
   )
 
   // Пробел — подсказать ответ: заполняем ромадзи и переходим дальше
+  // (подсказка = раунд ошибочный: уровень элемента сбрасывается)
   const hint = useCallback(() => {
     if (!current) return
     setHintShown(true)
     setTyped(current.romaji)
     setFlash('bad')
     recordStat(current, false)
+    registerRound(current, 'mistake')
     setSession((s) => ({ ...s, answered: s.answered + 1, streak: 0 }))
-    window.setTimeout(() => nextItem(pool, statsMap), 700)
-  }, [current, recordStat, pool, statsMap, nextItem])
+    window.setTimeout(() => advance(pool), 700)
+  }, [current, recordStat, registerRound, advance, pool])
+
+  // «Другой символ»: уровень не меняется, но элемент уходит на паузу (кулдаун 2)
+  const skipCurrent = useCallback(() => {
+    if (!current) return
+    registerRound(current, 'skip')
+    advance(pool)
+  }, [current, registerRound, advance, pool])
 
   const toggleRow = (id: string) => {
     setSettings((s) => ({
@@ -175,19 +232,49 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
     }))
   }
 
+  // Сколько элементов пула уже в активной тренировке (для подписи в настройках)
+  const unlockedCount = useMemo(
+    () => pool.reduce((acc, x) => acc + (srsEntryOf(srs, x.key).isUnlocked ? 1 : 0), 0),
+    [pool, srs],
+  )
+
+  // Данные для менюшки статистики: символ + ромадзи
+  const srsStatItems: TrainerSrsRow[] = useMemo(
+    () => pool.map((x) => ({ key: x.key, label: x.char, sublabel: x.romaji })),
+    [pool],
+  )
+
+  // Сброс SRS-прогресса выбранных символов (уровни и кулдауны обнуляются)
+  const resetSrsPool = useCallback(() => {
+    if (!confirm('Сбросить прогресс SRS для выбранных символов? Уровни и кулдауны обнулятся.')) return
+    const p = { ...srsRef.current }
+    for (const x of pool) delete p[x.key]
+    commitSrs(syncSrsUnlocks(p, pool.map((x) => x.key)))
+  }, [pool, commitSrs])
+
   return (
     <div className="space-y-3">
-      {/* Заголовок + скрытие настроек */}
+      {/* Заголовок + статистика + скрытие настроек */}
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-lg font-black text-gray-900">🈁 Канна: хирагана и катакана</h2>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setSettings((s) => ({ ...s, open: !s.open }))}
-          className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
-        >
-          {settings.open ? <><EyeOff className="mr-1 h-3.5 w-3.5" /> Скрыть настройки</> : <><Eye className="mr-1 h-3.5 w-3.5" /> Настройки</>}
-        </Button>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setStatsOpen((v) => !v)}
+            className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
+          >
+            <BarChart3 className="mr-1 h-3.5 w-3.5" /> Статистика
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSettings((s) => ({ ...s, open: !s.open }))}
+            className="h-8 rounded-full border-orange-200 font-bold text-gray-500"
+          >
+            {settings.open ? <><EyeOff className="mr-1 h-3.5 w-3.5" /> Скрыть настройки</> : <><Eye className="mr-1 h-3.5 w-3.5" /> Настройки</>}
+          </Button>
+        </div>
       </div>
 
       {/* Панель настроек: ряды + алфавит */}
@@ -253,10 +340,14 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
             </div>
           </div>
           <p className="mt-1.5 text-[11px] font-semibold text-gray-400">
-            Символов выбрано: {pool.length}. Ответ засчитывается автоматически, без Enter. Пробел — подсказать ответ.
+            Символов выбрано: {pool.length} · в тренировке: {unlockedCount} — новые открываются по мере запоминания.
+            Ответ засчитывается автоматически, без Enter. Пробел — подсказать ответ.
           </p>
         </div>
       )}
+
+      {/* Менюшка статистики SRS */}
+      {statsOpen && <TrainerSrsStatsPanel items={srsStatItems} progress={srs} stats={statsMap} onReset={resetSrsPool} />}
 
       {/* Практика */}
       {pool.length === 0 ? (
@@ -295,11 +386,13 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
                 e.preventDefault()
                 if (typed.trim() && !isKanaCorrect(typed, current)) {
                   // Enter при ошибке: показать верный ответ и идти дальше
+                  // (раунд ошибочный: уровень элемента в SRS сбрасывается)
                   setHintShown(true)
                   setTyped(current.romaji)
                   recordStat(current, false)
+                  registerRound(current, 'mistake')
                   setSession((s) => ({ ...s, answered: s.answered + 1, streak: 0 }))
-                  window.setTimeout(() => nextItem(pool, statsMap), 700)
+                  window.setTimeout(() => advance(pool), 700)
                 }
               }
             }}
@@ -331,7 +424,7 @@ export function KanaTrainer({ playerId }: { playerId: string }) {
           )}
 
           <div className="mt-3 flex items-center justify-center gap-2">
-            <Button variant="outline" onClick={() => nextItem(pool, statsMap)} className="h-9 rounded-xl text-xs font-bold text-gray-500">
+            <Button variant="outline" onClick={skipCurrent} className="h-9 rounded-xl text-xs font-bold text-gray-500">
               <RotateCcw className="mr-1 h-3.5 w-3.5" /> Другой символ
             </Button>
             {flash === 'bad' && !hintShown && (
