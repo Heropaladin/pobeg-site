@@ -1,0 +1,1417 @@
+{
+  "name": "Английский",
+  "emoji": "🇬🇧",
+  "speechLang": "en-US",
+  "description": "Лексика, грамматика и аудирование по английскому языку",
+  "units": [
+    {
+      "id": "cmw1ufuk8002gv58urpn96xhe",
+      "courseId": "cmw1ufuk8002fv58u4vs4g5km",
+      "title": "Юнит 1. Знакомство",
+      "subtitle": "Meeting people",
+      "sections": [],
+      "order": 0,
+      "createdAt": "2026-11-04T08:17:18.969Z",
+      "words": [
+        {
+          "id": "cmw1ufuk9002hv58utwntu5ya",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "hello",
+          "translation": "привет, здравствуйте",
+          "transcription": "[хэлло́у]",
+          "example": "Hello, world! — Привет, мир!",
+          "order": 0
+        },
+        {
+          "id": "cmw1ufuk9002iv58usqazo1al",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "good morning",
+          "translation": "доброе утро",
+          "transcription": "[гуд мо́онинг]",
+          "example": "Good morning, class! — Доброе утро, класс!",
+          "order": 1
+        },
+        {
+          "id": "cmw1ufuk9002jv58uus2di2y4",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "goodbye",
+          "translation": "до свидания",
+          "transcription": "[гудба́й]",
+          "example": "Goodbye, see you soon! — До свидания, скоро увидимся!",
+          "order": 2
+        },
+        {
+          "id": "cmw1ufuk9002kv58uiftbu3wf",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "thank you",
+          "translation": "спасибо",
+          "transcription": "[сэнк ю́]",
+          "example": "Thank you very much. — Большое спасибо.",
+          "order": 3
+        },
+        {
+          "id": "cmw1ufuk9002lv58uky1llrbc",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "please",
+          "translation": "пожалуйста",
+          "transcription": "[пли́из]",
+          "example": "A cup of tea, please. — Чашку чая, пожалуйста.",
+          "order": 4
+        },
+        {
+          "id": "cmw1ufuk9002mv58ucevuqifk",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "my name is…",
+          "translation": "меня зовут…",
+          "transcription": "[май нэ́йм из]",
+          "example": "My name is Alex. — Меня зовут Алекс.",
+          "order": 5
+        },
+        {
+          "id": "cmw1ufuk9002nv58ud8ajbw7u",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "what is your name?",
+          "translation": "как тебя зовут?",
+          "transcription": "[уо́т из ё нэ́йм]",
+          "example": "What is your name, Tom? — Как тебя зовут, Том?",
+          "order": 6
+        },
+        {
+          "id": "cmw1ufuk9002ov58u1dykqb32",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "nice to meet you",
+          "translation": "приятно познакомиться",
+          "transcription": "[найс ту ми́т ю]",
+          "example": "Nice to meet you, Anna. — Приятно познакомиться, Анна.",
+          "order": 7
+        },
+        {
+          "id": "cmw1ufuk9002pv58ue06nj6hl",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "how are you?",
+          "translation": "как дела?",
+          "transcription": "[ха́у ар ю]",
+          "example": "Hi! How are you? — Привет! Как дела?",
+          "order": 8
+        },
+        {
+          "id": "cmw1ufuk9002qv58uc10go1lf",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "I'm fine",
+          "translation": "я в порядке",
+          "transcription": "[айм фа́йн]",
+          "example": "I'm fine, thank you. — Я в порядке, спасибо.",
+          "order": 9
+        },
+        {
+          "id": "cmw1ufuk9002rv58u5yss1osq",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "see you later",
+          "translation": "увидимся позже",
+          "transcription": "[си ю ле́йтэ]",
+          "example": "See you later, guys! — Увидимся позже, ребята!",
+          "order": 10
+        },
+        {
+          "id": "cmw1ufuk9002sv58uade912na",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "term": "where are you from?",
+          "translation": "откуда ты?",
+          "transcription": "[уэ́ар ар ю фром]",
+          "example": "Where are you from, Kate? — Откуда ты, Кейт?",
+          "order": 11
+        }
+      ],
+      "grammar": [
+        {
+          "id": "cmw1ufuk9002tv58ul2c3466n",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "title": "Глагол to be (am / is / are)",
+          "explanation": "I am, you are, he/she/it is, we are, they are. В разговорной речи формы сокращаются: I’m, you’re, he’s. Сам глагол to be дословно не переводится — он связывает подлежащее и сказуемое: I am a student — Я студент.",
+          "examples": [
+            {
+              "text": "I am Alex.",
+              "translation": "Я Алекс."
+            },
+            {
+              "text": "She is my sister.",
+              "translation": "Она моя сестра."
+            },
+            {
+              "text": "We are friends.",
+              "translation": "Мы друзья."
+            }
+          ],
+          "order": 0
+        },
+        {
+          "id": "cmw1ufuk9002uv58up6v797sw",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "title": "Вопросы с What / How / Where",
+          "explanation": "What is your name? — Как тебя зовут?; How are you? — Как дела?; Where are you from? — Откуда ты? В вопросах глагол to be встаёт перед подлежащим: You are… → Are you…?",
+          "examples": [
+            {
+              "text": "What is your name?",
+              "translation": "Как тебя зовут?"
+            },
+            {
+              "text": "How are you?",
+              "translation": "Как дела?"
+            },
+            {
+              "text": "Where are you from?",
+              "translation": "Откуда ты?"
+            }
+          ],
+          "order": 1
+        }
+      ],
+      "questions": [
+        {
+          "id": "cmw1ufuk9002vv58uvhrcfbzn",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как переводится «hello»?",
+          "options": [
+            "привет",
+            "пока",
+            "спасибо",
+            "доброй ночи"
+          ],
+          "correctAnswer": "привет",
+          "explanation": "«Hello» — универсальное приветствие: и «привет», и «здравствуйте».",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk9002wv58uw0x1qto5",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Что означает «good morning»?",
+          "options": [
+            "доброе утро",
+            "добрый день",
+            "добрый вечер",
+            "спокойной ночи"
+          ],
+          "correctAnswer": "доброе утро",
+          "explanation": "«Good morning» говорят до полудня.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk9002xv58u9l3pys7t",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как сказать «спасибо»?",
+          "options": [
+            "thank you",
+            "please",
+            "goodbye",
+            "hello"
+          ],
+          "correctAnswer": "thank you",
+          "explanation": "«Thank you» — спасибо; разговорный короткий вариант — thanks.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk9002yv58u4a2w0uek",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «пожалуйста»",
+          "options": null,
+          "correctAnswer": "please",
+          "explanation": "«Please» — пожалуйста; вежливое слово для любых просьб.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk9002zv58uli1rp13t",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «до свидания»",
+          "options": null,
+          "correctAnswer": "goodbye|good bye|bye",
+          "explanation": "«Goodbye» — до свидания; разговорный вариант — bye.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90030v58u4mb9p31w",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "I ___ Alex.",
+          "options": [
+            "am",
+            "is",
+            "are",
+            "be"
+          ],
+          "correctAnswer": "am",
+          "explanation": "С I используем am: I am Alex. — Я Алекс.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90031v58u3ftssp73",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "She ___ my sister.",
+          "options": [
+            "is",
+            "am",
+            "are",
+            "be"
+          ],
+          "correctAnswer": "is",
+          "explanation": "he/she/it → is: She is my sister. — Она моя сестра.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90032v58u3f0ncrkt",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "___ are you from?",
+          "options": [
+            "Where",
+            "What",
+            "Who",
+            "When"
+          ],
+          "correctAnswer": "Where",
+          "explanation": "Where are you from? — Откуда ты?",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90033v58u2rdij7fm",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "TEXT_INPUT",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "Вставь нужную форму глагола to be: We ___ friends.",
+          "options": null,
+          "correctAnswer": "are",
+          "explanation": "we → are: We are friends. — Мы друзья.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90034v58u28hp91kx",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Как зовут говорящего?",
+          "options": [
+            "Tom",
+            "Alex",
+            "John",
+            "Mark"
+          ],
+          "correctAnswer": "Tom",
+          "explanation": "My name is Tom — Меня зовут Том.",
+          "imageUrl": "",
+          "audioText": "Hello! My name is Tom. Nice to meet you.",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90035v58uxs8lt2na",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Что спросили?",
+          "options": [
+            "Как дела?",
+            "Как тебя зовут?",
+            "Откуда ты?",
+            "Сколько тебе лет?"
+          ],
+          "correctAnswer": "Как дела?",
+          "explanation": "How are you? — Как дела?",
+          "imageUrl": "",
+          "audioText": "Hi! How are you?",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        },
+        {
+          "id": "cmw1ufuk90036v58uro9imp33",
+          "unitId": "cmw1ufuk8002gv58urpn96xhe",
+          "type": "TEXT_INPUT",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "Переведи на английский: «спасибо»",
+          "options": null,
+          "correctAnswer": "thank you|thanks",
+          "explanation": "«Thank you» — полная форма, «thanks» — разговорная.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-04T08:17:18.969Z"
+        }
+      ]
+    },
+    {
+      "id": "cmwdtrwbb0001sm63j5ed7ii8",
+      "courseId": "cmw1ufuk8002fv58u4vs4g5km",
+      "title": "Юнит 2. Еда и напитки",
+      "subtitle": "Food & drinks",
+      "sections": [],
+      "order": 1,
+      "createdAt": "2026-11-12T17:31:55.608Z",
+      "words": [
+        {
+          "id": "cmwdtrwbc0002sm63u2oaapvb",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "apple",
+          "translation": "яблоко",
+          "transcription": "[э́пл]",
+          "example": "This apple is sweet. — Это яблоко сладкое.",
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbc0003sm63koh6n1yl",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "bread",
+          "translation": "хлеб",
+          "transcription": "[брэд]",
+          "example": "The bread is fresh. — Хлеб свежий.",
+          "order": 1
+        },
+        {
+          "id": "cmwdtrwbc0004sm6312qimio7",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "cheese",
+          "translation": "сыр",
+          "transcription": "[чи́из]",
+          "example": "I like cheese. — Мне нравится сыр.",
+          "order": 2
+        },
+        {
+          "id": "cmwdtrwbc0005sm63l7sodqx8",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "coffee",
+          "translation": "кофе",
+          "transcription": "[ко́фи]",
+          "example": "A cup of coffee, please. — Чашку кофе, пожалуйста.",
+          "order": 3
+        },
+        {
+          "id": "cmwdtrwbc0006sm63v55ih3mq",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "tea",
+          "translation": "чай",
+          "transcription": "[ти́]",
+          "example": "Tea with milk. — Чай с молоком.",
+          "order": 4
+        },
+        {
+          "id": "cmwdtrwbc0007sm63as8we15k",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "water",
+          "translation": "вода",
+          "transcription": "[во́отэ]",
+          "example": "Can I have some water? — Можно немного воды?",
+          "order": 5
+        },
+        {
+          "id": "cmwdtrwbc0008sm631rg4ko11",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "milk",
+          "translation": "молоко",
+          "transcription": "[милк]",
+          "example": "Cats drink milk. — Кошки пьют молоко.",
+          "order": 6
+        },
+        {
+          "id": "cmwdtrwbc0009sm63d6qlp4bw",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "egg",
+          "translation": "яйцо",
+          "transcription": "[эг]",
+          "example": "An egg for breakfast. — Яйцо на завтрак.",
+          "order": 7
+        },
+        {
+          "id": "cmwdtrwbc000asm63l2okhlh1",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "fish",
+          "translation": "рыба",
+          "transcription": "[фиш]",
+          "example": "The fish is tasty. — Рыба вкусная.",
+          "order": 8
+        },
+        {
+          "id": "cmwdtrwbc000bsm63njta6tii",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "term": "ice cream",
+          "translation": "мороженое",
+          "transcription": "[айс кри́м]",
+          "example": "I want ice cream. — Я хочу мороженое.",
+          "order": 9
+        }
+      ],
+      "grammar": [
+        {
+          "id": "cmwdtrwbc000csm63tscrynsd",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "title": "Артикли a / an",
+          "explanation": "A ставим перед согласным звуком: a banana, a train. An — перед гласным звуком: an apple, an egg. Артикль a/an означает «один из многих», конкретный предмет — the.",
+          "examples": [
+            {
+              "text": "I eat an apple.",
+              "translation": "Я ем яблоко."
+            },
+            {
+              "text": "She wants a banana.",
+              "translation": "Она хочет банан."
+            }
+          ],
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbc000dsm63vnsrbb4j",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "title": "I like / I don’t like",
+          "explanation": "I like… — я люблю/нравится; отрицание — I don’t like…; вопрос — Do you like…? Перед едой и напитками артикль не нужен: I like tea — Я люблю чай.",
+          "examples": [
+            {
+              "text": "I like cheese.",
+              "translation": "Я люблю сыр."
+            },
+            {
+              "text": "I don’t like fish.",
+              "translation": "Я не люблю рыбу."
+            }
+          ],
+          "order": 1
+        }
+      ],
+      "questions": [
+        {
+          "id": "cmwdtrwbc000esm63utqgqys6",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как переводится «apple»?",
+          "options": [
+            "яблоко",
+            "груша",
+            "слива",
+            "банан"
+          ],
+          "correctAnswer": "яблоко",
+          "explanation": "«Apple» — яблоко. Перед гласным звуком ставим an: an apple.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000fsm63442qzlhs",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Что означает «bread»?",
+          "options": [
+            "хлеб",
+            "молоко",
+            "масло",
+            "сыр"
+          ],
+          "correctAnswer": "хлеб",
+          "explanation": "«Bread» — хлеб; bread is fresh — хлеб свежий.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000gsm63p0pfwmzb",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как сказать «молоко»?",
+          "options": [
+            "milk",
+            "meat",
+            "water",
+            "juice"
+          ],
+          "correctAnswer": "milk",
+          "explanation": "«Milk» — молоко: cats drink milk — кошки пьют молоко.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000hsm63zrnypqf7",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «сыр»",
+          "options": null,
+          "correctAnswer": "cheese",
+          "explanation": "«Cheese» — сыр.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000ism63kxtt3xmo",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «вода»",
+          "options": null,
+          "correctAnswer": "water",
+          "explanation": "«Water» — вода.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000jsm63hwxvnwoh",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "___ apple",
+          "options": [
+            "an",
+            "a",
+            "the",
+            "of"
+          ],
+          "correctAnswer": "an",
+          "explanation": "Перед гласным звуком — an: an apple.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000ksm63baco8b03",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "___ banana",
+          "options": [
+            "a",
+            "an",
+            "the",
+            "in"
+          ],
+          "correctAnswer": "a",
+          "explanation": "Перед согласным звуком — a: a banana.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000lsm63p70stz5b",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "TEXT_INPUT",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "Вставь артикль: I eat ___ egg for breakfast.",
+          "options": null,
+          "correctAnswer": "an",
+          "explanation": "«Egg» начинается с гласного звука — an egg.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000msm63mlbj7b5g",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Что попросил говорящий?",
+          "options": [
+            "чашку чая",
+            "чашку кофе",
+            "стакан воды",
+            "бутылку молока"
+          ],
+          "correctAnswer": "чашку чая",
+          "explanation": "A cup of tea — чашка чая.",
+          "imageUrl": "",
+          "audioText": "I would like a cup of tea, please.",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000nsm63w2prq7k5",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Где сыр?",
+          "options": [
+            "на столе",
+            "в холодильнике",
+            "под столом",
+            "в сумке"
+          ],
+          "correctAnswer": "на столе",
+          "explanation": "On the table — на столе.",
+          "imageUrl": "",
+          "audioText": "The cheese is on the table.",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000osm63uxrk3211",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "TEXT_INPUT",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "Переведи на английский: «яблоко»",
+          "options": null,
+          "correctAnswer": "apple",
+          "explanation": "Яблоко — apple; помни про an apple.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        },
+        {
+          "id": "cmwdtrwbc000psm63jxkakzy5",
+          "unitId": "cmwdtrwbb0001sm63j5ed7ii8",
+          "type": "TEXT_INPUT",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "Переведи на английский: «хлеб»",
+          "options": null,
+          "correctAnswer": "bread",
+          "explanation": "Хлеб — bread.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.608Z"
+        }
+      ]
+    },
+    {
+      "id": "cmwdtrwbf000rsm63hijsdt86",
+      "courseId": "cmw1ufuk8002fv58u4vs4g5km",
+      "title": "Юнит 3. Семья",
+      "subtitle": "Family",
+      "sections": [],
+      "order": 2,
+      "createdAt": "2026-11-12T17:31:55.612Z",
+      "words": [
+        {
+          "id": "cmwdtrwbf000ssm63l4etl880",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "mother",
+          "translation": "мама, мать",
+          "transcription": "[ма́отэ]",
+          "example": "My mother is a doctor. — Моя мама врач.",
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbf000tsm632wys4cfp",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "father",
+          "translation": "папа, отец",
+          "transcription": "[фа́отэ]",
+          "example": "His father drives a car. — Его папа водит машину.",
+          "order": 1
+        },
+        {
+          "id": "cmwdtrwbf000usm63gya1j1j0",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "sister",
+          "translation": "сестра",
+          "transcription": "[си́стэ]",
+          "example": "My sister is seven. — Моей сестре семь лет.",
+          "order": 2
+        },
+        {
+          "id": "cmwdtrwbf000vsm63l5zc99rv",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "brother",
+          "translation": "брат",
+          "transcription": "[бра́отэ]",
+          "example": "I have a brother. — У меня есть брат.",
+          "order": 3
+        },
+        {
+          "id": "cmwdtrwbf000wsm63i67dahmu",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "grandmother",
+          "translation": "бабушка",
+          "transcription": "[грэ́ндма́отэ]",
+          "example": "My grandmother makes cakes. — Моя бабушка печёт торты.",
+          "order": 4
+        },
+        {
+          "id": "cmwdtrwbf000xsm63iz7bt315",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "grandfather",
+          "translation": "дедушка",
+          "transcription": "[грэ́ндфа́отэ]",
+          "example": "Grandfather tells stories. — Дедушка рассказывает истории.",
+          "order": 5
+        },
+        {
+          "id": "cmwdtrwbf000ysm63eb513s1x",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "family",
+          "translation": "семья",
+          "transcription": "[фэ́мили]",
+          "example": "I have a big family. — У меня большая семья.",
+          "order": 6
+        },
+        {
+          "id": "cmwdtrwbf000zsm63mjjselmy",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "son",
+          "translation": "сын",
+          "transcription": "[сан]",
+          "example": "They have a son. — У них есть сын.",
+          "order": 7
+        },
+        {
+          "id": "cmwdtrwbf0010sm63hj1h4oyb",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "daughter",
+          "translation": "дочь",
+          "transcription": "[до́отэ]",
+          "example": "Their daughter is five. — Их дочери пять лет.",
+          "order": 8
+        },
+        {
+          "id": "cmwdtrwbf0011sm63kwvisl42",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "term": "friend",
+          "translation": "друг",
+          "transcription": "[фрэнд]",
+          "example": "You are my friend. — Ты мой друг.",
+          "order": 9
+        }
+      ],
+      "grammar": [
+        {
+          "id": "cmwdtrwbf0012sm63zhe4ps2r",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "title": "Местоимения my, your, his, her",
+          "explanation": "My — мой, your — твой, his — его, her — её. Местоимение согласуется с владельцем: his sister — его сестра, her brother — её брат.",
+          "examples": [
+            {
+              "text": "This is my mother.",
+              "translation": "Это моя мама."
+            },
+            {
+              "text": "Her brother is a student.",
+              "translation": "Её брат — студент."
+            }
+          ],
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbf0013sm63bcwikzl1",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "title": "He / She",
+          "explanation": "He — он (мужчины и мальчики), she — она (женщины и девочки). О предметах и животных говорим it.",
+          "examples": [
+            {
+              "text": "Tom is my friend. He is kind.",
+              "translation": "Том мой друг. Он добрый."
+            },
+            {
+              "text": "Anna is my sister. She is smart.",
+              "translation": "Анна моя сестра. Она умная."
+            }
+          ],
+          "order": 1
+        }
+      ],
+      "questions": [
+        {
+          "id": "cmwdtrwbg0014sm63fvwi5vg8",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как переводится «mother»?",
+          "options": [
+            "мама",
+            "папа",
+            "сестра",
+            "тётя"
+          ],
+          "correctAnswer": "мама",
+          "explanation": "«Mother» — мама, мать.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg0015sm63eij88fb5",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Что означает «brother»?",
+          "options": [
+            "брат",
+            "сестра",
+            "дедушка",
+            "друг"
+          ],
+          "correctAnswer": "брат",
+          "explanation": "«Brother» — брат.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg0016sm63g7zho41d",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как сказать «бабушка»?",
+          "options": [
+            "grandmother",
+            "grandfather",
+            "mother",
+            "sister"
+          ],
+          "correctAnswer": "grandmother",
+          "explanation": "«Grandmother» — бабушка; grand- означает «старшее поколение».",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg0017sm639rf64nna",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «отец»",
+          "options": null,
+          "correctAnswer": "father|dad",
+          "explanation": "«Father» — отец; ласково — dad.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg0018sm63jt3li269",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «семья»",
+          "options": null,
+          "correctAnswer": "family",
+          "explanation": "«Family» — семья.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg0019sm63oj3wma63",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "This is my sister. ___ name is Anna.",
+          "options": [
+            "Her",
+            "His",
+            "Its",
+            "My"
+          ],
+          "correctAnswer": "Her",
+          "explanation": "Сестра — она: her name is Anna — её зовут Анна.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001asm6375b7s7vd",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "Tom is my friend. ___ is nine.",
+          "options": [
+            "He",
+            "She",
+            "It",
+            "They"
+          ],
+          "correctAnswer": "He",
+          "explanation": "Мальчик — he: he is nine — ему девять лет.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001bsm63uz21qtko",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "TEXT_INPUT",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "Вставь местоимение: This is ___ (мой) brother.",
+          "options": null,
+          "correctAnswer": "my",
+          "explanation": "«Мой брат» — my brother.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001csm630xu36bkh",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Как зовут сестру?",
+          "options": [
+            "Kate",
+            "Anna",
+            "Mary",
+            "Emma"
+          ],
+          "correctAnswer": "Kate",
+          "explanation": "My sister’s name is Kate — мою сестру зовут Кейт.",
+          "imageUrl": "",
+          "audioText": "My sister’s name is Kate.",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001dsm63j8qa6hh5",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Что сказано?",
+          "options": [
+            "У меня большая семья",
+            "У меня нет семьи",
+            "Моя семья маленькая",
+            "У меня есть кот"
+          ],
+          "correctAnswer": "У меня большая семья",
+          "explanation": "I have a big family — у меня большая семья.",
+          "imageUrl": "",
+          "audioText": "I have a big family.",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001esm639gurerrk",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "TEXT_INPUT",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "Переведи на английский: «мама»",
+          "options": null,
+          "correctAnswer": "mother|mom|mum",
+          "explanation": "Мать — mother; разговорные варианты — mom (США), mum (Великобритания).",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        },
+        {
+          "id": "cmwdtrwbg001fsm63tbc1spew",
+          "unitId": "cmwdtrwbf000rsm63hijsdt86",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "«Дедушка» по-английски:",
+          "options": [
+            "grandfather",
+            "grandmother",
+            "brother",
+            "father"
+          ],
+          "correctAnswer": "grandfather",
+          "explanation": "Дедушка — grandfather.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.612Z"
+        }
+      ]
+    },
+    {
+      "id": "cmwdtrwbk001hsm63h2yeav46",
+      "courseId": "cmw1ufuk8002fv58u4vs4g5km",
+      "title": "Юнит 4. Путешествия",
+      "subtitle": "Travel",
+      "sections": [],
+      "order": 3,
+      "createdAt": "2026-11-12T17:31:55.617Z",
+      "words": [
+        {
+          "id": "cmwdtrwbk001ism637c0xcu0e",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "travel",
+          "translation": "путешествовать",
+          "transcription": "[трэ́вэл]",
+          "example": "I like to travel. — Я люблю путешествовать.",
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbk001jsm63ng8dfvz2",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "train",
+          "translation": "поезд",
+          "transcription": "[трэйн]",
+          "example": "The train is late. — Поезд опаздывает.",
+          "order": 1
+        },
+        {
+          "id": "cmwdtrwbk001ksm63rq8q40mx",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "ticket",
+          "translation": "билет",
+          "transcription": "[ти́кит]",
+          "example": "Two tickets to London. — Два билета до Лондона.",
+          "order": 2
+        },
+        {
+          "id": "cmwdtrwbk001lsm6310f88fwg",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "hotel",
+          "translation": "отель",
+          "transcription": "[хоутэ́л]",
+          "example": "The hotel is big. — Отель большой.",
+          "order": 3
+        },
+        {
+          "id": "cmwdtrwbk001msm63q9lawe72",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "airport",
+          "translation": "аэропорт",
+          "transcription": "[э́эпоот]",
+          "example": "We are at the airport. — Мы в аэропорту.",
+          "order": 4
+        },
+        {
+          "id": "cmwdtrwbk001nsm63n03m0fn8",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "city",
+          "translation": "город",
+          "transcription": "[си́ти]",
+          "example": "London is a big city. — Лондон — большой город.",
+          "order": 5
+        },
+        {
+          "id": "cmwdtrwbk001osm63l8u0harn",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "map",
+          "translation": "карта",
+          "transcription": "[мэп]",
+          "example": "Where is the map? — Где карта?",
+          "order": 6
+        },
+        {
+          "id": "cmwdtrwbk001psm637l7qhx2s",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "bus",
+          "translation": "автобус",
+          "transcription": "[бас]",
+          "example": "The bus is full. — Автобус полный.",
+          "order": 7
+        },
+        {
+          "id": "cmwdtrwbk001qsm63hhzpwwpg",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "car",
+          "translation": "машина",
+          "transcription": "[каа]",
+          "example": "My car is red. — Моя машина красная.",
+          "order": 8
+        },
+        {
+          "id": "cmwdtrwbk001rsm63gkmflc4s",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "term": "street",
+          "translation": "улица",
+          "transcription": "[стри́ит]",
+          "example": "This street is quiet. — Эта улица тихая.",
+          "order": 9
+        }
+      ],
+      "grammar": [
+        {
+          "id": "cmwdtrwbk001ssm635gm4hyxf",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "title": "There is / There are",
+          "explanation": "There is — «есть, находится» для одного предмета: There is a hotel. There are — для нескольких: There are many buses. Вопрос: Is there…? Are there…?",
+          "examples": [
+            {
+              "text": "There is a hotel in the city.",
+              "translation": "В городе есть отель."
+            },
+            {
+              "text": "There are two tickets on the table.",
+              "translation": "На столе два билета."
+            }
+          ],
+          "order": 0
+        },
+        {
+          "id": "cmwdtrwbk001tsm63zxx7wxcu",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "title": "Вопрос Where is…?",
+          "explanation": "Where is…? — где находится…: Where is the train station? — Где вокзал? Ответ часто начинается с It is… — Он (она/оно) там…",
+          "examples": [
+            {
+              "text": "Where is the airport?",
+              "translation": "Где аэропорт?"
+            },
+            {
+              "text": "It is near the hotel.",
+              "translation": "Он рядом с отелем."
+            }
+          ],
+          "order": 1
+        }
+      ],
+      "questions": [
+        {
+          "id": "cmwdtrwbl001usm632dbavuha",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как переводится «train»?",
+          "options": [
+            "поезд",
+            "самолёт",
+            "автобус",
+            "машина"
+          ],
+          "correctAnswer": "поезд",
+          "explanation": "«Train» — поезд.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl001vsm63xzv8c7n7",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Что означает «ticket»?",
+          "options": [
+            "билет",
+            "чемодан",
+            "карта",
+            "отель"
+          ],
+          "correctAnswer": "билет",
+          "explanation": "«Ticket» — билет: two tickets — два билета.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl001wsm63ewcn32ms",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Как сказать «аэропорт»?",
+          "options": [
+            "airport",
+            "hotel",
+            "station",
+            "street"
+          ],
+          "correctAnswer": "airport",
+          "explanation": "«Airport» — аэропорт.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl001xsm63sn9ccec9",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «отель»",
+          "options": null,
+          "correctAnswer": "hotel",
+          "explanation": "«Hotel» — отель.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl001ysm63a1p3ncwo",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "TEXT_INPUT",
+          "topic": "VOCABULARY",
+          "section": "",
+          "prompt": "Напишите по-английски: «карта»",
+          "options": null,
+          "correctAnswer": "map",
+          "explanation": "«Map» — карта.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl001zsm63yoegt01v",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "There ___ a hotel in the city.",
+          "options": [
+            "is",
+            "are",
+            "am",
+            "be"
+          ],
+          "correctAnswer": "is",
+          "explanation": "Один предмет — there is: There is a hotel.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0020sm63sgp13ytn",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "There ___ many buses here.",
+          "options": [
+            "are",
+            "is",
+            "am",
+            "be"
+          ],
+          "correctAnswer": "are",
+          "explanation": "Много предметов — there are: There are many buses.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0021sm63whpg8clr",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "TEXT_INPUT",
+          "topic": "GRAMMAR",
+          "section": "",
+          "prompt": "Вставь is/are: There ___ a map on the table.",
+          "options": null,
+          "correctAnswer": "is",
+          "explanation": "A map — один предмет: there is.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0022sm63rqeypbok",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Что спросил говорящий?",
+          "options": [
+            "Где железнодорожный вокзал?",
+            "Где отель?",
+            "Где аэропорт?",
+            "Где автобус?"
+          ],
+          "correctAnswer": "Где железнодорожный вокзал?",
+          "explanation": "The train station — железнодорожный вокзал.",
+          "imageUrl": "",
+          "audioText": "Where is the train station?",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0023sm63o7q8b9tg",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "LISTENING",
+          "topic": "LISTENING",
+          "section": "",
+          "prompt": "Что хочет купить говорящий?",
+          "options": [
+            "билет до Лондона",
+            "карту Лондона",
+            "кофе в Лондоне",
+            "отель в Лондоне"
+          ],
+          "correctAnswer": "билет до Лондона",
+          "explanation": "A ticket to London — билет до Лондона.",
+          "imageUrl": "",
+          "audioText": "I want to buy a ticket to London.",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0024sm63m9o6qsx6",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "TEXT_INPUT",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "Переведи на английский: «поезд»",
+          "options": null,
+          "correctAnswer": "train",
+          "explanation": "Поезд — train.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        },
+        {
+          "id": "cmwdtrwbl0025sm63ul36558n",
+          "unitId": "cmwdtrwbk001hsm63h2yeav46",
+          "type": "MULTIPLE_CHOICE",
+          "topic": "TRANSLATION",
+          "section": "",
+          "prompt": "«Город» по-английски:",
+          "options": [
+            "city",
+            "country",
+            "village",
+            "street"
+          ],
+          "correctAnswer": "city",
+          "explanation": "Город — city.",
+          "imageUrl": "",
+          "audioText": "",
+          "createdAt": "2026-11-12T17:31:55.617Z"
+        }
+      ]
+    }
+  ]
+}
