@@ -34,12 +34,19 @@ export function langFromSpeechLang(speechLang: string): string {
   return /^[a-z]{2,3}$/.test(base) ? base : ''
 }
 
-/** Нормализация языка из запроса/формы: только 2-3 латинских буквы, иначе '' */
+/**
+ * Нормализация языка из запроса/формы: 2-3 латинских буквы, иначе ''.
+ * ПОНИМАЕТ BCP-47 («en-US», «es-MX») → код курса («en», «es»): components
+ * передают course.speechLang («en-US») прямо в speechLangFor/pool-запросы —
+ * раньше normalizeLang не узнавал BCP-47, и английский курс озвучивался
+ * испанским голосом (фолбэк es-ES).
+ */
 export function normalizeLang(raw: unknown): string {
   const base = String(raw ?? '')
     .trim()
     .toLowerCase()
     .slice(0, 10)
+    .split(/[-_]/)[0]
   return /^[a-z]{2,3}$/.test(base) ? base : ''
 }
 
@@ -53,8 +60,15 @@ export function speechLangFor(lang: string): string {
     de: 'de-DE',
     fr: 'fr-FR',
     ru: 'ru-RU',
+    it: 'it-IT',
+    pt: 'pt-PT',
+    zh: 'zh-CN',
+    ko: 'ko-KR',
   }
-  return map[code] ?? 'es-ES'
+  // Неизвестный язык → английский, а НЕ испанский: «молчаливый» испанский
+  // фолбэк читал английские/японские слова испанским голосом (быстро,
+  // с испанским акцентом — жалобу см. в репорте про тренажёр «ГалИНКИ»)
+  return map[code] ?? 'en-US'
 }
 
 // ── Серые подсказки редактора на ИЗУЧАЕМОМ языке ────────────────────────────────

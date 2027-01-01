@@ -9,6 +9,9 @@ import type { Prisma } from '@prisma/client'
 //      модалки «Выбрать из словаря» в редакторе урока. lang — код языка курса:
 //      фильтр «только слова ЭТОГО языка» (+ слова без языка '' — видно везде).
 //      Чтение публичное (ученики и так видят слова уроков).
+//      &pool=1 — лёгкий режим для дистракторов тренажёров: только {id, translation}
+//      СТРОГО этого языка (правило «в японском тесте нет испанских слов», как
+//      в /api/decks/[id]/train) — inline-тренажёр «ГалИНКИ» доливает пул в карточки.
 // POST /api/vocabulary — новое слово { word, translation, transcription,
 //      audioUrl?, imageUrl?, imageThumbUrl?, language?, playerId?, folderName? }.
 //
@@ -36,6 +39,18 @@ export async function GET(req: NextRequest) {
     const q = (req.nextUrl.searchParams.get('q') ?? '').trim().slice(0, 120)
     // Фильтр языка (пикер курса): язык совпадает ИЛИ слово без языка ('' — видно везде)
     const lang = normalizeLang(req.nextUrl.searchParams.get('lang'))
+    // pool=1: лёгкая выдача дистракторов для тренажёров — только переводы СТРОГО
+    // этого языка (без слов-«безъязычных»: там может быть текст другого языка)
+    const poolOnly = req.nextUrl.searchParams.get('pool') === '1'
+    if (poolOnly && lang) {
+      const rows = await db.vocabulary.findMany({
+        where: { language: lang, translation: { not: '' } },
+        select: { id: true, translation: true },
+        orderBy: { createdAt: 'asc' },
+        take: 800,
+      })
+      return NextResponse.json({ pool: rows, total: rows.length })
+    }
     const where: Prisma.VocabularyWhereInput = {}
     if (q) {
       where.OR = [

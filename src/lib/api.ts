@@ -665,6 +665,13 @@ export const api = {
       `/api/decks/${encodeURIComponent(deckId)}/train?playerId=${encodeURIComponent(playerId)}`,
     ),
 
+  // Лёгкий пул дистракторов СТРОГО языка курса (для inline-тренажёра «ГалИНКИ»
+  // в юните, где серверной колоды нет и пул из 3 слов давал только 3 варианта)
+  vocabularyPool: (lang: string) =>
+    json<{ pool: { id: string; translation: string }[]; total: number }>(
+      `/api/vocabulary?pool=1&lang=${encodeURIComponent(lang)}`,
+    ),
+
   // ─── Домашние задания (Homework) ─────────────────────────────────────────────
 
   // Сдача работы из блока «Задание» в уроке: текст ученика уезжает в папку

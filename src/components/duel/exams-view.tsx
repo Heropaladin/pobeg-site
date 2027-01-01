@@ -252,11 +252,14 @@ function ExamRunner({
           <button
             type="button"
             onClick={() => {
+              // Язык озвучки — язык ЭКЗАМЕНА (ExamDto.language): раньше был speechLangFor('')
+              // с фолбэком-заглушкой, и экзамены озвучивались не тем языком
+              const speakLang = speechLangFor(exam.language)
               if (q.audioUrl) {
                 const el = new Audio(q.audioUrl)
-                el.play().catch(() => speak(q.audioText || q.prompt, speechLangFor(''), 0.9))
+                el.play().catch(() => speak(q.audioText || q.prompt, speakLang, 0.9))
               } else {
-                speak(q.audioText || q.prompt, speechLangFor(''), 0.9)
+                speak(q.audioText || q.prompt, speakLang, 0.9)
               }
             }}
             className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[#E6F7F4] px-4 py-2 text-xs font-bold text-[#009682] transition hover:bg-[#D9F2EC]"

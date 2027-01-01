@@ -35,7 +35,7 @@ import {
   type SrsRating,
 } from '@/lib/srs'
 import { loadDeckSnapshot, patchDeckSnapshotItem, saveDeckSnapshot, type DeckSnapshotItem } from '@/lib/decks-db'
-import { langLabel, speechLangFor } from '@/lib/langs'
+import { langLabel, normalizeLang, speechLangFor } from '@/lib/langs'
 import { speak } from '@/lib/speech'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, LayoutGrid, Loader2, Pause, Play, Rows3, Volume2, Zap } from 'lucide-react'
@@ -64,7 +64,14 @@ function mmss(ms: number): string {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
 }
 
-/** 1 правильный перевод + 3 случайных дистрактора СТРОГО из слов того же языка */
+/**
+ * 1 правильный перевод + 3 дистрактора СТРОГО из слов того же языка.
+ * Дистракторы «похожие»: в вопросе «Дедушка Анны умер, когда ему было 90 лет»
+ * вариант «яблоко» отвечает себя сам — человек не думает. Поэтому кандидаты
+ * score'ятся похожестью на правильный ответ: тот же тип (предложение/слово),
+ * близкая длина, наличие цифр, знак в конце — и выбираются лучшие. Немного
+ * случайности сохраняет разнообразие между показами карточки.
+ */
 function buildOptions(correct: string, pool: { id: string; translation: string }[], seed: number): Option[] {
   void seed // перегенерация на каждом показе карточки
   const norm = (s: string) => s.trim().toLowerCase()
@@ -77,11 +84,24 @@ function buildOptions(correct: string, pool: { id: string; translation: string }
     seen.add(key)
     candidates.push(t)
   }
-  // Фишер–Йетс по Math.random: 3 случайных перевода
-  for (let i = candidates.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[candidates[i], candidates[j]] = [candidates[j], candidates[i]]
+  // ── Похожесть дистрактора на правильный ответ ──
+  const isSentence = (s: string) => /\s/.test(s.trim())
+  const hasDigit = (s: string) => /\d/.test(s)
+  const endsPunct = (s: string) => /[?!.…]$/.test(s.trim())
+  const correctLen = correct.trim().length
+  const correctSentence = isSentence(correct)
+  const correctDigit = hasDigit(correct)
+  const correctPunct = endsPunct(correct)
+  const similarity = (t: string): number => {
+    let s = 0
+    if (isSentence(t) === correctSentence) s += 4 // предложения к предложениям, слова к словам
+    const ratio = t.length / Math.max(4, correctLen)
+    if (ratio >= 0.35 && ratio <= 2.8) s += 2 // похожая длина: против «яблоко» напротив длинной фразы
+    if (hasDigit(t) === correctDigit) s += 2 // цифры в обоих или ни в одном («90 лет» против «5 лет», не «яблоко»)
+    if (endsPunct(t) === correctPunct) s += 1 // знак препинания в конце
+    return s + Math.random() * 1.5 // немного случайности — разные показы, разные дистракторы
   }
+  candidates.sort((a, b) => similarity(b) - similarity(a))
   const distractors = candidates.slice(0, 3)
   const all: Option[] = [{ translation: correct, correct: true }, ...distractors.map((t) => ({ translation: t, correct: false }))]
   // Перемешать все 4 варианта
@@ -90,6 +110,19 @@ function buildOptions(correct: string, pool: { id: string; translation: string }
     ;[all[i], all[j]] = [all[j], all[i]]
   }
   return all
+}
+
+/** Слить пулы дистракторов без дублей переводов (колода → слова курса) */
+function mergePool(base: { id: string; translation: string }[], extra: { id: string; translation: string }[]): { id: string; translation: string }[] {
+  const seen = new Set(base.map((p) => p.translation.trim().toLowerCase()))
+  const merged = [...base]
+  for (const p of extra) {
+    const key = p.translation.trim().toLowerCase()
+    if (!p.translation.trim() || seen.has(key)) continue
+    seen.add(key)
+    merged.push(p)
+  }
+  return merged
 }
 
 /** Картинка-подсказка: ленивая загрузка и плавное проявление (в конце раунда).
@@ -295,8 +328,21 @@ export function GalinkiTrainer({
         setLanguage(inline.language)
         // Слова без перевода не тренируем: правильный вариант «пустышка» ломает раунд
         setItems(merged.filter((i) => i.translation.trim()))
-        setPool(inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })))
-        await saveDeckSnapshot({ deckId, name: inline.name, language: inline.language, fetchedAt: Date.now(), items: merged, pool: inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })) })
+        // ── Пул дистракторов: слова блока + переводы словаря курса ──
+        // В блоке 3 слова → раньше были только 3 варианта (1 верный + 2 дистрактора).
+        // Доливаем переводы словаря курса СТРОГО того же языка (api.vocabularyPool,
+        // фильтр языка на сервере) — всегда 4 варианта и похожие дистракторы.
+        const basePool = inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation }))
+        let pool = basePool
+        try {
+          const extra = await api.vocabularyPool(inline.language)
+          if (alive && extra.pool?.length) pool = mergePool(basePool, extra.pool)
+        } catch {
+          // нет сети — тренируемся на словах блока (как раньше)
+        }
+        if (!alive) return
+        setPool(pool)
+        await saveDeckSnapshot({ deckId, name: inline.name, language: inline.language, fetchedAt: Date.now(), items: merged, pool })
         setPhase('playing')
       })()
       return () => {
@@ -744,7 +790,8 @@ export function GalinkiTrainer({
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-base font-black text-gray-900">{deckName || 'ГалИНКИ'}</h1>
           <p className="truncate text-[11px] font-semibold text-gray-400">
-            {language ? langLabel(language) : ''} {remaining > 0 ? `· осталось ${remaining}` : '· всё повторено'}
+            {/* language приходит кодом курса ('en') или BCP-47 курса ('en-US') — показываем имя («Английский») */}
+            {language ? langLabel(normalizeLang(language) || language) : ''} {remaining > 0 ? `· осталось ${remaining}` : '· всё повторено'}
           </p>
         </div>
         {/* Пауза: замораживает шкалу времени и очередь слов — можно отойти и продолжиться */}

@@ -127,7 +127,9 @@ const WIKT_SECTIONS: Record<string, string> = {
   es: 'Spanish', en: 'English', ja: 'Japanese', de: 'German', fr: 'French', ru: 'Russian',
 }
 
-// Нативные голоса Edge TTS по коду языка курса (женские, базовые локали)
+// Нативные голоса Edge TTS по коду языка курса (женские, базовые локали).
+// Языков больше, чем основных курсов: игроки добавляют слова любых языков,
+// и фолбэку ниже нельзя быть испанским — им читали английские слова.
 const EDGE_VOICES: Record<string, string> = {
   es: 'es-ES-ElviraNeural',
   en: 'en-US-AriaNeural',
@@ -135,6 +137,13 @@ const EDGE_VOICES: Record<string, string> = {
   de: 'de-DE-KatjaNeural',
   fr: 'fr-FR-DeniseNeural',
   ru: 'ru-RU-SvetlanaNeural',
+  it: 'it-IT-ElsaNeural',
+  pt: 'pt-PT-FernandaNeural',
+  zh: 'zh-CN-XiaoxiaoNeural',
+  ko: 'ko-KR-SunHiNeural',
+  tr: 'tr-TR-EmelNeural',
+  pl: 'pl-PL-ZofiaNeural',
+  uk: 'uk-UA-PolinaNeural',
 }
 
 const IMAGE_EXT: Record<string, string> = {
@@ -517,7 +526,9 @@ async function edgeTts(text: string, lang: string): Promise<Buffer | null> {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const { MsEdgeTTS, OUTPUT_FORMAT } = await import('msedge-tts')
-      const voice = EDGE_VOICES[lang] ?? 'es-ES-ElviraNeural'
+      // НЕИЗВЕСТНЫЙ язык → английский голос, а НЕ испанский: испанский фолбэк
+      // озвучивал английские фразы с испанским акцентом (репорт ученика)
+      const voice = EDGE_VOICES[lang] ?? 'en-US-AriaNeural'
       const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 })
       try {
         await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3)
