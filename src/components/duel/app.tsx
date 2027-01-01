@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { BottomNav, type Tab } from './bottom-nav'
 import { SoloView, type SoloPreset } from './solo-view'
@@ -20,7 +20,7 @@ import { DictionaryView } from './dictionary-view'
 import { warmUpVoices } from '@/lib/speech'
 import { attachAudioUnlock } from '@/lib/audio-unlock'
 import { useMounted } from '@/lib/use-mounted'
-import { usePlayer, applyServerStats } from '@/lib/player'
+import { usePlayer, applyServerStats, localDayKey, localTzOffset } from '@/lib/player'
 import { useFrogStatusPoll } from '@/lib/frog-status'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { initXpSync } from '@/lib/xp-sync'
@@ -64,6 +64,10 @@ export default function App() {
     if (searchParams.get('frog')) return 'frog'
     return 'study'
   })
+  // Актуальная вкладка для сердцебиения занятий: ref, чтобы интервал не
+  // пересоздавался на каждую смену вкладки
+  const tabRef = useRef<Tab>(tab)
+  tabRef.current = tab
   const [courseId, setCourseId] = useState<string | null>(null)
   const [unitId, setUnitId] = useState<string | null>(null)
   const [soloPreset, setSoloPreset] = useState<SoloPreset | null>(null)
@@ -271,6 +275,27 @@ export default function App() {
       document.removeEventListener('visibilitychange', onVisible)
     }
   }, [mounted, accountReady, toast])
+
+  // ── Сердцебиение занятий (вкладка «Статистика» профиля) ──
+  // Раз в минуту, пока приложение открыто и вкладка видимая: +60 секунд к дню
+  // ученика. Считаются учебные вкладки (Обучение/Соло/Тренажёры/ГалИНКИ/
+  // Домашка/Побег) — профиль/настройки/топ занятием не считаются. Сбои тихие:
+  // минута пропущена — не страшно, следующие тики продолжат счёт.
+  useEffect(() => {
+    if (!mounted || !accountReady) return
+    const STUDY_TABS = new Set(['study', 'solo', 'trainers', 'galinki', 'homework', 'frog'])
+    const beat = () => {
+      if (document.visibilityState !== 'visible') return
+      if (!STUDY_TABS.has(tabRef.current)) return
+      const p = usePlayer.getState().profile
+      if (!p.id) return
+      void api
+        .sendStudyHeartbeat({ playerId: p.id, day: localDayKey(), seconds: 60 })
+        .catch(() => undefined)
+    }
+    const timer = window.setInterval(beat, 60_000)
+    return () => window.clearInterval(timer)
+  }, [mounted, accountReady])
 
   // Примечание: раньше здесь был набор «восстановлений» из localStorage-бэкапов
   // (контент, друзья, чаты, списки броуГалли) — каждая копия приложения

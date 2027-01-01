@@ -31,6 +31,7 @@ export interface Profile {
   studyStreakRaw: number // «сырой» стрик из БД — для god-панели (чтобы не затирать реальный стрик нулём)
   bestStudyStreak: number
   bips: number // всего бипок — с сервера
+  lastBips: number // бипки до последней потери («last» в god-панели) — с сервера
   lastStudyDay: string // YYYY-MM-DD последнего учебного дня — индикатор «бипка за сегодня получена?»
   bunsEarned: number // сколько булочек Галлины заработано — с сервера
   unitsCompleted: number // сколько уникальных юнитов пройдено — с сервера
@@ -301,6 +302,7 @@ const DEFAULT_PROFILE: Profile = {
   lastStudyDay: '',
   bestStudyStreak: 0,
   bips: 0,
+  lastBips: 0,
   bunsEarned: 0,
   unitsCompleted: 0,
   wordsLearned: 0,
@@ -555,6 +557,7 @@ export interface ServerStats {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  lastBips?: number // бипки до последней потери серии («last» в god-панели)
   bunsEarned: number
   unitsCompleted: number
   wordsLearned: number
@@ -589,6 +592,50 @@ export interface UnitsProgress {
   }[]
 }
 
+// ── Статистика и история занятий (вкладки «Статистика»/«История» профиля) ──
+// ПРИВАТНО: сервер отдаёт только владельцу профиля и god-аккаунту (Li)
+export interface StudyStatsDto {
+  god?: boolean // ответ получен с god-заголовками (просмотр чужой статистики)
+  days: {
+    day: string // YYYY-MM-DD (календарь ученика)
+    seconds: number // время занятий за день
+    attempts: number // завершений уроков
+    repeats: number // из них повторов (юнит уже был пройден)
+    correct: number
+    wrong: number
+  }[]
+  events: {
+    id: string
+    day: string
+    at: string // ISO
+    unitId: string
+    unitTitle: string
+    courseName: string
+    courseEmoji: string
+    correct: number
+    wrong: number
+    percent: number
+    repeat: boolean // юнит уже был пройден раньше
+  }[]
+  totals: {
+    seconds: number // время занятий всего
+    attempts: number // всего завершений уроков
+    units: number // УНИКАЛЬНЫЕ юниты
+    repeats: number // повторы юнитов
+    correct: number
+    wrong: number
+    percent: number | null // процент верных
+    avgWrongPerUnit: number | null // средних ошибок на юнит
+  }
+  unitErrors: {
+    unitId: string
+    title: string
+    courseName: string
+    courseEmoji: string
+    totalErrors: number
+  }[]
+}
+
 // Булочка Галлины (DTO с сервера)
 export interface BunDto {
   id: string
@@ -619,6 +666,7 @@ export interface PublicProfile {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  lastBips?: number // бипки до последней потери («last» в god-панели)
   bunsEarned: number
   unitsCompleted: number
   wordsLearned: number
@@ -718,6 +766,7 @@ export function applyServerStats(stats: ServerStats) {
     lastStudyDay: stats.lastStudyDay ?? '',
     bestStudyStreak: stats.bestStudyStreak ?? 0,
     bips: stats.bips ?? 0,
+    lastBips: stats.lastBips ?? 0,
     bunsEarned: stats.bunsEarned ?? 0,
     unitsCompleted: stats.unitsCompleted ?? 0,
     wordsLearned: stats.wordsLearned ?? 0,

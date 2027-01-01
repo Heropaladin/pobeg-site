@@ -34,13 +34,14 @@ import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { AvatarCropDialog } from './avatar-crop-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { Coins, FlaskConical, Hourglass, ImageUp, Loader2, MessageSquareText, Pencil, Send, ShoppingBag, Sparkles, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
+import { Check, ChevronDown, Coins, FlaskConical, Hourglass, ImageUp, Loader2, MessageSquareText, Pencil, Send, ShoppingBag, Sparkles, Trash2, Unlock, Lock, Upload, X } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
   totalXp: number
   bips: number // бипки (текущая серия). Стрик учёбы отдельной графой больше нет:
   // сервер сам держит стрик равным бипкам — два счётчика не разъезжаются
+  lastBips?: number // бипки до последней потери («last») — показываем и правим как остальные
 }
 
 function toInt(v: string): number {
@@ -57,6 +58,8 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
   const [state, setState] = useState<FrogStateDto | null | 'loading' | 'error'>('loading')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
+  // Инлайн-переименование: чип с карандашом открывает поле ввода
+  const [renaming, setRenaming] = useState(false)
 
   const load = useCallback(() => {
     api
@@ -129,89 +132,73 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
   }
 
   return (
-    <div className="mt-3 border-t border-purple-200 pt-3">
-      <div className="text-sm font-black text-purple-900">🐸 Побег от Оли</div>
-      <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
-        День {state.dayNumber} · норма {state.dailyNorm} слов (съедено сегодня {state.fedToday}) · всего слов за забег {state.totalWords}.{' '}
-        {state.alive ? 'Лягушка жива.' : 'Забег завершён (погибла) — можно воскресить мгновенно или начать заново.'}
-      </p>
+    <div className="mt-2 border-t border-purple-200 pt-2">
+      {/* Компактно: статус одной строкой + ряд чипов действий вместо четырёх
+          больших карточек с длинными пояснениями (панель должна занимать мало места) */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-black text-purple-900">
+        <span>🐸 Побег от Оли</span>
+        <span className="font-semibold text-purple-700/80">
+          день {state.dayNumber} · норма {state.dailyNorm} · съедено {state.fedToday} · всего {state.totalWords}
+        </span>
+        <span className={`rounded-full px-2 py-0.5 text-[10px] ${state.alive ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-200 text-gray-500'}`}>
+          {state.alive ? 'жива' : 'погибла'}
+        </span>
+      </div>
 
-      {/* Одноразовая отсрочка +1 час: судный день сегодня в 01:00 вместо 00:00.
-          Завтра автоматически снова 00:00 (extendMinutes сбрасывается при ролловере) */}
-      {state.alive && (
-        <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 pr-2">
-              <div className="text-xs font-black text-gray-900">Отсрочка +1 час</div>
-              <div className="text-[11px] font-semibold text-gray-400">
-                {state.extendMinutes > 0
-                  ? 'Активна: сегодня у игрока время до 01:00. Одноразово — завтра снова до 00:00.'
-                  : 'Одноразово даёт игроку время до 01:00 закрыть рацион. Завтра полночь снова в 00:00.'}
-              </div>
-            </div>
-            {state.extendMinutes > 0 ? (
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => void act('cancel_extend')}
-                className="h-8 shrink-0 rounded-full border border-amber-300 bg-white px-2.5 text-[11px] font-black text-amber-700 hover:bg-amber-50"
-              >
-                <X className="mr-1 h-3 w-3" /> Отменить отсрочку
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                disabled={busy}
-                onClick={() => void act('extend')}
-                className="h-8 shrink-0 rounded-full bg-amber-500 px-2.5 text-[11px] font-black text-white hover:bg-amber-600"
-              >
-                <Hourglass className="mr-1 h-3 w-3" /> Дать час (до 01:00)
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Ряд действий: воскресить / +1 час / лимит / переименовать — все как компактные чипы */}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {/* Мгновенное воскрешение погибшей лягушки — без обряда и без задержек */}
+        {!state.alive && (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => void act('resurrect')}
+            title="Вернуть лягушку к жизни прямо сейчас — без обряда: забег продолжится с оставшихся слов"
+            className="h-7 rounded-full bg-emerald-600 px-2.5 text-[11px] font-black text-white hover:bg-emerald-700"
+          >
+            <Sparkles className="mr-1 h-3 w-3" /> Воскресить
+          </Button>
+        )}
 
-      {/* Мгновенное воскрешение погибшей лягушки — без обряда и без задержек */}
-      {!state.alive && (
-        <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0 pr-2">
-              <div className="text-xs font-black text-gray-900">Мгновенное воскрешение</div>
-              <div className="text-[11px] font-semibold text-gray-400">
-                Вернуть лягушку к жизни прямо сейчас — без обряда: забег продолжится с оставшихся слов.
-              </div>
-            </div>
+        {/* Одноразовая отсрочка +1 час: судный день сегодня в 01:00 вместо 00:00.
+            Завтра автоматически снова 00:00 (extendMinutes сбрасывается при ролловере) */}
+        {state.alive &&
+          (state.extendMinutes > 0 ? (
             <Button
               size="sm"
               disabled={busy}
-              onClick={() => void act('resurrect')}
-              className="h-8 shrink-0 rounded-full bg-emerald-600 px-2.5 text-[11px] font-black text-white hover:bg-emerald-700"
+              onClick={() => void act('cancel_extend')}
+              title="Отменить отсрочку: судный день снова в 00:00"
+              className="h-7 rounded-full border border-amber-300 bg-white px-2.5 text-[11px] font-black text-amber-700 hover:bg-amber-50"
             >
-              <Sparkles className="mr-1 h-3 w-3" /> Воскресить
+              <X className="mr-1 h-3 w-3" /> Отмена отсрочки
             </Button>
-          </div>
-        </div>
-      )}
+          ) : (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => void act('extend')}
+              title="Одноразово даёт игроку время до 01:00 закрыть рацион. Завтра полночь снова в 00:00"
+              className="h-7 rounded-full bg-amber-500 px-2.5 text-[11px] font-black text-white hover:bg-amber-600"
+            >
+              <Hourglass className="mr-1 h-3 w-3" /> +1 час
+            </Button>
+          ))}
 
-      {/* Разблокировка дневного лимита */}
-      <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-white px-3 py-2.5">
-        <div className="min-w-0 pr-2">
-          <div className="text-xs font-black text-gray-900">Дневной лимит снят</div>
-          <div className="text-[11px] font-semibold text-gray-400">
-            {state.godUnlocked
-              ? 'Выполненные дни засчитываются сразу: 10 слов, потом 11, 12 и т.д.'
-              : 'Обычный режим: один день в сутки, норма дня 10+N слов'}
-          </div>
-        </div>
+        {/* Разблокировка дневного лимита */}
         <Button
           size="sm"
           disabled={busy || !state.alive}
           onClick={() => void act(state.godUnlocked ? 'lock' : 'unlock')}
+          title={
+            state.godUnlocked
+              ? 'Вернуть обычный режим: один день в сутки'
+              : 'Снять дневной лимит: игрок может проходить день за днём без ожидания полуночи'
+          }
           className={
             state.godUnlocked
-              ? 'h-8 shrink-0 rounded-full border border-purple-200 bg-white px-2.5 text-[11px] font-black text-purple-600 hover:bg-purple-50'
-              : 'h-8 shrink-0 rounded-full bg-purple-600 px-2.5 text-[11px] font-black text-white hover:bg-purple-700'
+              ? 'h-7 rounded-full border border-purple-200 bg-white px-2.5 text-[11px] font-black text-purple-600 hover:bg-purple-50'
+              : 'h-7 rounded-full bg-purple-600 px-2.5 text-[11px] font-black text-white hover:bg-purple-700'
           }
         >
           {state.godUnlocked ? (
@@ -220,33 +207,57 @@ function FrogGodSection({ playerId, displayName }: { playerId: string; displayNa
             </>
           ) : (
             <>
-              <Unlock className="mr-1 h-3 w-3" /> Разблокировать
+              <Unlock className="mr-1 h-3 w-3" /> Снять лимит
             </>
           )}
         </Button>
-      </div>
 
-      {/* Переименование лягушки */}
-      <div className="mt-2 rounded-2xl bg-white px-3 py-2.5">
-        <div className="text-xs font-black text-gray-900">Имя лягушки</div>
-        <div className="mt-1.5 flex items-center gap-2">
-          <Input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            maxLength={60}
-            placeholder={state.frogName || 'Лягушка'}
-            className="h-9 rounded-xl bg-white text-xs"
-            aria-label="Имя лягушки игрока"
-          />
+        {/* Переименование: чип с карандашом открывает инлайн-поле ввода */}
+        {renaming ? (
+          <span className="flex items-center gap-1 rounded-full bg-white px-2 py-1 shadow-sm ring-1 ring-purple-300">
+            <Input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={60}
+              placeholder={state.frogName || 'Лягушка'}
+              className="h-6 w-32 rounded-lg border border-purple-200 px-1.5 text-xs"
+              aria-label="Имя лягушки игрока"
+            />
+            <button
+              type="button"
+              disabled={busy || !name.trim() || name.trim() === state.frogName}
+              onClick={() => {
+                void act('rename', name.trim())
+                setRenaming(false)
+              }}
+              aria-label="Переименовать лягушку"
+              className="grid h-6 w-6 place-items-center rounded-full bg-teal-500 text-white transition hover:bg-teal-600 disabled:opacity-50"
+            >
+              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRenaming(false)}
+              aria-label="Отменить переименование"
+              className="grid h-6 w-6 place-items-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        ) : (
           <Button
             size="sm"
-            disabled={busy || !name.trim() || name.trim() === state.frogName}
-            onClick={() => void act('rename', name.trim())}
-            className="h-9 shrink-0 rounded-xl bg-purple-600 px-3 text-[11px] font-black text-white hover:bg-purple-700"
+            disabled={busy || !state.alive}
+            onClick={() => {
+              setName(state.frogName)
+              setRenaming(true)
+            }}
+            title={`Переименовать «${state.frogName}»`}
+            className="h-7 rounded-full border border-purple-200 bg-white px-2.5 text-[11px] font-black text-purple-600 hover:bg-purple-50"
           >
-            {busy ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Pencil className="mr-1 h-3 w-3" />} Переименовать
+            <Pencil className="mr-1 h-3 w-3" /> {state.frogName}
           </Button>
-        </div>
+        )}
       </div>
     </div>
   )
@@ -279,14 +290,28 @@ export function GodEditPanel({
   onDeleted?: () => void
 }) {
   const { toast } = useToast()
-  const [xp, setXp] = useState(String(initial.xp))
-  const [totalXp, setTotalXp] = useState(String(initial.totalXp))
-  const [bips, setBips] = useState(String(initial.bips))
+  // ── Компактная панель: значения чипами, правка ПО КЛИКУ ──
+  // Раньше это была простыня: 3 больших инпута + кнопка «Применить» + открытое
+  // системное сообщение + открытые аватарки + лягушка. Теперь: строка чипов
+  // (💰 XP · 🏆 всего · ⚡ бипки · 🕓 last) — клик по чипу превращает его в поле
+  // ввода с ✓/✗ и отправляет ТОЛЬКО это поле. Разделы сложены, чтобы панель
+  // занимала минимум места (запрос учителя).
+  const [values, setValues] = useState({
+    xp: initial.xp,
+    totalXp: initial.totalXp,
+    bips: initial.bips,
+    lastBips: initial.lastBips ?? 0,
+  })
+  // Какой чип открыт для правки (одновременно только один)
+  const [editingField, setEditingField] = useState<'xp' | 'totalXp' | 'bips' | 'lastBips' | null>(null)
+  const [editingValue, setEditingValue] = useState('')
   const [busy, setBusy] = useState(false)
   const [testFlag, setTestFlag] = useState(isTest)
   // Системное сообщение игроку: одноразовый диалог при его следующем входе
   const [sysMsg, setSysMsg] = useState('')
   const [sysMsgBusy, setSysMsgBusy] = useState(false)
+  // Сложенные разделы (по умолчанию всё закрыто — панель компактная)
+  const [openSections, setOpenSections] = useState<{ msg: boolean; avatars: boolean }>({ msg: false, avatars: false })
 
   // Чужой профиль? Тогда аватар меняем НА СЕРВЕРЕ у этого игрока (god-метод),
   // а не в своём локальном профиле — это и был баг «меняется только у меня».
@@ -462,26 +487,29 @@ export function GodEditPanel({
   }
 
   // Данные профиля обновились (после применения или перезагрузки диалога) —
-  // синхронизируем поля, но не трогаем те, что пользователь только что правит
+  // синхронизируем значения, но не трогаем чип, который пользователь сейчас правит
   useEffect(() => {
-    setXp(String(initial.xp))
-    setTotalXp(String(initial.totalXp))
-    setBips(String(initial.bips))
-  }, [initial.xp, initial.totalXp, initial.bips])
+    setValues((prev) => ({
+      ...prev,
+      xp: initial.xp,
+      totalXp: initial.totalXp,
+      bips: initial.bips,
+      lastBips: initial.lastBips ?? 0,
+    }))
+  }, [initial.xp, initial.totalXp, initial.bips, initial.lastBips])
 
-  const apply = async () => {
+  // Применить ОДНО поле по клику на чип (без общей кнопки «Применить»)
+  const applyField = async (field: 'xp' | 'totalXp' | 'bips' | 'lastBips') => {
+    const value = toInt(editingValue)
     setBusy(true)
     try {
-      const res = await api.godEdit({
-        playerId,
-        xp: toInt(xp),
-        totalXp: toInt(totalXp),
-        bips: toInt(bips),
-      })
+      const res = await api.godEdit({ playerId, [field]: value })
       onStatsApplied?.(res.stats)
+      setValues((prev) => ({ ...prev, [field]: value }))
+      setEditingField(null)
       toast({
         title: '🧪 God-режим: применено',
-        description: `«${displayName}»: кошелёк ${toInt(xp)} XP, всего ${toInt(totalXp)} XP, бипки: ${toInt(bips)}.`,
+        description: `«${displayName}»: ${field === 'xp' ? `кошелёк ${value} XP` : field === 'totalXp' ? `всего ${value} XP` : field === 'bips' ? `бипки: ${value}` : `last: ${value}`}.`,
       })
     } catch (e) {
       toast({
@@ -552,94 +580,140 @@ export function GodEditPanel({
         <FlaskConical className="h-4 w-4 text-purple-600" aria-hidden />
         <div className="text-sm font-black text-purple-900">🧪 God-режим — правка профиля</div>
       </div>
-      <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
-        Пропишите любые значения и нажмите «Применить»: они сохранятся на сервере. Бипки — текущая серия учёбы:
-        при пропуске дня они сбрасываются, а булочки на складе разблокируются по ним автоматически.
+
+      {/* ── Чипы значений: клик по чипу → поле ввода → ✓ применяет (только это поле).
+          Всё в одну компактную ленту — опыт, валюта, бипки и «last» в одном ряду ── */}
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            { field: 'xp' as const, emoji: '💰', label: 'XP', value: values.xp, suffix: 'XP', title: 'XP-кошелёк (валюта: ставки, покупки)' },
+            { field: 'totalXp' as const, emoji: '🏆', label: 'всего', value: values.totalXp, suffix: 'XP', title: 'Всего XP за всё время (уровень)' },
+            { field: 'bips' as const, emoji: '⚡', label: 'бипки', value: values.bips, suffix: '', title: 'Бипки — текущая серия учёбы' },
+            { field: 'lastBips' as const, emoji: '🕓', label: 'last', value: values.lastBips, suffix: '', title: 'Бипки до последней потери серии' },
+          ]
+        ).map((chip) =>
+          editingField === chip.field ? (
+            <span key={chip.field} className="flex items-center gap-1 rounded-full bg-white px-2 py-1 shadow-sm ring-1 ring-purple-300">
+              <span className="text-sm" aria-hidden>
+                {chip.emoji}
+              </span>
+              <input
+                type="number"
+                min={0}
+                inputMode="numeric"
+                autoFocus
+                value={editingValue}
+                onChange={(e) => setEditingValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void applyField(chip.field)
+                  if (e.key === 'Escape') setEditingField(null)
+                }}
+                className="h-7 w-20 rounded-lg border border-purple-200 px-1.5 text-xs font-black text-gray-800 focus:outline-none"
+                aria-label={chip.title}
+              />
+              <button
+                type="button"
+                onClick={() => void applyField(chip.field)}
+                disabled={busy}
+                aria-label="Применить значение"
+                className="grid h-6 w-6 place-items-center rounded-full bg-teal-500 text-white transition hover:bg-teal-600 disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingField(null)}
+                aria-label="Отменить правку"
+                className="grid h-6 w-6 place-items-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-gray-600"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </span>
+          ) : (
+            <button
+              key={chip.field}
+              type="button"
+              onClick={() => {
+                setEditingField(chip.field)
+                setEditingValue(String(chip.value))
+              }}
+              title={`${chip.title} — нажмите, чтобы ввести значение`}
+              className="flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1.5 text-xs font-black text-gray-800 shadow-sm ring-1 ring-purple-200 transition hover:ring-purple-400"
+            >
+              <span aria-hidden>{chip.emoji}</span>
+              <span className="text-[10px] font-bold uppercase tracking-wide text-gray-400">{chip.label}</span>
+              <span className="text-sm">
+                {chip.value}
+                {chip.suffix && <span className="ml-0.5 text-[10px] font-bold text-gray-400">{chip.suffix}</span>}
+              </span>
+              <Pencil className="h-3 w-3 text-gray-300" aria-hidden />
+            </button>
+          ),
+        )}
+      </div>
+      <p className="mt-1.5 text-[10px] font-semibold text-purple-700/80">
+        Нажмите на графу, чтобы вписать значение. Бипки — серия учёбы (пропуск дня сбрасывает; булочки считаются по ним).
+        «last» — сколько бипок было до последней потери.
       </p>
 
-      <div className="mt-3 grid grid-cols-2 gap-2.5">
-        <div className="space-y-1">
-          <Label className="text-[11px] font-bold text-gray-500">💰 XP-кошелёк</Label>
-          <Input
-            type="number"
-            min={0}
-            inputMode="numeric"
-            value={xp}
-            onChange={(e) => setXp(e.target.value)}
-            className="h-10 rounded-2xl bg-white"
-            aria-label="XP-кошелёк"
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-[11px] font-bold text-gray-500">🏆 Всего XP (уровень)</Label>
-          <Input
-            type="number"
-            min={0}
-            inputMode="numeric"
-            value={totalXp}
-            onChange={(e) => setTotalXp(e.target.value)}
-            className="h-10 rounded-2xl bg-white"
-            aria-label="Всего XP"
-          />
-        </div>
-        <div className="space-y-1">
-          <Label className="text-[11px] font-bold text-gray-500">⚡ Бипки</Label>
-          <Input
-            type="number"
-            min={0}
-            inputMode="numeric"
-            value={bips}
-            onChange={(e) => setBips(e.target.value)}
-            className="h-10 rounded-2xl bg-white"
-            aria-label="Бипки"
-          />
-        </div>
-      </div>
-
-      <Button
-        onClick={() => void apply()}
-        disabled={busy}
-        className="mt-3 h-11 w-full rounded-2xl bg-purple-600 font-black text-white hover:bg-purple-700"
-      >
-        {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Zap className="mr-1 h-4 w-4" />}
-        Применить к «{displayName}»
-      </Button>
-
       {/* Системное сообщение: одноразовый диалог при следующем входе игрока.
-          Текст пишется в DbMeta на сервере — увидит именно этот профиль. */}
-      <div className="mt-3 border-t border-purple-200 pt-3">
-        <div className="flex items-center gap-2">
-          <MessageSquareText className="h-4 w-4 text-purple-600" aria-hidden />
-          <div className="text-sm font-black text-purple-900">💬 Системное сообщение</div>
-        </div>
-        <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
-          Одноразовый диалог при СЛЕДУЮЩЕМ входе этого игрока: текст высветится поверх приложения,
-          кнопка «Понятно» подтвердит показ — повторно сообщение не появится.
-        </p>
-        <Textarea
-          value={sysMsg}
-          onChange={(e) => setSysMsg(e.target.value)}
-          placeholder="Например: Это у тебя что под носом? Так это же твои бипки, не теряй их больше, с новым годом 🙂"
-          className="mt-2 min-h-[72px] rounded-2xl bg-white text-sm"
-          aria-label="Текст системного сообщения"
-          maxLength={500}
-        />
-        <Button
-          onClick={() => void sendSysMessage()}
-          disabled={sysMsgBusy || !sysMsg.trim()}
-          className="mt-2 h-10 w-full rounded-2xl bg-purple-600 font-black text-white hover:bg-purple-700"
+          Текст пишется в DbMeta на сервере — увидит именно этот профиль.
+          Секция сложена, чтобы панель занимала мало места */}
+      <div className="mt-3 border-t border-purple-200 pt-2">
+        <button
+          type="button"
+          onClick={() => setOpenSections((s) => ({ ...s, msg: !s.msg }))}
+          aria-expanded={openSections.msg}
+          className="flex w-full items-center justify-between gap-2 py-1.5 text-left"
         >
-          {sysMsgBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Send className="mr-1 h-4 w-4" />}
-          Отправить «{displayName}» на следующий вход
-        </Button>
+          <span className="flex items-center gap-1.5 text-sm font-black text-purple-900">
+            <MessageSquareText className="h-4 w-4 text-purple-600" aria-hidden /> 💬 Системное сообщение
+          </span>
+          <ChevronDown className={`h-4 w-4 shrink-0 text-purple-500 transition ${openSections.msg ? 'rotate-180' : ''}`} aria-hidden />
+        </button>
+        {openSections.msg && (
+          <div className="pt-1.5">
+            <p className="text-[11px] font-semibold text-purple-700/80">
+              Одноразовый диалог при СЛЕДУЮЩЕМ входе этого игрока: текст высветится поверх приложения,
+              кнопка «Понятно» подтвердит показ — повторно сообщение не появится.
+            </p>
+            <Textarea
+              value={sysMsg}
+              onChange={(e) => setSysMsg(e.target.value)}
+              placeholder="Например: Это у тебя что под носом? Так это же твои бипки, не теряй их больше, с новым годом 🙂"
+              className="mt-2 min-h-[72px] rounded-2xl bg-white text-sm"
+              aria-label="Текст системного сообщения"
+              maxLength={500}
+            />
+            <Button
+              onClick={() => void sendSysMessage()}
+              disabled={sysMsgBusy || !sysMsg.trim()}
+              className="mt-2 h-9 w-full rounded-2xl bg-purple-600 font-black text-white hover:bg-purple-700"
+            >
+              {sysMsgBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Send className="mr-1 h-4 w-4" />}
+              Отправить «{displayName}» на следующий вход
+            </Button>
+          </div>
+        )}
       </div>
 
-      {/* Свои аватарки: редактор кружка + надевание на свой/чужой профиль (god-режим) */}
-      <div className="mt-3 border-t border-purple-200 pt-3">
-        <div className="flex items-center gap-2">
-          <ImageUp className="h-4 w-4 text-purple-600" aria-hidden />
-          <div className="text-sm font-black text-purple-900">🖼️ Свои аватарки</div>
-        </div>
+      {/* Свои аватарки: редактор кружка + надевание на свой/чужой профиль (god-режим).
+          Секция сложена — открывается по клику (панель компактная) */}
+      <div className="mt-3 border-t border-purple-200 pt-2">
+        <button
+          type="button"
+          onClick={() => setOpenSections((s) => ({ ...s, avatars: !s.avatars }))}
+          aria-expanded={openSections.avatars}
+          className="flex w-full items-center justify-between gap-2 py-1.5 text-left"
+        >
+          <span className="flex items-center gap-1.5 text-sm font-black text-purple-900">
+            <ImageUp className="h-4 w-4 text-purple-600" aria-hidden /> 🖼️ Свои аватарки
+            {customAvatars.length > 0 && <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-gray-400">{customAvatars.length}</span>}
+          </span>
+          <ChevronDown className={`h-4 w-4 shrink-0 text-purple-500 transition ${openSections.avatars ? 'rotate-180' : ''}`} aria-hidden />
+        </button>
+        {openSections.avatars && (
+        <div>
         <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
           Условия: PNG, JPG, WebP или GIF; рекомендованный размер — квадрат от 512×512 px (допустимо от 128×128,
           максимум 2048×2048); файл до 10 МБ — большую картинка прилож сама сожмёт до 512×512. После выбора откроется
@@ -820,12 +894,14 @@ export function GodEditPanel({
             )}
           </div>
         )}
+        </div>
+        )}
       </div>
 
       {/* Побег от Оли: переименование лягушки и разблокировка дневного лимита.
           Показываем и в СВОЁМ профиле (раньше секция была только у чужих профилей,
           и god-игрок не мог снять дневной лимит с самого себя) */}
-      <div className="mt-3 border-t border-purple-200 pt-3">
+      <div className="mt-3 border-t border-purple-200 pt-2">
         <FrogGodSection playerId={playerId} displayName={displayName} />
 
         {showDanger && (

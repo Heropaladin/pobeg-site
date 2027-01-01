@@ -88,10 +88,21 @@ export function BugReportsSection() {
   const setStatus = async (id: string, status: 'new' | 'fixed') => {
     setBusyId(id)
     try {
-      await api.setBugReportStatus(id, status)
+      const res = await api.setBugReportStatus(id, status)
       setReports((cur) => cur?.map((r) => (r.id === id ? { ...r, status, fixedAt: status === 'fixed' ? new Date().toISOString() : null } : r)) ?? cur)
       // Бейдж на «Настройках» пересчитывается сразу, а не через 30 секунд
       window.dispatchEvent(new CustomEvent('galina:bugreports-badge-refresh'))
+      // Автор уведомлён: сервер положил одноразовый диалог «баг исправлен»,
+      // игрок увидит его при следующем входе (гостей уведомить некуда)
+      if (status === 'fixed') {
+        const rep = reports?.find((r) => r.id === id)
+        toast({
+          title: 'Исправлено — автор уведомлён',
+          description: rep?.playerName
+            ? `«${rep.playerName}» увидит сообщение о исправлении при следующем входе.`
+            : 'Игрок увидит сообщение о исправлении при следующем входе.',
+        })
+      }
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось изменить статус', variant: 'destructive' })
     } finally {

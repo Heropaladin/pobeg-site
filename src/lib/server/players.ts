@@ -30,6 +30,7 @@ export interface PlayerStatsDto {
   studyStreak: number // бипки подряд (дни учёбы без пропусков; сбрасывается при пропуске дня)
   bestStudyStreak: number
   bips: number // бипки текущей серии (сбрасываются при пропуске дня учёбы)
+  lastBips: number // бипки ДО последней потери серии («last» в god-панели)
   bunsEarned: number // сколько булочек Галлины заработано (не сбрасывается)
   unitsCompleted: number // сколько уникальных юнитов пройдено полностью
   wordsLearned: number // сколько слов выучено (сумма слов пройденных юнитов)
@@ -156,6 +157,7 @@ function toDto(p: {
   studyStreak?: number
   bestStudyStreak?: number
   bips?: number
+  lastBips?: number // сохранённое значение «бипки до потери»
   bunsEarned?: number
   unitsCompleted?: number
   wordsLearned?: number
@@ -194,6 +196,13 @@ function toDto(p: {
     studyStreakRaw: p.studyStreak ?? 0,
     bestStudyStreak: p.bestStudyStreak ?? 0,
     bips: effectiveBips(p),
+    // «Бипки до последней потери»: живая серия → значение предыдущей потерянной;
+    // серия уже слетела → само значение слетевшей серии (max из сохранённого и
+    // слетевшего стрика — само-лечение старых строк без поля)
+    lastBips: Math.max(
+      Number(p.lastBips) || 0,
+      studySeriesAlive(p) ? 0 : Number(p.studyStreak) || 0,
+    ),
     bunsEarned: p.bunsEarned ?? 0,
     unitsCompleted: p.unitsCompleted ?? 0,
     wordsLearned: p.wordsLearned ?? 0,
@@ -681,6 +690,11 @@ export async function recordStudyDay(params: {
     // в БД не разъезжались даже после старых сбоев/god-правок
     data.bips = streak
     data.lastStudyDay = today
+    // Серия оборвалась (пропуск дня) — запоминаем, сколько бипок было ДО потери:
+    // графа «last» в god-панели показывает это число игроку
+    if (!continued && streak === 1 && (Number(ensured.studyStreak) || 0) > 1) {
+      data.lastBips = Number(ensured.studyStreak) || 0
+    }
   }
 
   // ── Пройденные юниты и выученные слова: пересчитываем из unitsDone ──
@@ -730,6 +744,7 @@ export interface PublicProfile {
   studyStreak: number
   bestStudyStreak: number
   bips: number
+  lastBips: number // бипки до последней потери («last» в god-панели)
   bunsEarned: number
   unitsCompleted: number
   wordsLearned: number
@@ -774,6 +789,7 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       studyStreak: effectiveStudyStreak(p),
       bestStudyStreak: p.bestStudyStreak,
       bips: effectiveBips(p),
+      lastBips: toDto(p).lastBips,
       bunsEarned,
       unitsCompleted: p.unitsCompleted,
       wordsLearned: p.wordsLearned,

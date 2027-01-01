@@ -189,23 +189,26 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
           else setTab(v)
         }}
       >
-        <TabsList className={`mb-3 grid h-10 w-full rounded-2xl bg-orange-100/60 ${isGodAccountUser ? 'grid-cols-4' : 'grid-cols-1'}`}>
-          <TabsTrigger value="lesson" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
+        {/* Плашки вкладок НЕ влезали в узкий экран телефона (4 × текст + значок):
+            теперь это гибкая лента — сначала в одну строку, что не влезло,
+            переносится на следующую строку. Всё видно сразу, без прокрутки */}
+        <TabsList className="mb-3 flex h-auto w-full flex-wrap gap-1 rounded-2xl bg-orange-100/60 p-1">
+          <TabsTrigger value="lesson" className="flex-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-black data-[state=active]:bg-white sm:text-sm">
             📘 Урок
           </TabsTrigger>
           {/* Редактор — только владельцу (аккаунт Li): правки контента закрыты другим игрокам */}
           {isGodAccountUser && (
-            <TabsTrigger value="editor" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
+            <TabsTrigger value="editor" className="flex-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-black data-[state=active]:bg-white sm:text-sm">
               🛠 Редактор
             </TabsTrigger>
           )}
           {isGodAccountUser && (
-            <TabsTrigger value="questions" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
+            <TabsTrigger value="questions" className="flex-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-black data-[state=active]:bg-white sm:text-sm">
               ❓ Вопросы
             </TabsTrigger>
           )}
           {isGodAccountUser && (
-            <TabsTrigger value="exam" className="rounded-xl text-sm font-black data-[state=active]:bg-white">
+            <TabsTrigger value="exam" className="flex-1 whitespace-nowrap rounded-xl px-2 py-1.5 text-xs font-black data-[state=active]:bg-white sm:text-sm">
               🎓 Экзамен
             </TabsTrigger>
           )}

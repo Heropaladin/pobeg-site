@@ -14,7 +14,7 @@ import type {
   BroccoliListSummary,
   BroccoliListDetail,
 } from './types'
-import type { ServerStats, BunDto, PublicProfile, UnitsProgress } from './player'
+import type { ServerStats, BunDto, PublicProfile, UnitsProgress, StudyStatsDto } from './player'
 import type { RivalrySummary } from './server/rivalry'
 import type { FrogStateDto } from './frog'
 import { usePlayer, localTzOffset } from './player'
@@ -756,9 +756,10 @@ export const api = {
   getBugReportScreenshot: (id: string) =>
     json<{ dataUrl: string }>(`/api/bugreport/${encodeURIComponent(id)}/screenshot`),
 
-  // Пометить репорт исправленным / вернуть в новые (god)
+  // Пометить репорт исправленным / вернуть в новые (god). notified=true —
+  // автору репорта ушёл одноразовый диалог «баг исправлен»
   setBugReportStatus: (id: string, status: 'new' | 'fixed') =>
-    json<{ ok: boolean; status: string }>(`/api/bugreport/${encodeURIComponent(id)}`, {
+    json<{ ok: boolean; status: string; notified?: boolean }>(`/api/bugreport/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
@@ -1173,6 +1174,22 @@ export const api = {
   getPlayerUnitsProgress: (playerId: string) =>
     json<UnitsProgress>(`/api/player/units-progress?playerId=${encodeURIComponent(playerId)}`),
 
+  // ── Статистика и история занятий (вкладки профиля) ──
+  // Сердцебиение: клиент раз в минуту добавляет минуту занятий к дню ученика
+  sendStudyHeartbeat: (data: { playerId: string; day: string; seconds: number }) =>
+    json<{ ok: boolean; seconds: number; capped?: boolean }>('/api/player/study-heartbeat', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Статистика и история (дни, события-юниты, сводка, ошибки юнитов).
+  // СЕРВЕР отдаёт её только владельцу профиля и god-аккаунту: чужие вкладки
+  // в интерфейсе отсутствуют, а god=true в ответе подтверждает права Li
+  getStudyStats: (playerId: string) =>
+    json<StudyStatsDto>(`/api/player/study-stats?playerId=${encodeURIComponent(playerId)}`, {
+      headers: api.godAuthHeaders(),
+    }),
+
   // Системное сообщение игроку (одноразовое, хранится в DbMeta «sysmsg:<playerId>»):
   // забрать непрочитанное при запуске приложения…
   getSystemMessage: (playerId: string) =>
@@ -1240,12 +1257,14 @@ export const api = {
 
   // Прописать игроку значения: XP-кошелёк, весь XP, бипки, стрик учёбы, метка «тестовый»,
   // аватар (god смена чужого аватара: сервер инкрементирует ген, устройство игрока не перетрёт),
-  // sysMessage — одноразовое системное сообщение (диалог при следующем входе игрока)
+  // sysMessage — одноразовое системное сообщение (диалог при следующем входе игрока),
+  // lastBips — «бипки до последней потери» (графа «last» в god-панели)
   godEdit: (data: {
     playerId: string
     xp?: number
     totalXp?: number
     bips?: number
+    lastBips?: number
     studyStreak?: number
     bestStudyStreak?: number
     isTest?: boolean

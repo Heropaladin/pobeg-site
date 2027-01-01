@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { avatarGenFromReq, dayKey, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
+import { avatarGenFromReq, dayKey, effectiveBips, ensurePlayer, toPublicPlayerDto } from '@/lib/server/players'
 import { isAuthorizedGod } from '@/lib/server/god'
 
 // ─── God-режим (инструмент тестирования) ─────────────────────────────────────
@@ -99,6 +99,7 @@ export async function POST(req: NextRequest) {
       xp?: number
       totalXp?: number
       bips?: number
+      lastBips?: number
       studyStreak?: number
       bestStudyStreak?: number
       lastStudyDay?: string
@@ -121,8 +122,11 @@ export async function POST(req: NextRequest) {
     // два числа больше не могут разъехаться (раньше «бипки 0, а булочка 4/30»).
     // Значение > 0 считается живой серией: lastStudyDay ставим на «сегодня»
     // ученика, иначе эффективный расчёт показал бы ноль. Ноль — серия сброшена.
+    // Сброс бипок ВНИЗ — это «потеря»: прежнее значение сохраняем в lastBips,
+    // чтобы графа «last» показывала, сколько было до потери (можно и руками). 
     if (body.bips !== undefined || body.studyStreak !== undefined) {
       const value = body.bips !== undefined ? clampInt(body.bips, 0, 100_000) : clampInt(body.studyStreak, 0, 100_000)
+      const hadNow = effectiveBips(row)
       data.bips = value
       data.studyStreak = value
       // Рекорд бипок не может быть меньше текущего количества бипок — подтягиваем
@@ -131,7 +135,10 @@ export async function POST(req: NextRequest) {
         ? Math.max(-840, Math.min(840, Math.floor(Number(row.tzOffsetMinutes) || 0)))
         : 0
       data.lastStudyDay = value > 0 ? dayKey(new Date(Date.now() - tz * 60_000)) : ''
+      if (value < hadNow) data.lastBips = hadNow
     }
+    // «Бипки до последней потери»: правится напрямую, если пришло отдельным полем
+    if (body.lastBips !== undefined) data.lastBips = clampInt(body.lastBips, 0, 100_000)
     if (typeof body.isTest === 'boolean') data.isTest = body.isTest
 
     // God смена аватара: пишем прямо в строку игрока и инкрементируем ген — тогда

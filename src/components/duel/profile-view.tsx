@@ -32,6 +32,7 @@ import { AvatarView, CatRing } from './player-avatar'
 import { RankBadge, RankProgress } from './rank-badge'
 import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { GodEditPanel } from './god-panel'
+import { StudyHistorySection, StudyStatsSection } from './study-history-stats'
 import { useToast } from '@/hooks/use-toast'
 import { Award, BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, GraduationCap, History, Loader2, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
 
@@ -333,10 +334,68 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const allAvatars = [...AVATARS, ...premiumAvatars.filter((i) => ownedSet.has(i.id)).map((i) => i.data)]
 
   // Категории профиля: простыня из дюжины блоков разбита на разделы —
-  // аватарки/имя отдельно от прогресса юнитов, дуэли отдельно от магазина
-  const [profileSection, setProfileSection] = useState<'overview' | 'stats' | 'duels' | 'shop'>('overview')
+  // аватарки/имя отдельно от прогресса юнитов, дуэли отдельно от магазина.
+  // «История» и «Статистика» — новые вкладки (какие юниты когда проходил и
+  // сколько занимался). Доступ — только у СВОЕГО профиля (запрос учителя):
+  // чужая история/статистика не открывается никому, кроме god-аккаунта
+  const [profileSection, setProfileSection] = useState<'overview' | 'progress' | 'history' | 'statistics' | 'duels' | 'shop'>('overview')
   // Индикатор «бипка за сегодня получена?»: сравниваем последний учебный день с локальным днём
   const bipToday = profile.lastStudyDay === frogLocalDayKey(Date.now(), new Date().getTimezoneOffset())
+
+  // ── Набор граф статистики: нули скрыты, состав правится вручную ──
+  // Запрос учителя: «очень много ненужных значков, где всё по нулям».
+  // Правило: графа с ненулевым значением показывается, если её НЕ выключили;
+  // нулевую — только если включили руками. Выбор хранится в localStorage.
+  const STAT_ITEMS_BASE = [
+    { id: 'duels', label: 'Дуэлей', emoji: '⚔️', value: profile.duelsPlayed },
+    { id: 'wins', label: 'Побед', emoji: '🏆', value: profile.duelsWon },
+    { id: 'bestSpeedrun', label: 'Спринт-рекорд', emoji: '⏱', value: profile.bestSpeedrun },
+    { id: 'soloAccuracy', label: 'Точность соло', emoji: '🎯', value: soloAccuracy ?? 0, display: soloAccuracy === null ? '—' : `${soloAccuracy}%` },
+    { id: 'bips', label: 'Бипки', emoji: '⚡', value: profile.bips },
+    { id: 'bestStudyStreak', label: 'Рекорд бипок', emoji: '🏅', value: profile.bestStudyStreak },
+    { id: 'unitsCompleted', label: 'Юнитов пройдено', emoji: '📗', value: profile.unitsCompleted },
+    { id: 'wordsLearned', label: 'Слов выучено', emoji: '🔤', value: profile.wordsLearned },
+  ]
+  const [statsShown, setStatsShown] = useState<string[]>([])
+  const [statsHidden, setStatsHidden] = useState<string[]>([])
+  const [statsEditing, setStatsEditing] = useState(false)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('galina:profile-stats-prefs-v1')
+      if (raw) {
+        const parsed = JSON.parse(raw) as { shown?: string[]; hidden?: string[] }
+        setStatsShown(Array.isArray(parsed.shown) ? parsed.shown : [])
+        setStatsHidden(Array.isArray(parsed.hidden) ? parsed.hidden : [])
+      }
+    } catch {
+      // нет сохранённых предпочтений — правило нулей
+    }
+  }, [])
+  const saveStatsPrefs = (shown: string[], hidden: string[]) => {
+    setStatsShown(shown)
+    setStatsHidden(hidden)
+    try {
+      localStorage.setItem('galina:profile-stats-prefs-v1', JSON.stringify({ shown, hidden }))
+    } catch {
+      // localStorage недоступен — выбор живёт до перезагрузки
+    }
+  }
+  const toggleStatItem = (id: string) => {
+    const item = STAT_ITEMS_BASE.find((s) => s.id === id)
+    const visible = statsVisibleIds.includes(id)
+    if (visible) {
+      // выключить: нулевую просто снять с «включённых», ненулевую — в «скрытые»
+      saveStatsPrefs(
+        statsShown.filter((x) => x !== id),
+        item && item.value > 0 ? [...statsHidden.filter((x) => x !== id), id] : statsHidden.filter((x) => x !== id),
+      )
+    } else {
+      // включить: убираем из скрытых и добавляем в явные
+      saveStatsPrefs([...new Set([...statsShown, id])], statsHidden.filter((x) => x !== id))
+    }
+  }
+  const statsVisibleIds = STAT_ITEMS_BASE.filter((s) => (s.value > 0 ? !statsHidden.includes(s.id) : statsShown.includes(s.id))).map((s) => s.id)
+  const visibleStatItems = STAT_ITEMS_BASE.filter((s) => statsVisibleIds.includes(s.id))
 
   return (
     <div className="mx-auto max-w-2xl px-4 pb-6">
@@ -344,12 +403,14 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
       </div>
 
-      {/* ── Категории профиля ── */}
-      <div className="mb-3 grid grid-cols-4 gap-1.5" role="tablist" aria-label="Категории профиля">
+      {/* ── Категории профиля: 2 ряда по 3 — на телефоне всё вмещается ── */}
+      <div className="mb-3 grid grid-cols-3 gap-1.5" role="tablist" aria-label="Категории профиля">
         {(
           [
             { key: 'overview', label: 'Обзор', icon: '👤' },
-            { key: 'stats', label: 'Прогресс', icon: '📊' },
+            { key: 'progress', label: 'Прогресс', icon: '📊' },
+            { key: 'history', label: 'История', icon: '📅' },
+            { key: 'statistics', label: 'Статистика', icon: '📈' },
             { key: 'duels', label: 'Дуэли', icon: '⚔️' },
             { key: 'shop', label: 'Магазин', icon: '🛍️' },
           ] as const
@@ -509,6 +570,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
               xp: profile.xp,
               totalXp: profile.totalXp,
               bips: profile.bips,
+              lastBips: profile.lastBips,
             }}
             onStatsApplied={(stats) => applyServerStats(stats)}
           />
@@ -517,18 +579,54 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         </>
       )}
 
-      {profileSection === 'stats' && (
+      {profileSection === 'progress' && (
         <>
-      {/* Статистика */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <StatCard label="Дуэлей" value={profile.duelsPlayed} emoji="⚔️" />
-        <StatCard label="Побед" value={profile.duelsWon} emoji="🏆" />
-        <StatCard label="Спринт-рекорд" value={profile.bestSpeedrun} emoji="⏱" />
-        <StatCard label="Точность соло" value={soloAccuracy === null ? '—' : `${soloAccuracy}%`} emoji="🎯" />
-        <StatCard label="Бипки" value={profile.bips} emoji="⚡" />
-        <StatCard label="Рекорд бипок" value={profile.bestStudyStreak} emoji="🏆" />
-        <StatCard label="Юнитов пройдено" value={profile.unitsCompleted} emoji="📗" />
-        <StatCard label="Слов выучено" value={profile.wordsLearned} emoji="🔤" />
+      {/* Статистика: нули скрыты автоматически, состав граф правится карандашом */}
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-gray-500">Графы с нулями скрыты — включить их можно кнопкой «Изменить набор».</p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => setStatsEditing((v) => !v)}
+          className="h-8 shrink-0 rounded-full px-3 text-xs font-black"
+          aria-expanded={statsEditing}
+        >
+          Изменить набор
+        </Button>
+      </div>
+      {statsEditing && (
+        <div className="mt-2 rounded-2xl border border-dashed border-teal-300 bg-teal-50/40 p-3">
+          <p className="mb-2 text-[11px] font-bold text-gray-500">Выберите, какие графы показывать (остальные будут скрыты):</p>
+          <div className="flex flex-wrap gap-1.5">
+            {STAT_ITEMS_BASE.map((s) => {
+              const on = statsVisibleIds.includes(s.id)
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => toggleStatItem(s.id)}
+                  aria-pressed={on}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-black transition ${
+                    on ? 'bg-teal-500 text-white shadow-sm' : 'bg-white text-gray-400 ring-1 ring-gray-200 hover:text-gray-600'
+                  }`}
+                >
+                  {s.emoji} {s.label} {on ? '✓' : ''}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {visibleStatItems.length === 0 ? (
+          <div className="col-span-2 rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-xs font-semibold text-gray-500 sm:col-span-4">
+            Все графы скрыты — включите нужные кнопкой «Изменить набор».
+          </div>
+        ) : (
+          visibleStatItems.map((s) => (
+            <StatCard key={s.id} label={s.label} value={'display' in s && s.display ? s.display : s.value} emoji={s.emoji} />
+          ))
+        )}
       </div>
 
       {/* Индикатор «бипка за сегодня получена?» — рядом со сводкой, две ежедневные
@@ -611,7 +709,10 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
               <span>📗 Юнитов всего изучено</span>
               <span className="text-base">{unitsProgress.total}</span>
             </div>
-            {unitsProgress.courses.map((c) => (
+            {/* Только НАЧАТЫЕ курсы: курсы с нулём пройденных юнитов не показываем
+                (запрос: «видит, какие курсы он изучает, не добавляет туда курсы
+                с нулём пройдённых юнитов») */}
+            {unitsProgress.courses.filter((c) => c.done > 0).map((c) => (
               <div key={c.courseId} className="rounded-2xl border border-orange-100 bg-white px-4 py-3">
                 <div className="flex items-center justify-between gap-3 text-sm">
                   <span className="min-w-0 truncate font-bold text-gray-800">
@@ -624,9 +725,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
                 <Progress value={c.total > 0 ? (c.done / c.total) * 100 : 0} className="mt-2 h-2 bg-orange-100 [&>div]:bg-teal-500" aria-label={`Прогресс курса ${c.name}`} />
               </div>
             ))}
-            {unitsProgress.courses.length === 0 && (
+            {unitsProgress.courses.filter((c) => c.done > 0).length === 0 && (
               <div className="rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-sm text-gray-500">
-                Пока нет ни одного курса.
+                Пока нет начатых курсов: пройдите первый юнит — курс появится здесь.
               </div>
             )}
           </div>
@@ -664,6 +765,34 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
         )}
       </section>
         </>
+      )}
+
+      {/* ═══ ИСТОРИЯ: какие юниты проходил, по дням (поиск по дню) ═══
+          Приватность (запрос учителя): история видна только самому игроку —
+          в чужих профилях этого раздела нет */}
+      {profileSection === 'history' && (
+        <div className="mt-1">
+          <h2 className="mb-2.5 flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <span aria-hidden>📅</span> История занятий
+          </h2>
+          <StudyHistorySection playerId={profile.id} />
+          <p className="mt-3 text-center text-[11px] font-semibold text-gray-400">
+            История приватная: её видите только вы (и преподаватель в панели правки).
+          </p>
+        </div>
+      )}
+
+      {/* ═══ СТАТИСТИКА: время, уникальные юниты, повторы, ошибки, процент ═══ */}
+      {profileSection === 'statistics' && (
+        <div className="mt-1">
+          <h2 className="mb-2.5 flex items-center gap-1.5 text-lg font-black text-gray-900">
+            <span aria-hidden>📈</span> Статистика занятий
+          </h2>
+          <StudyStatsSection playerId={profile.id} />
+          <p className="mt-3 text-center text-[11px] font-semibold text-gray-400">
+            Время копится автоматически, пока вы занимаетесь (уроки, тренажёры, «Побег»). Статистика приватная.
+          </p>
+        </div>
       )}
 
       {profileSection === 'duels' && (

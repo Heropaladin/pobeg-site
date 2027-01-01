@@ -15,6 +15,7 @@ import { useSyncedRef } from '@/hooks/use-synced-ref'
 import { usePlayer } from '@/lib/player'
 import { sfx } from '@/lib/sound'
 import { updateBugContext } from '@/lib/bug-context'
+import { cjkNoWrapHtml, splitCjkGroups } from '@/lib/cjk-wrap'
 import {
   dictationIsCorrect,
   drillItemAnswerable,
@@ -56,7 +57,10 @@ import {
   type WordCardBlock,
 } from '@/lib/blocks'
 
-// Фрагменты в **двойных звёздочках** → жирный текст
+// Фрагменты в **двойных звёздочках** → жирный текст.
+// Плюс склейка «кана + романдзи»: японская буква со своим чтением
+// («あ (a)», «う — u») не разрывается переносом строки — на телефоне
+// буква и чтение всегда остаются вместе (см. src/lib/cjk-wrap.ts)
 export function RichSpan({ text }: { text: string }) {
   const parts = text.split('**')
   return (
@@ -64,10 +68,12 @@ export function RichSpan({ text }: { text: string }) {
       {parts.map((p, i) =>
         i % 2 === 1 ? (
           <strong key={i} className="font-black text-gray-900">
-            {p}
+            <CjkSpan text={p} />
           </strong>
         ) : (
-          <span key={i}>{p}</span>
+          <span key={i}>
+            <CjkSpan text={p} />
+          </span>
         ),
       )}
     </>
@@ -187,11 +193,31 @@ function TableView({ block }: { block: TableBlock }) {
   )
 }
 
+// Куски текста с неразрывными парами «кана + чтение»
+function CjkSpan({ text }: { text: string }) {
+  const segments = splitCjkGroups(text)
+  return (
+    <>
+      {segments.map((s, i) =>
+        s.nowrap ? (
+          <span key={i} style={{ whiteSpace: 'nowrap' }}>
+            {s.text}
+          </span>
+        ) : (
+          <span key={i}>{s.text}</span>
+        ),
+      )}
+    </>
+  )
+}
+
 function ExampleView({ block, lang, rate }: { block: ExampleBlock; lang: string; rate: number }) {
   return (
     <div className="flex items-start gap-2.5 border-l-4 border-teal-300 pl-3">
       <div className="min-w-0 flex-1">
-        <p className="font-black leading-snug text-gray-900">{block.text}</p>
+        <p className="font-black leading-snug text-gray-900">
+          <CjkSpan text={block.text} />
+        </p>
         {block.translation.trim() && <p className="mt-0.5 text-sm font-semibold text-gray-500">{block.translation}</p>}
       </div>
       {block.text.trim() && <AudioChip audioUrl={block.audioUrl} text={block.text} lang={lang} rate={rate} />}
@@ -497,7 +523,8 @@ function ContentTextView({ block, lang, rate }: { block: TextLessonBlock; lang: 
       <div className="flex items-start gap-3 rounded-2xl border-l-4 border-orange-400 bg-orange-50 px-4 py-3">
         <div className="min-w-0 flex-1 space-y-1">
           {block.calloutTitle.trim() && <div className="font-black text-orange-600">{block.calloutTitle}</div>}
-          <p className="rich-html whitespace-pre-wrap text-[15px] font-medium leading-relaxed text-gray-700" dangerouslySetInnerHTML={{ __html: block.html }} />
+          {/* cjkNoWrapHtml: «кана + романдзи» не разрываются переносом строки */}
+          <p className="rich-html whitespace-pre-wrap text-[15px] font-medium leading-relaxed text-gray-700" dangerouslySetInnerHTML={{ __html: cjkNoWrapHtml(block.html) }} />
         </div>
         {(block.audioText.trim() || block.audioUrl) && (
           <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
@@ -507,7 +534,7 @@ function ContentTextView({ block, lang, rate }: { block: TextLessonBlock; lang: 
   }
   return (
     <div className="flex items-start justify-between gap-3">
-      <div className="rich-html space-y-2 text-[15.5px] leading-relaxed text-gray-800" dangerouslySetInnerHTML={{ __html: block.html }} />
+      <div className="rich-html space-y-2 text-[15.5px] leading-relaxed text-gray-800" dangerouslySetInnerHTML={{ __html: cjkNoWrapHtml(block.html) }} />
       {(block.audioText.trim() || block.audioUrl) && (
         <AudioChip audioUrl={block.audioUrl} text={block.audioText} lang={lang} rate={rate} />
       )}

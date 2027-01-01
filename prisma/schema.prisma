@@ -255,6 +255,7 @@ model PlayerStats {
   studyStreak     Int      @default(0) // сколько дней подряд (бипок подряд)
   bestStudyStreak Int      @default(0) // рекорд учебного стрика
   bips            Int      @default(0) // всего заработано бипок
+  lastBips        Int      @default(0) // бипки ДО последней потери (серия оборвалась/god-сбросил) — графа «last» в god-панели
   bunsEarned      Int      @default(0) // сколько булочек Галлины заработано (растёт каждые 30 бипок, не сбрасывается)
   lastStudyDay    String   @default("") // последний учебный день (календарь ученика, YYYY-MM-DD)
   tzOffsetMinutes Int      @default(0) // смещение часового пояса ученика (new Date().getTimezoneOffset(); UTC+7 = -420)
@@ -775,6 +776,23 @@ model UnitAttempt {
 
   @@index([playerId, unitId])
   @@map("unit_attempts")
+}
+
+// ─── Время занятий по дням (вкладка «Статистика» профиля) ──────────────────────
+// Клиент раз в минуту (пока приложение открыто и вкладка видимая) присылает
+// сердцебиение: +60 секунд к дню ученика (YYYY-MM-DD, календарь ученика).
+// Одна строка на игрока и день — upsert с инкрементом. Статистика приватная:
+// GET /api/player/study-stats отдаёт её только самому игроку и god-аккаунту.
+model StudyDayLog {
+  id        String   @id @default(cuid())
+  playerId  String   @map("player_id") // PlayerStats.id, без FK
+  day       String   // календарный день ученика YYYY-MM-DD (localDay)
+  seconds   Int      @default(0) // суммарное время занятий за день (сек)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@unique([playerId, day])
+  @@index([playerId])
+  @@map("study_day_logs")
 }
 
 // ─── Экзамены на языковой уровень ──────────────────────────────────────────────

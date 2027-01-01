@@ -1533,13 +1533,25 @@ function AdaptiveQuiz({ questions, rules, batchSize, intro, speechLang, speechRa
 // старый прогресс сбрасывается — индексы больше не соответствуют тем же шагам.
 // Вызывается в ленивой инициализации state: LessonStepper монтируется только после
 // загрузки юнита на клиенте, поэтому localStorage здесь безопасен.
+// current тоже сохраняется: раньше восстановление всегда прыгало на первый
+// непройденный шаг, а в полностью пройденном уроке — сразу на экран «Урок
+// пройден». Из-за этого выход из редактора юнита («Вернуться к обучению»)
+// перемонтировал степпер и швырял учителя на финальную страницу, хотя он
+// смотрел обычный шаг. Теперь возвращаемся ровно туда, где остановились.
 function loadProgress(unitId: string, signature: string, total: number): { completed: number[]; current: number } {
   try {
     const raw = localStorage.getItem(`idioma-lesson-${unitId}`)
     if (raw) {
-      const data = JSON.parse(raw) as { completed?: number[]; sig?: string }
+      const data = JSON.parse(raw) as { completed?: number[]; sig?: string; current?: number }
       if (!data.sig || data.sig !== signature) return { completed: [], current: 0 }
       const done = (data.completed ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < total)
+      // Сохранённая позиция точнее «первого непройденного»: возвращаемся на тот
+      // шаг, который пользователь смотрел перед уходом (в т.ч. из редактора).
+      // Старые записи без current — прежнее поведение (первый непройденный,
+      // полностью пройденный урок открывается на финальном экране).
+      if (Number.isInteger(data.current) && (data.current as number) >= 0 && (data.current as number) <= total) {
+        return { completed: done, current: data.current as number }
+      }
       const firstUn = Array.from({ length: total }, (_, i) => i).find((i) => !done.includes(i))
       return { completed: done, current: firstUn === undefined ? total : firstUn }
     }
@@ -2810,14 +2822,14 @@ export function LessonStepper({
     [progressStore, profile.id, unit.id],
   )
 
-  // Сохранение прогресса при изменениях
+  // Сохранение прогресса при изменениях (шаги И текущая позиция — см. loadProgress)
   useEffect(() => {
     try {
-      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed, sig: signature }))
+      localStorage.setItem(`idioma-lesson-${unit.id}`, JSON.stringify({ completed, sig: signature, current }))
     } catch {
       // ignore
     }
-  }, [completed, unit.id, signature])
+  }, [completed, current, unit.id, signature])
 
   const markCompleted = useCallback(
     (i: number): Promise<void> => {
@@ -2881,23 +2893,24 @@ export function LessonStepper({
         // ── Статистика попытки: сумма результатов всех проверок юнита (тесты,
         // тест слов, тест-блоки). Тренажёры «ГалИНКИ» считаются отдельно —
         // они показываются в сводке тренажёров и не смешиваются с ответами.
+        // Пытаемся сохранить ВСЕГДА (даже 0/0): попытка — это и запись в
+        // «Истории» профиля (какие юниты когда проходил). Уроки без тестов
+        // тоже должны попасть в историю, иначе день пройдёт незаметно.
         let runCorrect = 0
         let runWrong = 0
         for (const r of Object.values(quizResultsRef.current)) {
           runCorrect += r.correct
           runWrong += Math.max(0, r.total - r.correct)
         }
-        if (runCorrect + runWrong > 0) {
-          void api
-            .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong })
-            .then((att) => {
-              setAttemptStats({
-                attempt: { correct: att.attempt.correct, wrong: att.attempt.wrong ?? 0, percent: att.attempt.percent },
-                prevBest: att.prevBest ? { correct: att.prevBest.correct, wrong: att.prevBest.wrong ?? 0, percent: att.prevBest.percent } : null,
-              })
+        void api
+          .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong })
+          .then((att) => {
+            setAttemptStats({
+              attempt: { correct: att.attempt.correct, wrong: att.attempt.wrong ?? 0, percent: att.attempt.percent },
+              prevBest: att.prevBest ? { correct: att.prevBest.correct, wrong: att.prevBest.wrong ?? 0, percent: att.prevBest.percent } : null,
             })
-            .catch(() => undefined)
-        }
+          })
+          .catch(() => undefined)
         return api
           .recordStudyDay({ ...dayPayload, name: p.name, avatar: p.avatar })
           .then((res2) => {
@@ -3095,8 +3108,11 @@ export function LessonStepper({
 
         {/* Чипсы шагов: ✓ пройден, ● текущий, ○ впереди. Впереди — ЗАКРЫТО:
             перейти можно только к пройденным шагам и к границе (первому
-            непройденному) — перепрыгивать задания нельзя */}
-        <div className="mt-3 flex gap-1.5 overflow-x-auto pb-1">
+            непройденному) — перепрыгивать задания нельзя.
+            flex-wrap: плашки переносятся на следующую строку — на телефоне
+            все шаги видны сразу (запрос: «изначально всё вмещалось на экране»),
+            без горизонтальной прокрутки */}
+        <div className="mt-3 flex flex-wrap gap-1.5">
           {steps.map((s, i) => {
             const done = completed.includes(i)
             const isCurrent = i === current
