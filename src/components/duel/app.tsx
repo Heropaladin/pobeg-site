@@ -39,7 +39,16 @@ import {
 } from '@/lib/account'
 import { AuthScreen } from './auth-screen'
 import { useToast } from '@/hooks/use-toast'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Mail } from 'lucide-react'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { applyTheme, effectiveThemeOf } from '@/lib/theme'
 
 // Корневой SPA-компонент: вкладки Дуэли / броуГалли / Соло / Обучение / ГалИНКИ / Топ / Профиль / Настройки
@@ -72,6 +81,9 @@ export default function App() {
     open: false,
     mode: 'create',
   })
+  // Одноразовое системное сообщение игроку (DbMeta «sysmsg:<id>»): забираем при
+  // запуске, показываем диалогом, подтверждаем показ — сервер удаляет ключ
+  const [sysMessage, setSysMessage] = useState<string | null>(null)
   const { toast } = useToast()
   // ── Панель «знакомы?» (друзья + все игроки) и бейджи на пилюле ──
   const [friendsOpen, setFriendsOpen] = useState(false)
@@ -95,6 +107,29 @@ export default function App() {
 
   // Значок «Побега» на панели задач живой (таймер/сытая жаба/надгробие): глобальный полл статуса
   useFrogStatusPoll()
+
+  // Системное сообщение: после готовности аккаунта забираем непрочитанное и показываем.
+  // Кнопка «Понятно» подтверждает показ на сервере — на следующий вход не повторится.
+  useEffect(() => {
+    if (!mounted || !accountReady) return
+    let alive = true
+    const p = usePlayer.getState().profile
+    api
+      .getSystemMessage(p.id)
+      .then((res) => {
+        if (alive && res.message) setSysMessage(res.message)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [mounted, accountReady])
+
+  const dismissSysMessage = useCallback(() => {
+    const p = usePlayer.getState().profile
+    setSysMessage(null)
+    void api.ackSystemMessage(p.id).catch(() => undefined)
+  }, [])
 
   // ── Тема (светлая / тёмная / авто «ночь-день») ──
   // В авто-режиме тема следует за локальными часами игрока: проверяем каждые
@@ -401,6 +436,29 @@ export default function App() {
       {mounted && !showAuthGate && <XpSyncBanner lifted={hideNav} />}
       {/* Быстрая кнопка баг-репорта: доступна на любом экране, без отрыва от урока */}
       {mounted && !showAuthGate && <BugReportButton lifted={hideNav} />}
+      {/* Одноразовое системное сообщение игроку (например возврат бипок) */}
+      {sysMessage !== null && (
+        <AlertDialog open>
+          <AlertDialogContent className="max-w-sm rounded-3xl">
+            <AlertDialogHeader>
+              <AlertDialogTitle className="flex items-center gap-2">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-amber-100 text-amber-500">
+                  <Mail className="h-5 w-5" aria-hidden />
+                </span>
+                Сообщение
+              </AlertDialogTitle>
+              <AlertDialogDescription className="whitespace-pre-line text-sm font-semibold text-gray-600">
+                {sysMessage}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogAction onClick={dismissSysMessage} className="rounded-full bg-amber-500 font-black text-white hover:bg-amber-600">
+                Понятно
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </div>
   )
 }

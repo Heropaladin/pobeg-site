@@ -244,6 +244,10 @@ export function GalinkiTrainer({
   // Компоновка вариантов ответа: 'grid' — по 2 в строке (по умолчанию), 'column' — столбиком.
   // Выбор запоминается между сессиями (localStorage), кнопка — в шапке рядом с паузой.
   const [answerLayout, setAnswerLayout] = useState<AnswerLayout>('grid')
+  // Чтение (ромадзи) под спойлером: в японских колодах транскрипция скрыта до клика —
+  // игрок вспоминает чтение иероглифов сам (запрос: «спрячь транскрипцию под спойлер»).
+  // После ответа чтение показывается автоматически — как часть разбора карточки.
+  const [readingRevealed, setReadingRevealed] = useState(false)
   // Пауза: останавливает шкалу времени (ответ не «сгорает»), авто-переход после
   // вспышки и очередь слов; варианты не кликабельны. Возобновление корректирует
   // точку отсчёта ответа — пауза не портит оценку скорости.
@@ -289,7 +293,8 @@ export function GalinkiTrainer({
         if (!alive) return
         setDeckName(inline.name)
         setLanguage(inline.language)
-        setItems(merged)
+        // Слова без перевода не тренируем: правильный вариант «пустышка» ломает раунд
+        setItems(merged.filter((i) => i.translation.trim()))
         setPool(inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })))
         await saveDeckSnapshot({ deckId, name: inline.name, language: inline.language, fetchedAt: Date.now(), items: merged, pool: inline.pool?.length ? inline.pool : merged.map((i) => ({ id: i.id, translation: i.translation })) })
         setPhase('playing')
@@ -305,7 +310,9 @@ export function GalinkiTrainer({
         if (!alive) return
         setDeckName(res.deck.name)
         setLanguage(res.deck.language)
-        setItems(res.items)
+        // Слова без перевода не тренируем: правильный вариант «пустышка» давал
+        // «странные ответы» в тесте (мусорные строки словаря с пустым переводом)
+        setItems(res.items.filter((i) => i.translation.trim()))
         setPool(res.pool)
         await saveDeckSnapshot({
           deckId,
@@ -325,7 +332,7 @@ export function GalinkiTrainer({
             arr.map((i) => ({ ...i, masteryLevel: i.masteryLevel || 1, levelProgress: i.levelProgress || 0, srsInterval: i.srsInterval || 0 }))
           setDeckName(snap.name)
           setLanguage(snap.language)
-          setItems(norm(snap.items))
+          setItems(norm(snap.items).filter((i) => i.translation.trim()))
           setPool(snap.pool)
           setPhase('playing')
         } else {
@@ -592,6 +599,12 @@ export function GalinkiTrainer({
     shownAt.current = Date.now()
   }, [flashCard, cardNonce])
 
+  // Новая карточка — спойлер чтения снова закрыт (в т.ч. после вспышки ответа:
+  // чтение показывалось в разборе, а следующая карточка начинается с чистого листа)
+  useEffect(() => {
+    setReadingRevealed(false)
+  }, [flashCard, cardNonce])
+
   // ── Таймер-шкала: тикает 100 мс, на 30-й секунде засчитывает «Опоздал» ──
   // На паузе шкала замирает: elapsed не растёт, «Опоздал» не сработает.
   // Возобновление продолжает с того же места: started = «сейчас» − elapsed.
@@ -715,6 +728,8 @@ export function GalinkiTrainer({
     : null
   const levelBar = viewCard ? masteryProgress(viewCard) : null
   const badge = flash ? ratingBadge(flash) : null
+  // Чтение видно: раскрыто игроком или уже дан ответ (разбор карточки)
+  const readingShown = readingRevealed || flash !== null
 
   return (
     <div className="relative mx-auto flex w-full max-w-2xl flex-col px-4 pb-8">
@@ -876,11 +891,29 @@ export function GalinkiTrainer({
             </button>
           </div>
 
-          {/* Карточка: в вопросе — только слово; картинка и звук — после ответа */}
+          {/* Карточка: в вопросе — только слово; картинка и звук — после ответа.
+              ЯПОНСКИЕ колоды: чтение (ромадзи) под спойлером — размытая строка,
+              клик раскрывает; после ответа чтение видно само (разбор) */}
           <div className="flex flex-col items-center py-2">
             <p className="max-w-full break-words text-center text-4xl font-black text-gray-900">{viewCard.word}</p>
-            {viewCard.transcription && (
+            {viewCard.transcription && (language !== 'ja' || readingShown) && (
               <p className="mt-1 text-center font-mono text-sm text-gray-400">[{viewCard.transcription}]</p>
+            )}
+            {viewCard.transcription && language === 'ja' && !readingShown && (
+              <button
+                type="button"
+                onClick={() => setReadingRevealed(true)}
+                aria-label="Показать чтение (ромадзи)"
+                title="Вспомни чтение сам — нажми, чтобы проверить"
+                className="group mt-1 flex max-w-full items-center gap-2 rounded-full px-3 py-1 transition hover:bg-gray-100"
+              >
+                <span aria-hidden className="select-none overflow-hidden font-mono text-sm text-gray-400 blur-[6px]">
+                  [{viewCard.transcription}]
+                </span>
+                <span className="shrink-0 text-[10px] font-black uppercase tracking-wide text-gray-300 group-hover:text-gray-500">
+                  чтение · показать
+                </span>
+              </button>
             )}
             {flash !== null && viewCard.imageUrl && <FadeImg src={viewCard.imageUrl} alt={viewCard.word} />}
           </div>

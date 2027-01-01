@@ -1173,6 +1173,17 @@ export const api = {
   getPlayerUnitsProgress: (playerId: string) =>
     json<UnitsProgress>(`/api/player/units-progress?playerId=${encodeURIComponent(playerId)}`),
 
+  // Системное сообщение игроку (одноразовое, хранится в DbMeta «sysmsg:<playerId>»):
+  // забрать непрочитанное при запуске приложения…
+  getSystemMessage: (playerId: string) =>
+    json<{ message: string | null }>(`/api/player/system-message?playerId=${encodeURIComponent(playerId)}`),
+  // …и подтвердить показ (сообщение удаляется — больше не всплывёт)
+  ackSystemMessage: (playerId: string) =>
+    json<{ ok: boolean }>('/api/player/system-message', {
+      method: 'POST',
+      body: JSON.stringify({ playerId }),
+    }),
+
   // Публичный профиль игрока (для просмотра через ладдер)
   getPlayerProfile: (playerId: string) =>
     json<{ profile: PublicProfile; buns: BunDto[] }>(`/api/player/profile?id=${encodeURIComponent(playerId)}`),

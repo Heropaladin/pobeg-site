@@ -762,9 +762,14 @@ export async function POST(req: NextRequest) {
       // 3) глосса en.Викисловаря → langlink en-Википедии («sol» → «sun» → «Солнце»);
       // 4) en-Википедия: точное название → поиск → langlinks («el sol» → «Sol»);
       // 5) переводчики без ключей (MyMemory → Google gtx) — по фразе целиком
+      // ГЕЙТ КИРИЛЛИЦЫ у Вики-источников: langlinks аниме/тайтлов отдаёт латиницу
+      // («がっこう» → «School-Live!», «おにいさん» → «Saint Onii-san») — такой
+      // «перевод» портит карточку и варианты теста. Без кириллицы источник считается
+      // несостоявшимся — пробуется следующий (у переводчиков свой isRussian-гейт)
+      const hasCyr = (t: string) => /[а-яё]/i.test(t)
       if (!translation) {
         const ru = await ruWiktionaryRu(bare, lang)
-        if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+        if (ru && hasCyr(ru) && ru.toLowerCase() !== word.toLowerCase()) {
           translation = ru
           translationSource = 'ru-wiktionary'
         }
@@ -780,7 +785,7 @@ export async function POST(req: NextRequest) {
         const gloss = wiktionaryGloss(wikitext, lang)
         if (gloss) {
           const ru = await wikiRuTitle(gloss)
-          if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+          if (ru && hasCyr(ru) && ru.toLowerCase() !== word.toLowerCase()) {
             // не принимаем «перевод», совпавший с самим словом («солнце» → «Солнце»)
             translation = ru
             translationSource = 'wiktionary'
@@ -789,7 +794,7 @@ export async function POST(req: NextRequest) {
       }
       if (!translation) {
         const ru = await wikiRuTitle(bare)
-        if (ru && ru.toLowerCase() !== word.toLowerCase()) {
+        if (ru && hasCyr(ru) && ru.toLowerCase() !== word.toLowerCase()) {
           translation = ru
           translationSource = 'wikipedia'
         }
@@ -808,6 +813,14 @@ export async function POST(req: NextRequest) {
       }
       if (!translation && !hasTranslation) {
         warnings.push('Перевод получить не удалось — заполните поле вручную')
+      }
+      // ФИНАЛЬНЫЙ ГЕЙТ: перевод курса обязан быть русским (кроме явной подсказки
+      // учителя и «английского определения» — о них уже предупреждено). LLM и слои
+      // выше умеют вернуть латиницу/иероглифы — не тащим это в словарь
+      if (translation && lang !== 'ru' && translationSource !== 'hint' && translationSource !== 'dictionary' && !hasCyr(translation)) {
+        translation = ''
+        translationSource = ''
+        warnings.push('Источник вернул перевод не на русском — отбракован, заполните поле вручную')
       }
 
       // ── Шаг 2b: транскрипция в выбранном игроком стиле ──

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useToast } from '@/hooks/use-toast'
-import { Bug, Check, Image as ImageIcon, Loader2, RotateCcw, Trash2 } from 'lucide-react'
+import { Bug, Check, Image as ImageIcon, Loader2, RotateCcw, Trash2, X } from 'lucide-react'
 
 interface BugReportItem {
   id: string
@@ -40,6 +40,25 @@ export function BugReportsSection() {
   // тут хранятся уже загруженные data-URL по id репорта
   const [shots, setShots] = useState<Record<string, string>>({})
   const [shotLoadingId, setShotLoadingId] = useState<string | null>(null)
+  // Полноэкранный просмотр скриншота: клик по маленькой картинке открывает на весь
+  // экран (раньше повторный клик её закрывал — уменьшенную было не разглядеть);
+  // повторный клик/Escape/крестик закрывают просмотр
+  const [fullShot, setFullShot] = useState<{ id: string; src: string } | null>(null)
+
+  // Escape закрывает полноэкранный просмотр; под ним страница не скроллится
+  useEffect(() => {
+    if (!fullShot) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFullShot(null)
+    }
+    window.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
+  }, [fullShot])
 
   const reload = useCallback(() => {
     api
@@ -183,7 +202,8 @@ export function BugReportsSection() {
                       {r.context.prompt && <div className="truncate">❓ {r.context.prompt}</div>}
                     </div>
                   )}
-                  {/* Скриншот: чип-кнопка «показать» → картинка; повторный клик прячет.
+                  {/* Скриншот: чип-кнопка «показать» → картинка; клик по картинке —
+                      ПОЛНЫЙ ЭКРАН (крестик/Escape/клик по фону — закрыть).
                       Картинка лежит в строке репорта и удаляется вместе с ним */}
                   {r.hasScreenshot && (
                     <div className="mt-1.5">
@@ -201,8 +221,8 @@ export function BugReportsSection() {
                         <img
                           src={shots[r.id]}
                           alt="Скриншот баг-репорта"
-                          onClick={() => void toggleShot(r.id)}
-                          className="nice-scroll mt-1.5 max-h-64 w-full max-w-sm cursor-zoom-out overflow-y-auto rounded-xl border border-gray-200 bg-white object-contain"
+                          onClick={() => setFullShot({ id: r.id, src: shots[r.id] })}
+                          className="nice-scroll mt-1.5 max-h-64 w-full max-w-sm cursor-zoom-in overflow-y-auto rounded-xl border border-gray-200 bg-white object-contain"
                         />
                       )}
                     </div>
@@ -235,6 +255,32 @@ export function BugReportsSection() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Полноэкранный просмотр скриншота: фон затемнён, картинка целиком;
+          клик по фону или по самой картинке закрывает — как просили */}
+      {fullShot && (
+        <div
+          role="dialog"
+          aria-label="Просмотр скриншота на весь экран"
+          onClick={() => setFullShot(null)}
+          className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/90 p-3 sm:p-6"
+        >
+          <button
+            type="button"
+            onClick={() => setFullShot(null)}
+            aria-label="Закрыть просмотр"
+            className="absolute right-3 top-3 grid h-10 w-10 place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+          >
+            <X className="h-5 w-5" aria-hidden />
+          </button>
+          <img
+            src={fullShot.src}
+            alt="Скриншот баг-репорта на весь экран"
+            className="max-h-full max-w-full rounded-2xl bg-white object-contain shadow-2xl"
+          />
+          <p className="mt-3 text-[11px] font-bold text-white/60">Нажми ещё раз или Esc — закрыть</p>
         </div>
       )}
     </div>
