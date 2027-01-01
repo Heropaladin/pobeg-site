@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { ensureFourOptions } from '@/lib/distractors'
+import { langFromSpeechLang } from '@/lib/langs'
 
 function shuffle<T>(arr: T[]): T[] {
   const a = [...arr]
@@ -11,7 +13,9 @@ function shuffle<T>(arr: T[]): T[] {
 }
 
 // POST /api/questions/by-ids { ids: string[] } — вопросы по id (для «Работы над ошибками»).
-// Варианты ответов перемешиваются, как и в генераторе наборов.
+// Варианты ответов перемешиваются, как и в генераторе наборов; вопросы с 3 слабыми
+// вариантами добираются до 4 похожих (см. src/lib/distractors.ts — репорт про
+// «яблоко» против «90»).
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json()
@@ -25,12 +29,34 @@ export async function POST(req: NextRequest) {
     const byId = new Map(rows.map((q) => [q.id, q]))
     const ordered = ids.map((id) => byId.get(id)).filter((q): q is NonNullable<typeof q> => Boolean(q))
 
+    // Пул дистракторов: эталоны всех загруженных вопросов + словарь языка курса
+    // (язык берём от курса первого вопроса — «работа над ошибками» обычно в одном курсе)
+    const langCode = langFromSpeechLang(ordered[0]?.unit?.course?.speechLang ?? '')
+    let pool: string[] = ordered.map((q) => q.correctAnswer)
+    try {
+      if (langCode) {
+        const vocab = await db.vocabulary.findMany({
+          where: { language: langCode, translation: { not: '' } },
+          select: { translation: true },
+          take: 800,
+        })
+        pool = [...pool, ...vocab.map((v) => v.translation)]
+      }
+    } catch {
+      // словарь недоступен — дистракторы из эталонов вопросов
+    }
+
     const questions = ordered.map((q) => {
       const rawOptions = Array.isArray(q.options) ? (q.options as string[]) : null
+      const ensured =
+        q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING'
+          ? ensureFourOptions(q.correctAnswer, rawOptions ?? [], pool)
+          : null
+      const finalOptions = ensured ?? rawOptions
       const options =
-        rawOptions && rawOptions.length > 1 && (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING')
-          ? shuffle(rawOptions)
-          : rawOptions
+        finalOptions && finalOptions.length > 1 && (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING')
+          ? shuffle(finalOptions)
+          : finalOptions
       return {
         id: q.id,
         type: q.type,

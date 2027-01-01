@@ -3234,9 +3234,9 @@ function GalinkiBlockBody({
       return { ...gb, words: gb.words.filter((w) => w.id !== id) } as LessonBlock
     })
 
-  // Цель тренажёра: свободный / время / баллы (тренажёры с целью гейтят «Дальше»)
+  // Цель тренажёра: свободный / уровни / время / баллы (тренажёры с целью гейтят «Дальше»)
   const goal = block.goal ?? ''
-  const setGoal = (g: '' | 'time' | 'points') =>
+  const setGoal = (g: '' | 'time' | 'points' | 'levels') =>
     onUpdate({ ...block, goal: g, goalMinutes: block.goalMinutes ?? 5, goalPoints: block.goalPoints ?? 30 })
 
   return (
@@ -3253,7 +3253,7 @@ function GalinkiBlockBody({
         />
       </div>
 
-      {/* Цель тренажёра-задания: без цели — свободная тренировка; время/баллы —
+      {/* Цель тренажёра-задания: без цели — свободная тренировка; уровни/время/баллы —
           «Дальше» в уроке загорается, только когда цель достигнута. Ставьте один
           тренажёр в начало юнита и один в конец — они связаны: проблемные слова
           (ошибки/мало баллов) во втором показываются чаще. */}
@@ -3266,6 +3266,13 @@ function GalinkiBlockBody({
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${goal === '' ? 'bg-white text-gray-800 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
           >
             Без цели
+          </button>
+          <button
+            type="button"
+            onClick={() => setGoal('levels')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${goal === 'levels' ? 'bg-white text-teal-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}
+          >
+            🎯 На уровни
           </button>
           <button
             type="button"
@@ -3282,6 +3289,13 @@ function GalinkiBlockBody({
             ⚡ На баллы
           </button>
         </div>
+        {goal === 'levels' && (
+          <p className="mt-2.5 text-xs font-semibold leading-snug text-gray-500">
+            Тренировка заканчивается, когда слова доходят до 2-го уровня мастерства: у 10 слов,
+            а если в тренажёре меньше 10 — у всех. Ниже 2-го уровня слово возвращается часто,
+            после — редко: заучивать одни и те же вопросы до посинения не придётся.
+          </p>
+        )}
         {goal === 'time' && (
           <div className="mt-2.5 flex items-center gap-2">
             <label className="text-xs font-bold text-gray-500" htmlFor={`galinki-min-${block.id}`}>
@@ -4746,34 +4760,36 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
       {/* ── Шапка: бренд + режимы + схема/вопросы + «Сохранить» ── */}
       <header className="sticky top-0 z-30 border-b border-[#EFECE6] bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <button type="button" onClick={tryExit} className="flex items-center gap-2.5 text-left" title="Вернуться к юниту">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#00B49D] to-emerald-600 text-lg font-extrabold text-white shadow-sm">
+          <button type="button" onClick={tryExit} className="flex min-w-0 items-center gap-2.5 text-left" title="Вернуться к юниту">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#00B49D] to-emerald-600 text-lg font-extrabold text-white shadow-sm">
               🐔
             </div>
-            <div>
-              <div className="text-sm font-extrabold leading-tight text-gray-900">{unit.title}</div>
-              <div className="text-[11px] font-medium text-gray-400">Конструктор юнитов • Notion-style • {dirty ? 'есть несохранённое' : 'сохранено'}</div>
+            <div className="min-w-0">
+              <div className="max-w-[46vw] truncate text-sm font-extrabold leading-tight text-gray-900 sm:max-w-none">{unit.title}</div>
+              <div className="hidden text-[11px] font-medium text-gray-400 sm:block">Конструктор юнитов • Notion-style • {dirty ? 'есть несохранённое' : 'сохранено'}</div>
             </div>
           </button>
 
-          <div className="inline-flex rounded-full border border-[#EFECE6] bg-[#FAF6EC] p-1">
+          <div className="inline-flex max-w-full rounded-full border border-[#EFECE6] bg-[#FAF6EC] p-1">
             <button
               type="button"
               onClick={() => setMode('editor')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition-all ${mode === 'editor' ? 'bg-[#00B49D] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] font-bold transition-all sm:px-4 sm:text-xs ${mode === 'editor' ? 'bg-[#00B49D] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
             >
-              ✏️ Редактор юнита
+              ✏️ <span className="hidden xs:inline sm:inline">Редактор юнита</span>
+              <span className="xs:hidden sm:hidden">Редактор</span>
             </button>
             <button
               type="button"
               onClick={() => setMode('student')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition-all ${mode === 'student' ? 'bg-[#F97316] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-[11px] font-bold transition-all sm:px-4 sm:text-xs ${mode === 'student' ? 'bg-[#F97316] text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}
             >
-              ▶ Режим ученика (Preview)
+              ▶ <span className="hidden xs:inline sm:inline">Режим ученика (Preview)</span>
+              <span className="xs:hidden sm:hidden">Ученик</span>
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={tryExit}

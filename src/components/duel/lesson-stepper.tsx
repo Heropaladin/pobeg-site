@@ -1547,13 +1547,16 @@ function loadProgress(unitId: string, signature: string, total: number): { compl
       const done = (data.completed ?? []).filter((i) => Number.isInteger(i) && i >= 0 && i < total)
       // Сохранённая позиция точнее «первого непройденного»: возвращаемся на тот
       // шаг, который пользователь смотрел перед уходом (в т.ч. из редактора).
-      // Старые записи без current — прежнее поведение (первый непройденный,
-      // полностью пройденный урок открывается на финальном экране).
+      // НО: ПОЛНОСТЬЮ пройденный урок при возврате открываем с ПЕРВОГО шага —
+      // финальный экран «Урок пройден» показывается только сразу после завершения
+      // урока в этой же сессии. Раньше выход из редактора юнита («Вернуться к
+      // обучению») швырял на «спасибо за урок», хотя учитель смотрел обычный шаг.
       if (Number.isInteger(data.current) && (data.current as number) >= 0 && (data.current as number) <= total) {
-        return { completed: done, current: data.current as number }
+        const cur = data.current as number
+        return { completed: done, current: cur >= total ? 0 : cur }
       }
       const firstUn = Array.from({ length: total }, (_, i) => i).find((i) => !done.includes(i))
-      return { completed: done, current: firstUn === undefined ? total : firstUn }
+      return { completed: done, current: firstUn === undefined ? 0 : firstUn }
     }
   } catch {
     // повреждённый прогресс — начинаем с начала
@@ -2754,6 +2757,15 @@ export function LessonStepper({
     quizResultsRef.current = quizResults
   }, [quizResults])
 
+  // ── Счётчик живых ответов в заданиях шагов (диктанты, вводы, сборки, тесты,
+  // пары, произношение): раньше учитывались только QUIZ/VOCAB_TEST-шаги, и урок,
+  // целиком состоящий из диктантов, заканчивался со сводкой 0/0/0% (жалоба игрока).
+  // Ref — чтобы не перерисовывать урок на каждый ответ.
+  const attemptTallyRef = useRef({ correct: 0, wrong: 0 })
+  const handleLessonAnswer = useCallback((correct: boolean) => {
+    attemptTallyRef.current[correct ? 'correct' : 'wrong'] += 1
+  }, [])
+
   // ── Детальный прогресс урока на сервере (перезагрузка не сбрасывает задания) ──
   // Сервер — источник правды: грузим ДО рендера урока, чтобы шаги восстановились
   // сразу в правильном состоянии (решённые задания, очередь штрафных, страница).
@@ -2902,6 +2914,9 @@ export function LessonStepper({
           runCorrect += r.correct
           runWrong += Math.max(0, r.total - r.correct)
         }
+        // + живые ответы заданий блочных шагов (диктант, ввод, сборка, пары…)
+        runCorrect += attemptTallyRef.current.correct
+        runWrong += attemptTallyRef.current.wrong
         void api
           .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong })
           .then((att) => {
@@ -3333,6 +3348,8 @@ export function LessonStepper({
                   }}
                   // Ответы в тренажёрах «ГалИНКИ»: сводка на экране завершения юнита
                   onTrainerAnswer={handleTrainerAnswer}
+                  // Живые ответы заданий шага: правильные/ошибки идут в статистику попытки
+                  onAnswer={handleLessonAnswer}
                   onComplete={() => {
                     markCompleted(current)
                     window.scrollTo({ top: 0, behavior: 'smooth' })

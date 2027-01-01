@@ -4,6 +4,8 @@ import { db } from '@/lib/db'
 import { requireContentGod } from '@/lib/server/god'
 import { recordUnitTombstone } from '@/lib/server/content-tombstone'
 import { unitLessonSteps } from '@/lib/lesson-content'
+import { ensureFourOptions } from '@/lib/distractors'
+import { langFromSpeechLang } from '@/lib/langs'
 
 // Соседи юнита по курсу (для кнопки «Следующий юнит» на экране завершения урока)
 async function unitNeighbors(unitId: string, courseId: string): Promise<{ prevUnitId: string | null; nextUnitId: string | null }> {
@@ -32,6 +34,31 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   })
   if (!unit) return NextResponse.json({ error: 'Юнит не найден' }, { status: 404 })
 
+  // ── Умные дистракторы для вопросов с выбором варианта (см. src/lib/distractors.ts):
+  // вопросов с 3 слабыми вариантами («яблоко» против «дедушке было 90») много —
+  // добираем до 4 похожих прямо на выдаче, чтобы урок и практика всегда давали
+  // варианты, между которыми нужно подумать. Данные в БД не трогаем.
+  const langCode = langFromSpeechLang(unit.course.speechLang)
+  let distractorPool: string[] = unit.questions.map((q) => q.correctAnswer)
+  try {
+    if (langCode) {
+      const vocab = await db.vocabulary.findMany({
+        where: { language: langCode, translation: { not: '' } },
+        select: { translation: true },
+        take: 800,
+      })
+      distractorPool = [...distractorPool, ...vocab.map((v) => v.translation)]
+    }
+  } catch {
+    // словарь недоступен — дистракторы собираются из эталонов вопросов юнита
+  }
+  const questions = unit.questions.map((q) => {
+    if (q.type !== 'MULTIPLE_CHOICE' && q.type !== 'LISTENING') return q
+    const rawOptions = Array.isArray(q.options) ? (q.options as string[]) : []
+    const ensured = ensureFourOptions(q.correctAnswer, rawOptions, distractorPool)
+    return ensured ? { ...q, options: ensured } : q
+  })
+
   // Шаги урока: блочный контент → шаги из БД → авто-сборка из материалов
   // (та же функция, что и в серверной валидации «Завершить урок»)
   const contentUsable = Boolean(
@@ -50,7 +77,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   // Редактор по этому флагу материализует их при первом открытии — иначе создание
   // первого шага «прятало» бы весь авто-урок (в базе появился бы 1 шаг вместо 7).
   const stepsAreFallback = !contentUsable && unit.steps.length === 0
-  return NextResponse.json({ unit: { ...unit, steps, ...neighbors }, stepsAreFallback })
+  return NextResponse.json({ unit: { ...unit, questions, steps, ...neighbors }, stepsAreFallback })
 }
 
 // ─── Настройка практики юнита (учитель): лимит всего и по типам вопросов ──────

@@ -13,11 +13,12 @@ import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { api, type UnitPracticeConfigDto } from '@/lib/api'
+import { langFromSpeechLang } from '@/lib/langs'
 import { playQuestionAudio } from '@/lib/question-audio'
 import { usePlayer } from '@/lib/player'
 import { TOPIC_ICONS, TOPIC_LABELS, TYPE_LABELS, type QuestionItem, type QuestionTopic, type QuestionType, type UnitPracticeConfig } from '@/lib/types'
 import { useToast } from '@/hooks/use-toast'
-import { ChevronDown, ChevronUp, Image as ImageIcon, Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
+import { BookUp, ChevronDown, ChevronUp, Image as ImageIcon, Loader2, Music, Pencil, Plus, Trash2, Volume2, X } from 'lucide-react'
 
 const QUESTION_TYPES: QuestionType[] = ['MULTIPLE_CHOICE', 'TEXT_INPUT', 'LISTENING']
 const QUESTION_TOPICS: QuestionTopic[] = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION', 'READING']
@@ -55,6 +56,55 @@ const parseOptions = (raw: string) =>
     .split('\n')
     .map((o) => o.trim())
     .filter(Boolean)
+
+// ─── «Это слово, а не вопрос» ─────────────────────────────────────────────────────
+// Запрос учителя: целые предложения (задания к юниту) живут во вкладке «Вопросы»,
+// а СЛОВА (в том числе из двух частей — фразовые глаголы «look after» считаются
+// ОДНИМ словом) — в словаре. Вопросы-«слова» в банке предлагается перенести в
+// словарь юнита одной кнопкой.
+const WORD_QUESTION_RE = /^(как|что|где|когда|почему|зачем|кто|выбер|выбрать|встав|постав|переведи|перевести|скажи|напиши|заполн|соедин|прослушай|дедушка|бабушка)\b/i
+
+/** Похоже на пару «слово — перевод», а не на вопрос-задание */
+function looksLikeWordPair(prompt: string, correctAnswer: string): boolean {
+  const p = prompt.trim()
+  const a = correctAnswer.trim()
+  if (!p || !a) return false
+  if (p.includes('?') || p.includes('¿')) return false
+  // вопросительное/повелительное начало — это задание
+  if (WORD_QUESTION_RE.test(p)) return false
+  // числа/даты — осмысленное задание («дедушке было 90»), не слово
+  if (/\d/.test(p) || /\d/.test(a)) return false
+  // знаки предложения — предложение
+  if (/[.!?…;]/.test(p) || /[.!?…;]/.test(a)) return false
+  // до 3 слов с каждой стороны: «look after» — одно слово, «How are you?» уже нет
+  const words = (s: string) => s.split(/\s+/).filter(Boolean).length
+  return words(p) <= 3 && words(a) <= 3
+}
+
+const CYR_RE = /[\p{Script=Cyrillic}]/u
+const LATIN_RE = /[\p{Script=Latin}]/u
+const JP_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u
+
+/**
+ * Какая сторона — изучаемое слово, какая — перевод: по письменности и языку курса.
+ * en/es/de/fr — латиница-слово + кириллица-перевод; ru — наоборот; ja — иероглифы/кана-слово.
+ * Фолбэк: эталон = слово, промпт = перевод.
+ */
+function pickTermAndTranslation(prompt: string, correctAnswer: string, langCode: string): { term: string; translation: string } {
+  const p = prompt.trim()
+  const a = correctAnswer.trim()
+  if (langCode === 'ja') {
+    if (JP_RE.test(p) && !JP_RE.test(a)) return { term: p, translation: a }
+    if (JP_RE.test(a) && !JP_RE.test(p)) return { term: a, translation: p }
+  } else if (langCode === 'ru') {
+    if (CYR_RE.test(p) && !CYR_RE.test(a)) return { term: p, translation: a }
+    if (CYR_RE.test(a) && !CYR_RE.test(p)) return { term: a, translation: p }
+  } else {
+    if (LATIN_RE.test(p) && !LATIN_RE.test(a)) return { term: p, translation: a }
+    if (LATIN_RE.test(a) && !LATIN_RE.test(p)) return { term: a, translation: p }
+  }
+  return { term: a, translation: p }
+}
 
 // Общие поля формы вопроса (тип, тема, текст, варианты, эталон, пояснение, картинка).
 // Используется и при добавлении, и при правке существующего вопроса.
@@ -483,6 +533,24 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
   const [editQId, setEditQId] = useState<string | null>(null)
   const [qEditForm, setQEditForm] = useState<QuestionFormState>(EMPTY_Q_FORM)
 
+  // ── Вопросы-«слова»: предложение перенести в словарь юнита (запрос учителя —
+  // слова не должны лежать в банке вопросов) ──
+  const langCode = langFromSpeechLang(speechLang)
+  const wordLike = questions.filter((q) => looksLikeWordPair(q.prompt, q.correctAnswer))
+  const moveToDictionary = (list: QuestionItem[]) =>
+    void run(async () => {
+      let moved = 0
+      for (const q of list) {
+        const { term, translation } = pickTermAndTranslation(q.prompt, q.correctAnswer, langCode)
+        if (!term.trim()) continue
+        await api.addWords(unitId, [{ term, translation, kind: term.split(/\s+/).filter(Boolean).length > 2 ? 'PHRASE' : 'WORD' }])
+        await api.deleteQuestion(q.id)
+        moved += 1
+      }
+      if (moved === 0) throw new Error('Не удалось определить слово ни в одном вопросе')
+      return moved
+    }, `Перенесено в словарь: ${list.length} ${list.length === 1 ? 'запись' : 'записей'} · вопрос(ы) удалены из банка`)
+
   const validateForm = (form: QuestionFormState, opts: { audioUrl?: string }): string | null => {
     if (!form.prompt.trim() || !form.correctAnswer.trim()) return 'Для вопроса нужны текст и правильный ответ'
     const isChoice = form.type === 'MULTIPLE_CHOICE' || form.type === 'LISTENING'
@@ -575,8 +643,27 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
     <div className="space-y-3">
       <p className="rounded-2xl bg-teal-50/70 px-4 py-2.5 text-xs font-semibold text-teal-800">
         Вопросы из банка используются практикой и дуэлями. Тест-блоки в страницах урока — отдельные; при желании их
-        вопросы можно продублировать сюда.
+        вопросы можно продублировать сюда. Слова и фразы (даже из двух частей — «look after» считается одним словом)
+        должны жить в «Словаре», а не здесь.
       </p>
+
+      {/* ── Вопросы-«слова»: перенести в словарь одним кликом ── */}
+      {wordLike.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+          <p className="min-w-0 flex-1 text-xs font-semibold text-amber-900">
+            📖 Похоже на слова, а не вопросы: <b>{wordLike.length}</b> ({wordLike.slice(0, 4).map((q) => `«${q.prompt}»`).join(', ')}
+            {wordLike.length > 4 ? '…' : ''}). Перенесите их в словарь юнита — вопрос из банка удалится.
+          </p>
+          <Button
+            onClick={() => moveToDictionary(wordLike)}
+            disabled={busy}
+            className="h-9 shrink-0 rounded-full bg-amber-400 px-4 text-xs font-black text-amber-950 hover:bg-amber-300"
+          >
+            {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <BookUp className="mr-1 h-4 w-4" />}
+            Перенести все в словарь ({wordLike.length})
+          </Button>
+        </div>
+      )}
 
       {/* ── Настройка практики юнита: лимиты вопросов (сворачиваемая карточка) ── */}
       <UnitPracticeLimitsCard unitId={unitId} config={practiceConfig} onChanged={onChanged} />
@@ -686,6 +773,17 @@ export function QuestionBankEditor({ unitId, questions, speechLang, practiceConf
               >
                 <Pencil className="h-4 w-4" />
               </button>
+              {looksLikeWordPair(q.prompt, q.correctAnswer) && (
+                <button
+                  onClick={() => moveToDictionary([q])}
+                  disabled={busy}
+                  aria-label="Перенести в словарь юнита"
+                  title="Похоже на слово — перенести в словарь юнита (вопрос из банка удалится)"
+                  className="shrink-0 rounded-full bg-amber-100 p-2 text-amber-700 hover:bg-amber-200 disabled:opacity-40"
+                >
+                  <BookUp className="h-4 w-4" />
+                </button>
+              )}
               <button
                 onClick={() => void run(() => api.deleteQuestion(q.id), 'Вопрос удалён')}
                 aria-label="Удалить вопрос"

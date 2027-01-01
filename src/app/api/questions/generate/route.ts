@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { ensureFourOptions } from '@/lib/distractors'
+import { langFromSpeechLang } from '@/lib/langs'
 
 const TOPICS = ['VOCABULARY', 'GRAMMAR', 'LISTENING', 'TRANSLATION', 'READING'] as const
 
@@ -215,6 +217,31 @@ export async function POST(req: NextRequest) {
     const finalShuffled = playerId ? finalIds : shuffle(finalIds)
     const picked = await db.question.findMany({ where: { id: { in: finalShuffled } } })
     const byId = new Map(picked.map((q) => [q.id, q]))
+
+    // ── Пул для УМНЫХ ДИСТРАКТОРОВ (см. src/lib/distractors.ts): вопросы с 3
+    // слабыми вариантами («яблоко» против «90») добираются до 4 похожих.
+    // Источники: эталоны других вопросов этих юнитов + переводы словаря языка курса.
+    const allPickedOptions = [...picked]
+    const langCode = langFromSpeechLang(course.speechLang)
+    let vocabTranslations: string[] = []
+    try {
+      if (langCode) {
+        const vocab = await db.vocabulary.findMany({
+          where: { language: langCode, translation: { not: '' } },
+          select: { translation: true },
+          take: 800,
+        })
+        vocabTranslations = vocab.map((v) => v.translation)
+      }
+    } catch {
+      // словарь недоступен — дистракторы собираются из эталонов других вопросов
+    }
+    const distractorPool = [
+      ...picked.map((q) => q.correctAnswer),
+      ...allPickedOptions.flatMap((q) => (Array.isArray(q.options) ? (q.options as string[]) : [])),
+      ...vocabTranslations,
+    ]
+
     const questions: Picked[] = finalShuffled
       .map((id) => byId.get(id))
       .filter((q): q is NonNullable<typeof q> => Boolean(q))
@@ -222,10 +249,17 @@ export async function POST(req: NextRequest) {
         // Перемешиваем варианты ответа: правильный ответ не должен всегда стоять в слоте A.
         // Сравнение ответов идёт по значению (текст варианта), поэтому порядок безопасно менять.
         const rawOptions = Array.isArray(q.options) ? (q.options as string[]) : null
+        // Доусиление до 4 похожих вариантов: вопросов с «3 вариантом-яблоком»
+        // много и в других юнитах (репорт игрока) — чиним на выдаче, без правки данных
+        const ensured =
+          q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING'
+            ? ensureFourOptions(q.correctAnswer, rawOptions ?? [], distractorPool)
+            : null
+        const finalOptions = ensured ?? rawOptions
         const options =
-          rawOptions && rawOptions.length > 1 && (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING')
-            ? shuffle(rawOptions)
-            : rawOptions
+          finalOptions && finalOptions.length > 1 && (q.type === 'MULTIPLE_CHOICE' || q.type === 'LISTENING')
+            ? shuffle(finalOptions)
+            : finalOptions
         return {
           id: q.id,
           type: q.type,

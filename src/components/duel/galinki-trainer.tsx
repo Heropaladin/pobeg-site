@@ -205,9 +205,12 @@ export interface GalinkiInlineSource {
   pool?: { id: string; translation: string }[]
 }
 
-/** Цель тренажёра-задания: тренироваться либо value минут, либо набрать value баллов */
+/** Цель тренажёра-задания: 'levels' — довести слова до 2-го уровня (по умолчанию),
+ *  тренироваться value минут или набрать value баллов.
+ *  Для 'levels': target считается внутри тренажёра — минимум из 10 и числа слов:
+ *  10+ слов — 2-й уровень у 10 из них; слов меньше 10 — у ВСЕХ слов юнита. */
 export interface GalinkiGoal {
-  kind: 'time' | 'points'
+  kind: 'time' | 'points' | 'levels'
   value: number
 }
 
@@ -237,10 +240,12 @@ export function GalinkiTrainer({
   /** Верно отвеченное слово — стрик «работы над ошибками» +1 */
   onCorrectWord?: (word: string) => void
   /**
-   * Цель тренажёра-задания (блок юнита с goal): набрать value баллов (по скорости
-   * ответа) или провести в тренировке value минут (без учёта паузы). Пока цель
-   * не достигнута, слова циклически возвращаются; по достижении — банер «цель
-   * достигнута», тренироваться можно и дальше.
+   * Цель тренажёра-задания (блок юнита с goal): 'levels' — довести слова до 2-го
+   * уровня мастерства (у 10 слов; если в блоке меньше — у всех, запрос игрока:
+   * «не нужно до посинения одни и те же вопросы заучивать»), набрать value баллов
+   * (по скорости ответа) или провести в тренировке value минут (без учёта паузы).
+   * Пока цель не достигнута, слова циклически возвращаются; по достижении —
+   * банер «цель достигнута», тренироваться можно и дальше.
    */
   goal?: GalinkiGoal | null
   /** Слова, которые нужно показывать чаще (проблемные из связанного тренажёра юнита):
@@ -418,10 +423,21 @@ export function GalinkiTrainer({
   const onGoalReachedRef = useRef(onGoalReached)
   onGoalReachedRef.current = onGoalReached
   const goalReachedRef = useRef(false)
+  // ── Цель «уровни»: сколько слов уже на 2-м уровне+ (или в «Повторении») ──
+  // items обновляются оптимистично после каждого ответа (applySrs) — счётчик
+  // растёт по ходу тренировки. Цель: минимум из 10 и числа слов (меньше 10 слов —
+  // довести до 2-го уровня все).
+  const level2Count = useMemo(
+    () => items.filter((i) => i.masteryLevel >= 2 || i.srsInterval >= 86_400).length,
+    [items],
+  )
+  const levelTarget = Math.min(10, Math.max(1, items.length))
   const goalReached = goal
     ? goal.kind === 'points'
       ? sessionPoints >= goal.value
-      : activeMs >= goal.value * 60_000
+      : goal.kind === 'time'
+        ? activeMs >= goal.value * 60_000
+        : items.length > 0 && level2Count >= levelTarget
     : false
   useEffect(() => {
     if (goal && goalReached && !goalReachedRef.current) {
@@ -845,7 +861,9 @@ export function GalinkiTrainer({
               <CheckCircle2 className="h-4 w-4" aria-hidden />
               {goal.kind === 'points'
                 ? `Цель достигнута: ${sessionPoints} из ${goal.value} баллов`
-                : `Цель достигнута: ${mmss(activeMs)} из ${goal.value} мин`}
+                : goal.kind === 'time'
+                  ? `Цель достигнута: ${mmss(activeMs)} из ${goal.value} мин`
+                  : `Цель достигнута: 2-й уровень у ${level2Count} из ${levelTarget} слов`}
               — можно идти дальше
             </span>
           ) : (
@@ -856,7 +874,15 @@ export function GalinkiTrainer({
                   style={{
                     width: `${Math.min(
                       100,
-                      Math.round(((goal.kind === 'points' ? sessionPoints : activeMs / 60_000) / goal.value) * 100),
+                      Math.round(
+                        ((goal.kind === 'points'
+                          ? sessionPoints
+                          : goal.kind === 'time'
+                            ? activeMs / 60_000
+                            : level2Count) /
+                          (goal.kind === 'levels' ? levelTarget : goal.value)) *
+                          100,
+                      ),
                     )}%`,
                   }}
                 />
@@ -864,7 +890,9 @@ export function GalinkiTrainer({
               <span className="text-[10px] font-bold text-gray-400">
                 {goal.kind === 'points'
                   ? `Цель: ${goal.value} баллов · набрано ${sessionPoints}`
-                  : `Цель: ${goal.value} мин · ${mmss(activeMs)}`}
+                  : goal.kind === 'time'
+                    ? `Цель: ${goal.value} мин · ${mmss(activeMs)}`
+                    : `Цель: 2-й уровень у ${levelTarget} ${levelTarget === 1 ? 'слова' : 'слов'} · на 2-м уровне ${level2Count}`}
               </span>
             </>
           )}

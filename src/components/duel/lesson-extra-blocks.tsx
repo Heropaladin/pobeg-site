@@ -55,7 +55,9 @@ export function GalinkiBlockView({
       ? { kind: 'time', value: block.goalMinutes ?? 5 }
       : block.goal === 'points'
         ? { kind: 'points', value: block.goalPoints ?? 30 }
-        : null
+        : block.goal === 'levels'
+          ? { kind: 'levels', value: 0 } // цель считается в тренажёре: 2-й уровень у 10 слов (или у всех, если их меньше)
+          : null
   const isGoalTrainer = goal !== null
 
   // Слова блока → карточки тренажёра (выводим из данных, без эффекта/state).
@@ -127,7 +129,13 @@ export function GalinkiBlockView({
           <div className="truncate text-sm font-black text-amber-900">{block.title.trim() || 'Тренажёр «ГалИНКИ»'}</div>
           <div className="text-[11px] font-semibold text-amber-700/70">
             {inline.items.length} слов · SRS с таймером
-            {goal ? (goal.kind === 'points' ? ` · цель: ${goal.value} баллов` : ` · цель: ${goal.value} мин`) : ''}
+            {goal
+              ? goal.kind === 'points'
+                ? ` · цель: ${goal.value} баллов`
+                : goal.kind === 'time'
+                  ? ` · цель: ${goal.value} мин`
+                  : ' · цель: 2-й уровень у слов'
+              : ''}
           </div>
         </div>
         <BookOpenCheck className="h-4 w-4 shrink-0 text-amber-600/60" aria-hidden />

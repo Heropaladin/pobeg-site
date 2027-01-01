@@ -6,6 +6,12 @@ import { db } from '@/lib/db'
 //   • карточки колоды со словами и SRS-параметрами (уезжают в IndexedDB);
 //   • пул переводов ТОГО ЖЕ языка для дистракторов (правило безопасности:
 //     в японском тесте не должно быть испанских слов — фильтруем на сервере).
+//
+// ЯЗЫК ОЗВУЧКИ И ПУЛА — ЯЗЫК СЛОВ КОЛОДЫ, а не ярлык колоды: ученик мог создать
+// колоду с дефолтным «es» и добавить туда английские слова юнита — тогда тренажёр
+// читал английские слова испанским голосом (быстро и неразборчиво, репорт игрока).
+// Считаем язык фактических слов и отдаём его в deck.language: клиент озвучивает
+// speechLangFor(language), пул дистракторов тоже собирается по этому языку.
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const playerId = req.nextUrl.searchParams.get('playerId')?.trim()
@@ -36,21 +42,41 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
             transcription: true,
             audioUrl: true,
             imageUrl: true,
+            language: true,
           },
         },
       },
     })
 
-    // Пул дистракторов: слова того же языка с переводом. Без лимита — словарь
-    // языка на сотни слов, JSON лёгкий (id, перевод), зато дистракторы всегда живые.
+    // ── Фактический язык слов колоды: самый частый language среди слов ──
+    // Слова без языка ('') в голосовании не участвуют; пустой результат —
+    // остаётся ярлык колоды (старое поведение).
+    const langTally = new Map<string, number>()
+    for (const it of items) {
+      const l = (it.vocabulary.language ?? '').trim()
+      if (!l) continue
+      langTally.set(l, (langTally.get(l) ?? 0) + 1)
+    }
+    let effective = deck.language.trim()
+    let best = 0
+    for (const [l, n] of langTally) {
+      if (n > best) {
+        best = n
+        effective = l
+      }
+    }
+
+    // Пул дистракторов: слова того же языка, что и СЛОВА КОЛОДЫ, с переводом.
+    // Без лимита — словарь языка на сотни слов, JSON лёгкий (id, перевод),
+    // зато дистракторы всегда живые.
     const pool = await db.vocabulary.findMany({
-      where: { language: deck.language, translation: { not: '' } },
+      where: { language: effective, translation: { not: '' } },
       select: { id: true, translation: true },
       orderBy: { createdAt: 'asc' },
     })
 
     return NextResponse.json({
-      deck,
+      deck: { ...deck, language: effective },
       items: items.map((it) => ({
         id: it.id,
         masteryLevel: it.masteryLevel,

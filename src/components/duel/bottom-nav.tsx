@@ -126,7 +126,7 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
   return (
     <nav
       aria-label="Основная навигация"
-      className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
+      className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white pb-[env(safe-area-inset-bottom)]"
     >
       <div className="mx-auto flex max-w-3xl items-stretch px-0.5 sm:px-1">
         {/* Свайп-зона: обычные кнопки (листается, если значки не влезли) */}

@@ -2733,6 +2733,7 @@ export function LessonContentView({
   progress,
   unitMeta,
   onTrainerAnswer,
+  onAnswer,
 }: {
   blocks: LessonBlock[]
   speechLang: string
@@ -2745,7 +2746,13 @@ export function LessonContentView({
   unitMeta?: { id: string; title: string }
   /** Ответ в тренажёре «ГалИНКИ» — для сводки тренажёров в конце юнита */
   onTrainerAnswer?: (block: { id: string; title: string }, correct: boolean) => void
+  /** Живой ответ ученика в задании шага (диктант, ввод, сборка, тест, пары):
+   *  true — верный ответ, false — ошибка. Восстановленные с сервера решённые
+   *  задания НЕ считаются — только ответы, данные в этой сессии. Статистика
+   *  попытки юнита собирается из этих событий. */
+  onAnswer?: (correct: boolean) => void
 }) {
+  const onAnswerRef = useSyncedRef(onAnswer)
   const addWordMistake = usePlayer((s) => s.addWordMistake)
   const markWordCorrect = usePlayer((s) => s.markWordCorrect)
   const addQuizMistake = usePlayer((s) => s.addQuizMistake)
@@ -2881,6 +2888,9 @@ export function LessonContentView({
   const handleWrong = useCallback(
     (block: LessonBlock, failedQuestionId?: string, yourAnswer?: string) => {
       onWrong?.()
+      // Ошибка идёт и в статистику попытки юнита (правильно/неправильно/%) —
+      // иначе урок из диктантов/вводов заканчивался с нулями в сводке
+      onAnswerRef.current?.(false)
       // ── «Работа над ошибками»: ошибка задания юнита попадает в список сразу.
       // Дедуп на стороне store: 10 одинаковых ошибок — одна запись со счётчиком.
       // Запись висит, пока ученик не ответит верно 3 раза подряд — тогда она
@@ -2984,6 +2994,10 @@ export function LessonContentView({
                 .map((q) => q.id),
             )}
             onQuestionSolved={(qId) => {
+              // Считаем ТОЛЬКО живой верный ответ: onQuestionSolved не может
+              // сработать по уже решённому вопросу (карточка заблокирована),
+              // так что дублирования при возврате к шагу не бывает
+              onAnswerRef.current?.(true)
               setTaskDone((prev) => ({ ...prev, [qId]: true }))
               // Верный ответ — стрик «работы над ошибками» +1 (3 подряд → вопрос исправлен)
               const q = [...(block as QuizLessonBlock).questions, ...(block as QuizLessonBlock).penaltyQuestions].find((x) => x.id === qId)
@@ -3011,6 +3025,8 @@ export function LessonContentView({
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
             onSolvedChange={(value) => {
+              // Живое решение сборки (не восстановленное с сервера) — в статистику
+              if (value && !taskDone[block.id]) onAnswerRef.current?.(true)
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
               // Слово собрано верно — стрик «работы над ошибками» +1
               if (value && (block as WordAssemblyBlock).word.trim()) markWordCorrect((block as WordAssemblyBlock).word)
@@ -3027,6 +3043,8 @@ export function LessonContentView({
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
             onSolvedChange={(value) => {
+              // Живое решение ввода — в статистику попытки
+              if (value && !taskDone[block.id]) onAnswerRef.current?.(true)
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
               // Слово введено верно — стрик «работы над ошибками» +1
               if (value && (block as TypingBlock).word.trim()) markWordCorrect((block as TypingBlock).word)
@@ -3043,6 +3061,8 @@ export function LessonContentView({
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
             onSolvedChange={(value) => {
+              // Живое решение диктанта — в статистику попытки
+              if (value && !taskDone[block.id]) onAnswerRef.current?.(true)
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
             }}
             onWrong={() => handleWrong(block)}
@@ -3055,6 +3075,8 @@ export function LessonContentView({
             block={block as MatchingBlock}
             initialSolved={Boolean(taskDone[block.id])}
             onSolvedChange={(value) => {
+              // Все пары соединены в этой сессии — в статистику попытки
+              if (value && !taskDone[block.id]) onAnswerRef.current?.(true)
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
             }}
             onWrong={() => handleWrong(block)}
@@ -3068,6 +3090,8 @@ export function LessonContentView({
             rate={speechRate}
             initialSolved={Boolean(taskDone[block.id])}
             onSolvedChange={(value) => {
+              // Произнесено в этой сессии — в статистику попытки
+              if (value && !taskDone[block.id]) onAnswerRef.current?.(true)
               setTaskDone((prev) => (prev[block.id] === value ? prev : { ...prev, [block.id]: value }))
             }}
           />
@@ -3235,6 +3259,8 @@ export function StepBlocksView(props: {
   unitMeta?: { id: string; title: string }
   /** Ответ в тренажёре «ГалИНКИ» — для сводки тренажёров в конце юнита */
   onTrainerAnswer?: (block: { id: string; title: string }, correct: boolean) => void
+  /** Живой ответ ученика в задании шага — для статистики попытки юнита */
+  onAnswer?: (correct: boolean) => void
 }) {
   const isGemini =
     Boolean(props.body) &&
@@ -3253,6 +3279,7 @@ export function StepBlocksView(props: {
         progress={props.progress}
         unitMeta={props.unitMeta}
         onTrainerAnswer={props.onTrainerAnswer}
+        onAnswer={props.onAnswer}
       />
     )
   }

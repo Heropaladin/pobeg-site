@@ -382,7 +382,10 @@ export default function App() {
 
   return (
     <div className="app-shell-bg flex min-h-screen flex-col">
-      <main className={`flex-1 ${hideNav ? 'pb-4' : 'pb-24'} pt-5`}>
+      {/* pb-32: контент обязан прокручиваться ЦЕЛИКОМ выше панели задач —
+          раньше при pb-24 последняя строка страницы («знакомы?» в настройках)
+          навсегда оставалась наполовину видна как «полоса» над/за навбаром */}
+      <main className={`flex-1 ${hideNav ? 'pb-4' : 'pb-32'} pt-5`}>
         {!mounted || !accountReady ? (
           <div className="grid place-items-center py-24 text-teal-500">
             <div className="text-center">

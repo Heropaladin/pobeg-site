@@ -127,7 +127,8 @@ const SYNONYM_TOKEN_RE: [RegExp, string][] = [
 
 function answerNorm(s: string): string {
   let out = s
-    .replace(/[\u200b\u200c\u200d\ufeff]/g, '') // невидимые zero-width символы из копипаста
+    .replace(/[\u200b\u200c\u200d\ufeff\u00ad]/g, '') // невидимые zero-width символы из копипаста
+    .replace(/[\u2018\u2019\u02BC\u00B4\u2032`]/g, "'") // типографские апострофы → клавиатурный
     .trim()
     .toLowerCase()
     .replaceAll('ё', 'е')
@@ -410,16 +411,18 @@ export interface GalinkiWord {
 // SRS-тренажёр с таймером (прогресс хранится локально по id юнита), ошибённые
 // слова уходят в «Работу над ошибками».
 // ЦЕЛЬ (goal): тренажёр-задание в начале/конце юнита — ученик может идти дальше,
-// только когда набрал goalPoints баллов (по скорости ответа) или провёл в
-// тренировке goalMinutes минут. Все тренажёры с целью ОДНОГО юнита связаны:
+// только когда достиг цели: 'levels' — довёл слова до 2-го уровня мастерства
+// (у 10 слов; если в юните меньше 10 — у всех), 'points' — набрал goalPoints
+// баллов (по скорости ответа) или 'time' — провёл в тренировке goalMinutes минут.
+// Все тренажёры с целью ОДНОГО юнита связаны:
 // общий SRS-прогресс слов + проблемные слова (ошибки/малые баллы) показываются
 // чаще (см. src/lib/galinki-goal.ts). '' — свободный тренажёр без цели.
 export interface GalinkiBlock extends BlockBase {
   type: 'galinki'
   title: string
   words: GalinkiWord[]
-  /** Цель тренажёра: '' — свободный (без гейта), 'time' — минуты, 'points' — баллы */
-  goal?: '' | 'time' | 'points'
+  /** Цель тренажёра: '' — свободный (без гейта), 'levels' — 2-й уровень у слов (по умолчанию), 'time' — минуты, 'points' — баллы */
+  goal?: '' | 'time' | 'points' | 'levels'
   /** Минут тренировки для goal='time' (по умолчанию 5) */
   goalMinutes?: number
   /** Баллов набрать для goal='points' (по умолчанию 30) */
@@ -525,7 +528,7 @@ export function interactiveBlockTasks(blocks: LessonBlock[]): InteractiveTaskRef
       // загорается, когда цель набрана (продолжить тренировку можно и дальше).
       // Свободный тренажёр (без цели) гейтом не является.
       const hasWords = b.words.some((w) => w.term.trim() && w.translation.trim())
-      if ((b.goal === 'time' || b.goal === 'points') && hasWords) {
+      if ((b.goal === 'time' || b.goal === 'points' || b.goal === 'levels') && hasWords) {
         out.push({ blockId: b.id, type: 'galinki_goal', penalty: false, taskIds: [b.id] })
       }
     }
@@ -665,7 +668,11 @@ function expandContractions(s: string, sAsHas = false): string {
 /** Нормализация диктанта: регистр/пунктуация/пробелы не важны, сокращения развёрнуты */
 function dictationNorm(s: string, sAsHas = false): string {
   let out = s
-    .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
+    .replace(/[\u200b\u200c\u200d\ufeff\u00ad]/g, '')
+    // Типографские апострофы (’ ‘ ʼ ′ ´) → клавиатурный ': эталон с «I’m»,
+    // набранный телефоном, и ответ с «I'm» должны совпадать (регэкспы
+    // разворота сокращений знают только клавиатурный апостроф)
+    .replace(/[\u2018\u2019\u02BC\u00B4\u2032`]/g, "'")
     .toLowerCase()
     .replaceAll('ё', 'е')
   for (const [re, to] of SYNONYM_TOKEN_RE) out = out.replace(re, to)
@@ -866,9 +873,10 @@ export function createLessonBlock(type: LessonBlockType, variant?: 'standard' | 
     case 'galinki':
       // Слова заполняются редактором сразу при вставке (снимок слов юнита):
       // фабрика не знает юнит — возвращает пустой список, наполнение в редакторе.
-      // Новый блок по умолчанию — тренажёр-задание на 30 баллов (цель правится
-      // в редакторе); goal='' — свободный тренажёр без гейта
-      return { id: newId('blk'), type: 'galinki', title: '', words: [], goal: 'points', goalPoints: 30, goalMinutes: 5 }
+      // Новый блок по умолчанию — тренажёр-задание на 2-й уровень у слов
+      // (запрос игрока: «не нужно до посинения одни и те же вопросы заучивать»).
+      // goal='' — свободный тренажёр без гейта
+      return { id: newId('blk'), type: 'galinki', title: '', words: [], goal: 'levels', goalPoints: 30, goalMinutes: 5 }
     case 'assignment':
       return { id: newId('blk'), type: 'assignment', kind: 'translation', title: '', instructions: '' }
   }
@@ -1126,7 +1134,15 @@ export function normalizeLessonBlock(raw: unknown): LessonBlock | null {
       return { id, type: 'infinite_drill', title: str(b.title, 300), items }
     }
     case 'galinki': {
-      const goal = b.goal === 'time' || b.goal === 'points' ? b.goal : ''
+      // МИГРАЦИЯ цели «30 баллов» (старое значение по умолчанию, вставленное
+      // автоматически) → «2-й уровень у слов»: запрос игрока — в юнитах работает
+      // система уровней, заучивать вопросы до посинения не нужно. Явно настроенный
+      // учителем другой счёт баллов сохраняется как был.
+      const legacyPoints = b.goal === 'points' && (b.goalPoints === undefined || b.goalPoints === 30)
+      let goal: '' | 'time' | 'points' | 'levels' = ''
+      if (b.goal === 'time') goal = 'time'
+      else if (b.goal === 'points') goal = legacyPoints ? 'levels' : 'points'
+      else if (b.goal === 'levels') goal = 'levels'
       const clampInt = (v: unknown, min: number, max: number, fallback: number) => {
         const n = typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : fallback
         return Math.min(max, Math.max(min, n))

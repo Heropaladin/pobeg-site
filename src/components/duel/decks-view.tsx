@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type DeckDto, type DeckItemDto, type VocabularyEntryDto } from '@/lib/api'
-import { COURSE_LANGS, langLabel } from '@/lib/langs'
+import { COURSE_LANGS, langFromSpeechLang, langLabel } from '@/lib/langs'
 import { levelLabel, dueLabel, isReview } from '@/lib/srs'
 import { pluralRu, usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
@@ -254,22 +254,39 @@ function CreateDeckDialog({
   onToast: ReturnType<typeof useToast>['toast']
 }) {
   const [name, setName] = useState('')
-  const [language, setLanguage] = useState('es')
+  // Язык по умолчанию — язык ТЕКУЩЕГО курса ученика, а не жёсткий «es»:
+  // колода «es» с английскими словами юнита озвучивалась испанским голосом
+  // (репорт игрока: «озвучка говорит на испанском английские слова»)
+  const [language, setLanguage] = useState('')
   const [busy, setBusy] = useState(false)
   const profileId = usePlayer((s) => s.profile.id)
 
   useEffect(() => {
-    if (open) {
-      setName('')
-      setLanguage('es')
+    if (!open) return
+    setName('')
+    setLanguage('') // ждём курс — селектор пустым не остаётся: фолбэк ниже
+    let alive = true
+    api
+      .getCourses()
+      .then((res) => {
+        if (!alive) return
+        const first = res.courses[0]
+        setLanguage(langFromSpeechLang(first?.speechLang ?? '') || 'es')
+      })
+      .catch(() => {
+        if (alive) setLanguage('es')
+      })
+    return () => {
+      alive = false
     }
   }, [open])
 
   const create = async () => {
     if (busy) return
+    const lang = language || 'es'
     setBusy(true)
     try {
-      const res = await api.createDeck({ playerId: profileId, name: name.trim(), language })
+      const res = await api.createDeck({ playerId: profileId, name: name.trim(), language: lang })
       onToast({ title: `Колода «${name.trim()}» создана`, description: 'Добавьте в неё слова из словаря.' })
       onOpenChange(false)
       onCreated(res.deck)
@@ -317,6 +334,9 @@ function CreateDeckDialog({
               onChange={(e) => setLanguage(e.target.value)}
               className="h-10 w-full rounded-xl border border-[#EFECE6] bg-white px-3 text-sm font-semibold text-gray-700 outline-none focus:border-[#00B49D]"
             >
+              {!language && (
+                <option value="">Загружаем язык курса…</option>
+              )}
               {COURSE_LANGS.map((l) => (
                 <option key={l.code} value={l.code}>
                   {l.label} ({l.code})
@@ -324,7 +344,7 @@ function CreateDeckDialog({
               ))}
             </select>
             <p className="text-[11px] text-gray-400">
-              Дистракторы в тесте берутся только из слов этого языка — чужие языки не попадут.
+              По умолчанию — язык вашего курса. Озвучка и дистракторы следуют языку слов колоды.
             </p>
           </div>
           <div className="flex justify-end gap-2 pt-1">
