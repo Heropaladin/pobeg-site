@@ -1844,7 +1844,11 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 ·
               </span>
               ✨ Новые: <span className="text-emerald-400">{state.fedToday}</span>
-              <span className="text-slate-400">/{state.newWordsGoal}</span>
+              {state.fedToday > state.newWordsGoal ? (
+                <span className="text-slate-400"> · норма {state.newWordsGoal}</span>
+              ) : (
+                <span className="text-slate-400">/{state.newWordsGoal}</span>
+              )}
             </span>
             {/* Индикатор «бипка за сегодня получена?» — рядом с рационом дня:
                 две ежедневные обязанности видно одним взглядом */}
@@ -2189,7 +2193,6 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-ru"
                 ref={ruRef}
                 value={ru}
-                disabled={rationDone || newWordsDone}
                 onChange={(e) => setRu(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -2209,7 +2212,6 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
                 id="frog-en"
                 ref={enRef}
                 value={en}
-                disabled={rationDone || newWordsDone}
                 onChange={(e) => setEn(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') feed()
@@ -2226,20 +2228,23 @@ export function FrogView({ onExitMenu }: { onExitMenu?: () => void }) {
           <div className="mt-2.5 flex justify-center">
             <Button
               onClick={feed}
-              disabled={rationDone || newWordsDone || !ru.trim() || !en.trim()}
+              disabled={!ru.trim() || !en.trim()}
               className="h-11 w-full bg-amber-400 text-base font-black tracking-wide text-slate-950 shadow-[0_6px_20px_rgba(251,191,36,0.3)] hover:bg-amber-300 disabled:opacity-50 sm:w-64"
             >
               Покормить
             </Button>
           </div>
+          {/* Норма — минимум, а не потолок: после рациона кормить МОЖНО (баг-репорты
+              1 янв: «поле ввода не протыкается» — форма выглядела живой, но после
+              рациона блокировалась, и игрок считал приложение сломанным) */}
           {rationDone && (
             <p className="mt-2 text-center text-xs font-bold text-emerald-300">
-              🍽️ Рацион выполнен — {state.frogName} ждёт прихода Оли. Новая норма откроется после полуночи!
+              🍽️ Рацион выполнен — {state.frogName} ждёт прихода Оли. Покормить ещё можно: каждое слово — +XP и повтор на завтра!
             </p>
           )}
           {!rationDone && newWordsDone && (
             <p className="mt-2 text-center text-xs font-bold text-sky-300">
-              ✨ Новые слова на сегодня закончились ({state.fedToday} из {state.newWordsGoal}) — повторяй слова из списка!
+              ✨ Норма новых слов закрыта ({state.fedToday} при цели {state.newWordsGoal}) — остались повторы из списка. Кормить ещё можно!
             </p>
           )}
         </div>

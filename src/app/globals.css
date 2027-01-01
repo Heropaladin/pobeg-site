@@ -918,6 +918,33 @@
      и варианты прозрачности (border-amber-200/80), и градиентные стопы */
   --color-amber-200: #3a3223;
   --color-yellow-200: #3a3223;
+
+  /* ── Ночь на iPhone: дореmap «кислотных» уровней 100-300 (аудит dark-audit.mjs).
+     Испанские юниты ночью светились: красные чипы bg-red-100, жёлтые рамки
+     border-yellow-300/amber-300, циановые рамки микрофона, плитки сборки
+     border-teal-200/300, оранжевая заливка неверного ответа bg-orange-400.
+     Перекраска ПЕРЕМЕННОЙ темнит одновременно фоны, рамки, кольца, ховеры,
+     варианты прозрачности и градиентные стопы этого уровня. */
+  --color-red-100: #3d2129; /* чипы «Сборка слова»/ошибок — ярко-красные днём */
+  --color-red-200: #47262f;
+  --color-red-300: #5c2f3a; /* рамки ошибок сборки/баннера */
+  --color-teal-200: #1d444c; /* рамки плиток сборки слова */
+  --color-teal-300: #256066; /* рамки/ховеры решённой сборки */
+  --color-teal-400: #1f6a74; /* пинг микрофона, полоса таймера */
+  --color-orange-200: #40301f;
+  --color-orange-300: #54402a;
+  --color-orange-400: #b34a10; /* заливка неверного варианта ответа (белый текст читается) */
+  --color-cyan-200: #1c4652;
+  --color-cyan-300: #265c68; /* рамка «Говори!» записи */
+  --color-cyan-400: #24707e;
+  --color-emerald-200: #1d4136;
+  --color-emerald-300: #245448; /* рамки угаданных пар */
+  --color-violet-300: #3f375f;
+  --color-fuchsia-200: #3d2a49;
+  --color-fuchsia-300: #4f3860;
+  --color-amber-300: #55492a; /* рамка подсказки-хинта */
+  --color-yellow-300: #55492a; /* рамка пропуска в мини-квизах */
+  --color-rose-300: #54303c;
 }
 
 @layer utilities {
@@ -970,6 +997,25 @@
   .dark .rich-view s, .dark .rich-editor s, .dark .rich-html s {
     color: var(--dk-t500);
   }
+
+  /* ── Ночь на iPhone: яркие/тёмные ТЕКСТЫ, не покрытые точечными правилами.
+     Тёмные -600/-700 на тёмных плашках исчезали, яркие -400/-500 слепили.
+     (переменные выше темнят фоны/рамки; тексты возвращаем к читаемым тонам) */
+  .dark .text-red-400 { color: #fca5a5; }
+  .dark .text-red-500 { color: #f87171; }
+  .dark .text-red-600 { color: #fca5a5; }
+  .dark .text-red-700 { color: #fca5a5; }
+  .dark .text-red-950 { color: #fee2e2; }
+  .dark .text-teal-400 { color: #5eead4; }
+  .dark .text-teal-950 { color: #ccfbf1; }
+  .dark .text-fuchsia-900 { color: #f0abfc; }
+  .dark .text-fuchsia-400 { color: #e879f9; }
+  .dark .text-fuchsia-300 { color: #f0abfc; }
+  .dark .text-emerald-300 { color: #6ee7b7; }
+  .dark .text-emerald-500 { color: #34d399; }
+  .dark .text-indigo-300 { color: #a5b4fc; }
+  .dark .text-yellow-500 { color: #facc15; }
+  .dark .text-orange-400 { color: #fdba74; }
 }
 
 /* Шкала-линейка таймера ГалИНКИ (яркий инлайновый градиент) — приглушаем ночью */

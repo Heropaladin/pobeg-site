@@ -60,6 +60,7 @@ import {
   ArrowLeft,
   ChevronDown,
   FlaskConical,
+  Image as ImageIcon,
   Loader2,
   Music,
   Pencil,
@@ -1363,6 +1364,33 @@ function QuestionDialog({
   const isTextInput = draft.type === 'TEXT_INPUT'
   const isChoice = draft.type === 'MULTIPLE_CHOICE' || draft.type === 'LISTENING'
 
+  // Картинка вопроса: кнопка «Загрузить» — файл уезжает в /api/images/upload
+  // (Supabase Storage, прямой URL) и подставляется в draft.imageUrl — как в
+  // банке вопросов, чтобы к заданиям можно было прикладывать картинки без
+  // ручного копирования URL
+  const imagePickRef = useRef<HTMLInputElement>(null)
+  const [imageUploading, setImageUploading] = useState(false)
+  const { toast } = useToast()
+  const onImageChosen = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setImageUploading(true)
+    try {
+      const { url } = await api.uploadImage(file)
+      set({ imageUrl: url })
+      toast({ title: 'Картинка готова — не забудьте «Сохранить вопрос»', description: file.name })
+    } catch (err) {
+      // Форма остаётся заполненной: учитель может вставить URL вручную
+      toast({
+        title: err instanceof Error ? err.message : 'Не удалось загрузить картинку',
+        variant: 'destructive',
+      })
+    } finally {
+      setImageUploading(false)
+    }
+  }
+
   const save = async () => {
     const ok = await onSave(draft)
     if (ok) onClose()
@@ -1533,12 +1561,51 @@ function QuestionDialog({
             label="Свой аудиофайл вопроса (mp3) — иначе озвучит робот"
           />
 
-          <Input
-            value={draft.imageUrl}
-            onChange={(e) => set({ imageUrl: e.target.value })}
-            placeholder="URL картинки (необязательно): /images/bakery.png или https://…"
-            className={inputCls}
-          />
+          <div>
+            <div className="flex gap-2">
+              <Input
+                value={draft.imageUrl}
+                onChange={(e) => set({ imageUrl: e.target.value })}
+                placeholder="Картинка к вопросу: URL или кнопка «Загрузить» (необязательно)"
+                className={`${inputCls} min-w-0 flex-1`}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => imagePickRef.current?.click()}
+                disabled={imageUploading}
+                className="h-11 shrink-0 rounded-2xl border-teal-200 px-3 font-bold text-teal-600 hover:border-teal-400 hover:bg-teal-50"
+              >
+                {imageUploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImageIcon className="h-4 w-4" />}
+                <span className="ml-1">Загрузить</span>
+              </Button>
+            </div>
+            {draft.imageUrl.trim() && (
+              <div className="mt-2 flex items-center gap-2">
+                <img
+                  src={draft.imageUrl}
+                  alt="Картинка вопроса"
+                  className="h-16 w-16 rounded-xl border border-orange-100 bg-white object-cover"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => set({ imageUrl: '' })}
+                  className="h-9 rounded-2xl px-3 text-xs font-bold text-gray-500"
+                >
+                  <X className="mr-1 h-3.5 w-3.5" /> Убрать картинку
+                </Button>
+              </div>
+            )}
+            {/* Скрытый input: выбор файла картинки (кнопка «Загрузить» кликает его) */}
+            <input
+              ref={imagePickRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => void onImageChosen(e)}
+            />
+          </div>
 
           <Input
             value={draft.ruleTag}

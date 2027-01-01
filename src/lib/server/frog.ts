@@ -1772,19 +1772,16 @@ export async function enqueueFrogFeed(params: {
     knownWord.add(squashKey(p.word))
   }
 
-  // Сколько НОВЫХ слов сегодня ещё можно скормить. god-режим снимает лимит;
-  // у обычной лягушки лимит — новая часть рациона (newWordsGoal), повторы
-  // идут отдельным потоком (лгушка сама предлагает слова из списка)
-  let slots = current.godUnlocked
-    ? Number.MAX_SAFE_INTEGER
-    : Math.max(0, Math.max(0, current.newWordsGoal) - current.fedToday)
+  // Норма дня (newWordsGoal) — МИНИМУМ, а не потолок: кормить можно и ПОСЛЕ
+  // закрытия рациона (баг-репорты 1 янв: «не могу ввести новые слова» — игрок
+  // видел форму, которая не реагирует на нажатия, и считал приложение
+  // сломанным). Лимит снят: мусор фильтруют дедуп и проверка пар.
 
   const queued: FrogCheckDto[] = []
   const rejected: { a: string; b: string; status: FrogCheckDto['status']; message: string }[] = []
   const batchRu = new Set<string>()
   const batchWord = new Set<string>()
   const pairs = (params.pairs ?? []).slice(0, MAX_PAIRS_PER_SUBMIT)
-  let rationRejected = 0
 
   for (const pair of pairs) {
     const a = String(pair.a ?? '')
@@ -1806,19 +1803,6 @@ export async function enqueueFrogFeed(params: {
       rejected.push({ a, b, status: 'DUPLICATE', message: 'Лягушка сыта по горло этим словом! Предложи другое.' })
       continue
     }
-    if (slots <= 0) {
-      rationRejected++
-      rejected.push({
-        a,
-        b,
-        status: 'INVALID',
-        message:
-          current.repeatGoal > 0 && current.repeatedToday < current.repeatGoal && fedWordsOf(current).length > 0
-            ? 'Новые слова на сегодня закончились! Повтори слова из списка — лягушка ждёт свои повторные.'
-            : 'Новые слова на сегодня закончились — лягушка сыта и ждёт прихода Оли.',
-      })
-      continue
-    }
     const created = await db.frogWordCheck.create({
       data: {
         frogId: current.id,
@@ -1834,7 +1818,6 @@ export async function enqueueFrogFeed(params: {
     batchRu.add(ruKey)
     batchWord.add(wordKey)
     queued.push(checkDto(created))
-    slots--
   }
 
   // Пары встали в очередь — будим фоновый воркер (ленивый старт + немедленный
@@ -1846,11 +1829,9 @@ export async function enqueueFrogFeed(params: {
   }
 
   const message = queued.length === 0
-    ? rationRejected > 0
-      ? 'Новые слова на сегодня закончились — повторяй слова из списка!'
-      : rejected.length > 0
-        ? rejected[0].message
-        : 'Нечего скармливать — напиши пару слов.'
+    ? rejected.length > 0
+      ? rejected[0].message
+      : 'Нечего скармливать — напиши пару слов.'
     : `В очереди ${queued.length} ${pluralRuWords(queued.length)} — проверяем, лягушка скоро попробует.`
 
   return { queued, rejected, message, state: frogStateDto(current), stats: dtoStats }
@@ -1966,17 +1947,11 @@ export async function applyCheckedWord(
     if (eatenNow.some((w) => squashKey(w.ru) === ruKey || squashKey(w.en) === wordKey)) {
       return { status: 'DUPLICATE', note: 'Лягушка сыта по горло этим словом! Предложи другое.', owned: true }
     }
-    // Новая часть рациона: лимит по newWordsGoal (повторы идут отдельно). god-режим
-    // снимает лимит новых слов (но не влияет на повторы).
-    if (!freshDay.godUnlocked && freshDay.fedToday >= Math.max(0, freshDay.newWordsGoal)) {
-      return {
-        status: 'INVALID',
-        note: freshDay.repeatGoal > 0 && freshDay.repeatedToday < freshDay.repeatGoal
-          ? 'Новые слова на сегодня закончились! Повтори слова из списка — лягушка ждёт свои повторные.'
-          : 'Новые слова на сегодня закончились — лягушка сыта и ждёт прихода Оли.',
-        owned: true,
-      }
-    }
+    // Норма (newWordsGoal) — МИНИМУМ дня, а не потолок: после закрытия рациона
+    // кормить можно ещё (каждое слово — в словарь, +XP, повтор на завтра).
+    // Раньше здесь стоял жёсткий отказ по достижении нормы — игрок видел пустую
+    // форму ввода, которая не реагирует на нажатия, и слал баг-репорты
+    // «поле ввода не протыкается» (1 января).
     const nextFed: Prisma.InputJsonValue[] = [
       // Статистика повторов существующих слов СОХРАНЯЕМ (c/w/streak/due/last):
       // раньше перезапись стирала её — расписание повторов сбрасывалось при каждом

@@ -5,7 +5,7 @@
 // контекстом (экран/юнит/задание/вопрос — прикладывается автоматически).
 // Пометить «исправлено» / вернуть в «новые», удалить разобранное.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { api } from '@/lib/api'
 import { useToast } from '@/hooks/use-toast'
@@ -37,13 +37,18 @@ export function BugReportsSection() {
   const [loadError, setLoadError] = useState<string | null>(null) // честная ошибка вместо тихого «пусто»
   const [busyId, setBusyId] = useState<string | null>(null)
   // Скриншоты: подгружаются ТОЛЬКО по клику (список/поллинг картинки не таскают);
-  // тут хранятся уже загруженные data-URL по id репорта
+  // тут хранятся уже загруженные data-URL по id репорта — повторный клик
+  // открывает просмотр мгновенно, без повторной загрузки
   const [shots, setShots] = useState<Record<string, string>>({})
   const [shotLoadingId, setShotLoadingId] = useState<string | null>(null)
-  // Полноэкранный просмотр скриншота: клик по маленькой картинке открывает на весь
-  // экран (раньше повторный клик её закрывал — уменьшенную было не разглядеть);
-  // повторный клик/Escape/крестик закрывают просмотр
+  // Полноэкранный просмотр скриншота: ОТ ПЕРВОГО клика по «Показать скриншот»
+  // открываем сразу НА ВЕСЬ ЭКРАН (без промежуточной уменьшенной картинки —
+  // запрос учителя: «при нажатии на скриншот в первый раз скриншот открывается
+  // на весь экран»); закрывается СВАЙПОМ (на телефоне), крестиком, Escape или
+  // кликом по фону
   const [fullShot, setFullShot] = useState<{ id: string; src: string } | null>(null)
+  // Точка старта свайпа: вертикальный/резкий жест ≥70px закрывает просмотр
+  const swipeStart = useRef<{ x: number; y: number } | null>(null)
 
   // Escape закрывает полноэкранный просмотр; под ним страница не скроллится
   useEffect(() => {
@@ -115,21 +120,19 @@ export function BugReportsSection() {
     }
   }
 
-  // Показать/спрятать скриншот репорта: подгрузка по требованию (god-заголовки
-  // прикладываются сами), повторный клик — снова прячет
+  // «Показать скриншот»: подгрузка по требованию (god-заголовки прикладываются
+  // сами) и СРАЗУ полноэкранный просмотр — без промежуточной уменьшенной картинки
   const toggleShot = async (id: string) => {
-    if (shots[id]) {
-      setShots((cur) => {
-        const next = { ...cur }
-        delete next[id]
-        return next
-      })
+    const cached = shots[id]
+    if (cached) {
+      setFullShot({ id, src: cached })
       return
     }
     setShotLoadingId(id)
     try {
       const res = await api.getBugReportScreenshot(id)
       setShots((cur) => ({ ...cur, [id]: res.dataUrl }))
+      setFullShot({ id, src: res.dataUrl })
     } catch (e) {
       toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить скриншот', variant: 'destructive' })
     } finally {
@@ -202,8 +205,8 @@ export function BugReportsSection() {
                       {r.context.prompt && <div className="truncate">❓ {r.context.prompt}</div>}
                     </div>
                   )}
-                  {/* Скриншот: чип-кнопка «показать» → картинка; клик по картинке —
-                      ПОЛНЫЙ ЭКРАН (крестик/Escape/клик по фону — закрыть).
+                  {/* Скриншот: чип-кнопка «Показать скриншот» → СРАЗУ ПОЛНЫЙ ЭКРАН
+                      (уменьшенной вставки больше нет — была лишним кликом).
                       Картинка лежит в строке репорта и удаляется вместе с ним */}
                   {r.hasScreenshot && (
                     <div className="mt-1.5">
@@ -211,20 +214,11 @@ export function BugReportsSection() {
                         type="button"
                         onClick={() => void toggleShot(r.id)}
                         disabled={shotLoadingId === r.id}
-                        aria-expanded={Boolean(shots[r.id])}
                         className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-2.5 py-1 text-[11px] font-bold text-gray-500 transition hover:bg-gray-200 disabled:opacity-50"
                       >
                         {shotLoadingId === r.id ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : <ImageIcon className="h-3 w-3" aria-hidden />}
-                        {shots[r.id] ? 'Скрыть скриншот' : 'Показать скриншот'}
+                        Показать скриншот
                       </button>
-                      {shots[r.id] && (
-                        <img
-                          src={shots[r.id]}
-                          alt="Скриншот баг-репорта"
-                          onClick={() => setFullShot({ id: r.id, src: shots[r.id] })}
-                          className="nice-scroll mt-1.5 max-h-64 w-full max-w-sm cursor-zoom-in overflow-y-auto rounded-xl border border-gray-200 bg-white object-contain"
-                        />
-                      )}
                     </div>
                   )}
                 </div>
@@ -258,13 +252,29 @@ export function BugReportsSection() {
         </div>
       )}
 
-      {/* Полноэкранный просмотр скриншота: фон затемнён, картинка целиком;
-          клик по фону или по самой картинке закрывает — как просили */}
+      {/* Полноэкранный просмотр скриншота: фон затемнён, картинка целиком.
+          Закрытие: СВАЙП (≥70px в любую сторону — жест телефона), клик по фону,
+          крестик или Escape. touchAction none — чтобы жест не конфликтовал
+          со скроллом страницы */}
       {fullShot && (
         <div
           role="dialog"
           aria-label="Просмотр скриншота на весь экран"
           onClick={() => setFullShot(null)}
+          onTouchStart={(e) => {
+            const t = e.touches[0]
+            swipeStart.current = { x: t.clientX, y: t.clientY }
+          }}
+          onTouchEnd={(e) => {
+            const start = swipeStart.current
+            swipeStart.current = null
+            if (!start) return
+            const t = e.changedTouches[0]
+            const dx = t.clientX - start.x
+            const dy = t.clientY - start.y
+            if (Math.hypot(dx, dy) >= 70) setFullShot(null)
+          }}
+          style={{ touchAction: 'none' }}
           className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-black/90 p-3 sm:p-6"
         >
           <button
@@ -278,9 +288,10 @@ export function BugReportsSection() {
           <img
             src={fullShot.src}
             alt="Скриншот баг-репорта на весь экран"
-            className="max-h-full max-w-full rounded-2xl bg-white object-contain shadow-2xl"
+            draggable={false}
+            className="max-h-full max-w-full select-none rounded-2xl bg-white object-contain shadow-2xl"
           />
-          <p className="mt-3 text-[11px] font-bold text-white/60">Нажми ещё раз или Esc — закрыть</p>
+          <p className="mt-3 text-[11px] font-bold text-white/60">Свайп, клик, крестик или Esc — закрыть</p>
         </div>
       )}
     </div>
