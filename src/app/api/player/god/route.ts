@@ -84,7 +84,8 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/player/god — правка профиля: XP-кошелёк, весь XP, бипки, стрик, метка «тестовый»
+// POST /api/player/god — правка профиля: XP-кошелёк, весь XP, бипки, стрик, метка «тестовый»,
+// плюс одноразовое системное сообщение игроку (sysMessage — текст для следующего входа)
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}))
@@ -106,6 +107,12 @@ export async function POST(req: NextRequest) {
       avatar?: string
       avatarGen?: number
     } = {}
+
+    // Одноразовое системное сообщение игроку (если передано — пишется в DbMeta
+    // после обновления профиля; само по себе тоже достаточная операция)
+    const sysMessageText = typeof body.sysMessage === 'string' && body.sysMessage.trim()
+      ? body.sysMessage.trim().slice(0, 500)
+      : null
 
     if (body.xp !== undefined) data.xp = clampInt(body.xp, 0, 10_000_000)
     if (body.totalXp !== undefined) data.totalXp = clampInt(body.totalXp, 0, 10_000_000)
@@ -144,13 +151,25 @@ export async function POST(req: NextRequest) {
       data.owned = owned.filter((x) => x !== body.removeItem)
     }
 
-    if (Object.keys(data).length === 0) {
+    if (Object.keys(data).length === 0 && !sysMessageText) {
       return NextResponse.json({ error: 'Нет полей для правки' }, { status: 400 })
     }
 
     const updated = await db.playerStats.update({ where: { id: row.id }, data })
+
+    // Сообщение кладём в DbMeta «sysmsg:<playerId>»: клиент при следующем запуске
+    // покажет его диалогом и подтверждением снимет (ключ удаляется — не повторится)
+    if (sysMessageText) {
+      await db.dbMeta.upsert({
+        where: { id: `sysmsg:${row.id}` },
+        create: { id: `sysmsg:${row.id}`, value: sysMessageText },
+        update: { value: sysMessageText },
+      })
+    }
+
     return NextResponse.json({
       stats: { ...toPublicPlayerDto(updated), serverNowMs: Date.now() },
+      sysMessageQueued: Boolean(sysMessageText),
     })
   } catch (e) {
     return NextResponse.json(

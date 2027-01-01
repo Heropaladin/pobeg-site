@@ -33,7 +33,8 @@ import type { FrogStateDto } from '@/lib/frog'
 import { useToast } from '@/hooks/use-toast'
 import { AvatarView } from './player-avatar'
 import { AvatarCropDialog } from './avatar-crop-dialog'
-import { Coins, FlaskConical, Hourglass, ImageUp, Loader2, Pencil, ShoppingBag, Sparkles, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
+import { Textarea } from '@/components/ui/textarea'
+import { Coins, FlaskConical, Hourglass, ImageUp, Loader2, MessageSquareText, Pencil, Send, ShoppingBag, Sparkles, Trash2, Unlock, Lock, Upload, X, Zap } from 'lucide-react'
 
 export interface GodInitial {
   xp: number
@@ -283,6 +284,9 @@ export function GodEditPanel({
   const [bips, setBips] = useState(String(initial.bips))
   const [busy, setBusy] = useState(false)
   const [testFlag, setTestFlag] = useState(isTest)
+  // Системное сообщение игроку: одноразовый диалог при его следующем входе
+  const [sysMsg, setSysMsg] = useState('')
+  const [sysMsgBusy, setSysMsgBusy] = useState(false)
 
   // Чужой профиль? Тогда аватар меняем НА СЕРВЕРЕ у этого игрока (god-метод),
   // а не в своём локальном профиле — это и был баг «меняется только у меня».
@@ -489,6 +493,29 @@ export function GodEditPanel({
     }
   }
 
+  // Отправить одноразовое системное сообщение: игрок увидит диалогом при
+  // следующем входе; кнопка «Понятно» подтвердит показ — повторно не всплывёт
+  const sendSysMessage = async () => {
+    const text = sysMsg.trim()
+    if (!text) return
+    setSysMsgBusy(true)
+    try {
+      await api.godEdit({ playerId, sysMessage: text })
+      setSysMsg('')
+      toast({
+        title: '🧪 God-режим: сообщение отправлено',
+        description: `«${displayName}» увидит его при следующем входе (одноразовое).`,
+      })
+    } catch (e) {
+      toast({
+        title: e instanceof Error ? e.message : 'Не удалось отправить сообщение',
+        variant: 'destructive',
+      })
+    } finally {
+      setSysMsgBusy(false)
+    }
+  }
+
   const toggleTest = async (v: boolean) => {
     setTestFlag(v)
     try {
@@ -577,6 +604,35 @@ export function GodEditPanel({
         {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Zap className="mr-1 h-4 w-4" />}
         Применить к «{displayName}»
       </Button>
+
+      {/* Системное сообщение: одноразовый диалог при следующем входе игрока.
+          Текст пишется в DbMeta на сервере — увидит именно этот профиль. */}
+      <div className="mt-3 border-t border-purple-200 pt-3">
+        <div className="flex items-center gap-2">
+          <MessageSquareText className="h-4 w-4 text-purple-600" aria-hidden />
+          <div className="text-sm font-black text-purple-900">💬 Системное сообщение</div>
+        </div>
+        <p className="mt-1 text-[11px] font-semibold text-purple-700/80">
+          Одноразовый диалог при СЛЕДУЮЩЕМ входе этого игрока: текст высветится поверх приложения,
+          кнопка «Понятно» подтвердит показ — повторно сообщение не появится.
+        </p>
+        <Textarea
+          value={sysMsg}
+          onChange={(e) => setSysMsg(e.target.value)}
+          placeholder="Например: Это у тебя что под носом? Так это же твои бипки, не теряй их больше, с новым годом 🙂"
+          className="mt-2 min-h-[72px] rounded-2xl bg-white text-sm"
+          aria-label="Текст системного сообщения"
+          maxLength={500}
+        />
+        <Button
+          onClick={() => void sendSysMessage()}
+          disabled={sysMsgBusy || !sysMsg.trim()}
+          className="mt-2 h-10 w-full rounded-2xl bg-purple-600 font-black text-white hover:bg-purple-700"
+        >
+          {sysMsgBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Send className="mr-1 h-4 w-4" />}
+          Отправить «{displayName}» на следующий вход
+        </Button>
+      </div>
 
       {/* Свои аватарки: редактор кружка + надевание на свой/чужой профиль (god-режим) */}
       <div className="mt-3 border-t border-purple-200 pt-3">

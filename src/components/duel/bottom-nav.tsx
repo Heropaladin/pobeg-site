@@ -1,15 +1,16 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
 import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
-import { Settings } from 'lucide-react'
+import { ChevronRight, Settings } from 'lucide-react'
 
 export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings' | 'homework' | 'trainers'
 
-// Порядок обычных кнопок на панели задач. «Настройки» всегда в конце (скрывать
-// нельзя — иначе в настройки не попасть), а пилюля «знакомы?» стоит СПРАВА ОТ
-// Настроек, как просил игрок, и открывает панель друзей.
+// Порядок обычных кнопок на панели задач. «Настройки» закреплены отдельной
+// кнопкой ВНЕ зоны скролла (скрывать нельзя — иначе в настройки не попасть),
+// а пилюля «знакомы?» стоит СПРАВА ОТ Настроек, как просил игрок, и открывает
+// панель друзей.
 // «Домашка» — папка домашних заданий: у учеников свои работы и ревью, у учителя
 // (Li) — присланные на проверку. Значок есть у ВСЕХ пользователей.
 // «Тренажёры» — отдельный раздел: времена английского / канна японского
@@ -65,9 +66,14 @@ interface BottomNavProps {
 }
 
 // ─── Нижняя навигация ─────────────────────────────────────────────────────────
-// Обычные кнопки скроллятся в левой части панели; «Настройки» всегда видны,
-// а пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ экрана (в угол) и живёт
-// вне зоны скролла — видна всегда, как просил игрок.
+// Обычные кнопки живут в свайп-зоне слева; «Настройки» ЗАКРЕПЛЕНЫ вне зоны
+// скролла — открываются ВСЕГДА, даже когда значков столько, что они не влезают
+// в узкий экран телефона (раньше настройки уезжали за край и выключить лишние
+// значки было невозможно). Пилюля «знакомы?» прижата к САМОМУ ПРАВОМУ КРАЮ
+// экрана (в угол) и живёт вне зоны скролла — видна всегда, как просил игрок.
+// Значки сами подгоняются под ширину панели: чем их больше, тем они уже
+// (вплоть до 26px) — на iPhone влезают почти все; если всё равно не влезли —
+// зона листается свайпом, справа горит градиентная подсказка со стрелкой.
 export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, friendsOnline, friendRequests, jopaOnline, homeworkBadge, bugReportsBadge }: BottomNavProps) {
   const navButtons = usePlayer((s) => s.settings.navButtons)
   const friendsBtn = navButtons.friends ?? DEFAULT_NAV_BUTTONS.friends
@@ -78,63 +84,122 @@ export function BottomNav({ active, onTabChange, onToggleFriends, friendsOpen, f
   }))
   const lampOn = friendsOnline > 0
 
+  // Автоподгон ширины значков + индикатор «есть скрытые значки → листай свайпом».
+  // Смотрим реальную ширину свайп-зоны и делим её между значками: минимум 26px
+  // (уже не влезает эмодзи), максимум 44px (десктоп). Если даже при минимуме
+  // всё не влезло — зона скроллится, справа показываем подсказку-стрелку.
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [btnMin, setBtnMin] = useState(34)
+  const [scrollable, setScrollable] = useState(false)
+  const [atEnd, setAtEnd] = useState(false)
+  const count = items.length
+  // Пережатие: значков столько, что каждому досталось меньше 34px — подписи
+  // прячем (остаются иконка, бейджи и aria-label), иначе ряд превращается в «Ду… бр…»
+  const squeeze = btnMin < 34
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const measure = () => {
+      if (count > 0) {
+        const per = Math.floor((el.clientWidth - 2) / count)
+        setBtnMin(Math.max(26, Math.min(44, per)))
+      }
+      const overflow = el.scrollWidth - el.clientWidth > 2
+      setScrollable(overflow)
+      setAtEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 4)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    const onScroll = () => setAtEnd(el.scrollLeft + el.clientWidth >= el.scrollWidth - 4)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      ro.disconnect()
+      el.removeEventListener('scroll', onScroll)
+    }
+  }, [count])
+
   return (
     <nav
       aria-label="Основная навигация"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-100 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur"
     >
       <div className="mx-auto flex max-w-3xl items-stretch px-0.5 sm:px-1">
-        {/* Скроллящаяся зона: обычные кнопки + «Настройки» */}
-        <div className="nice-scroll flex flex-1 items-stretch overflow-x-auto">
-          {items.map(({ id, label, icon }) => {
-            const isActive = active === id
-            const isFrog = id === 'frog'
-            // «Домашка»: красный бейдж с числом работ (учитель — ждут проверки,
-            // ученик — новые ревью). Значок есть у всех, бейдж только когда есть что смотреть
-            const badgeCount = id === 'homework' ? homeworkBadge : 0
-            return (
-              <button
-                key={id}
-                onClick={() => onTabChange(id as Tab)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative flex min-w-[34px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
-                  isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
-                }`}
-              >
-                {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-                <span className="flex h-6 items-center justify-center text-lg leading-none sm:text-xl" aria-hidden>
-                  {isFrog ? <FrogNavIcon /> : icon}
-                </span>
-                <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">{label}</span>
-                {badgeCount > 0 && (
-                  <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
-                    {badgeCount > 99 ? '99+' : badgeCount}
-                  </span>
-                )}
-              </button>
-            )
-          })}
-
-          {/* Настройки — всегда на панели, замыкают скроллящуюся зону */}
-          <button
-            onClick={() => onTabChange('settings')}
-            aria-current={active === 'settings' ? 'page' : undefined}
-            className={`relative flex min-w-[34px] flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
-              active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
-            }`}
+        {/* Свайп-зона: обычные кнопки (листается, если значки не влезли) */}
+        <div className="relative flex min-w-0 flex-1 items-stretch">
+          <div
+            ref={scrollRef}
+            className="nice-scroll flex flex-1 items-stretch overflow-x-auto"
+            style={{ WebkitOverflowScrolling: 'touch', overscrollBehaviorX: 'contain', touchAction: 'pan-x' }}
           >
-            {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
-            <Settings className="h-[18px] w-[18px] sm:h-5 sm:w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
-            <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">Настройки</span>
-            {/* Бейдж новых баг-репортов (только у учителя): репорты из кнопки «🐞»
-                больше не молчат — учитель видит их число прямо на панели задач */}
-            {bugReportsBadge > 0 && (
-              <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
-                {bugReportsBadge > 99 ? '99+' : bugReportsBadge}
-              </span>
-            )}
-          </button>
+            {items.map(({ id, label, icon }) => {
+              const isActive = active === id
+              const isFrog = id === 'frog'
+              // «Домашка»: красный бейдж с числом работ (учитель — ждут проверки,
+              // ученик — новые ревью). Значок есть у всех, бейдж только когда есть что смотреть
+              const badgeCount = id === 'homework' ? homeworkBadge : 0
+              return (
+                <button
+                  key={id}
+                  onClick={() => onTabChange(id as Tab)}
+                  aria-current={isActive ? 'page' : undefined}
+                  aria-label={label}
+                  style={{ minWidth: btnMin }}
+                  className={`relative flex flex-1 basis-0 flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:text-[10px] ${
+                    isActive ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
+                  }`}
+                >
+                  {isActive && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
+                  <span className="flex h-6 items-center justify-center text-lg leading-none sm:text-xl" aria-hidden>
+                    {isFrog ? <FrogNavIcon /> : icon}
+                  </span>
+                  {!squeeze && <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">{label}</span>}
+                  {badgeCount > 0 && (
+                    <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+          {/* Подсказка «листай»: градиент + стрелка справа, когда значки не влезли.
+              pointer-events-none — свайп проходит сквозь неё; у края зоны исчезает. */}
+          {scrollable && !atEnd && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 right-0 flex w-7 items-center justify-end bg-gradient-to-l from-white via-white/85 to-transparent"
+            >
+              <ChevronRight className="h-4 w-4 shrink-0 text-gray-400" />
+            </div>
+          )}
         </div>
+
+        {/* Настройки — ЗАКРЕПЛЕНЫ вне свайп-зоны: видны и кликабельны всегда,
+            даже когда значков больше, чем влезает на экран телефона */}
+        <button
+          onClick={() => onTabChange('settings')}
+          aria-current={active === 'settings' ? 'page' : undefined}
+          aria-label="Настройки"
+          className={`relative flex min-w-[34px] flex-none basis-auto flex-col items-center justify-center gap-0.5 py-1.5 text-[9px] font-bold transition sm:min-w-[44px] sm:text-[10px] ${
+            active === 'settings' ? 'text-teal-600' : 'text-gray-400 hover:text-gray-600'
+          }`}
+        >
+          {active === 'settings' && <span className="absolute top-0 h-0.5 w-8 rounded-full bg-teal-500" />}
+          <Settings className="h-[18px] w-[18px] sm:h-5 sm:w-5" strokeWidth={active === 'settings' ? 2.5 : 2} aria-hidden />
+          {!squeeze && <span className="max-w-full truncate px-0.5 sm:max-w-[58px]">Настройки</span>}
+          {/* Бейдж новых баг-репортов (только у учителя): репорты из кнопки «🐞»
+              больше не молчат — учитель видит их число прямо на панели задач */}
+          {bugReportsBadge > 0 && (
+            <span className="absolute -right-0 top-0 grid h-4 min-w-4 place-items-center rounded-full border border-white bg-red-500 px-0.5 text-[9px] font-black leading-none text-white">
+              {bugReportsBadge > 99 ? '99+' : bugReportsBadge}
+            </span>
+          )}
+        </button>
 
         {/* «знакомы?» — в ПРАВОМ УГЛЕ панели (вне скролла, видна всегда).
             НА МОБИЛЬНОМ — квадратик размера обычного значка: подпись скрыта,

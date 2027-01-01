@@ -19,6 +19,14 @@ export async function register(): Promise<void> {
       } catch (error) {
         console.error('[db-persistence] стартовая рутина упала:', error)
       }
+      // Одноразовые системные сообщения игрокам (см. sysmsg-bootstrap.ts):
+      // выставляются после стартовой рутины, когда связь с базой уже проверена
+      try {
+        const { runSysmsgBootstrap } = await import('@/lib/server/sysmsg-bootstrap')
+        await runSysmsgBootstrap()
+      } catch (error) {
+        console.error('[sysmsg-bootstrap] стартовая рутина упала:', error)
+      }
     })()
   }, 0)
 }

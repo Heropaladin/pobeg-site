@@ -24,7 +24,7 @@ if (!process.env.DATABASE_URL) {
 
 const PLAYER_ID = '79bf0b3c-4ce7-4aa5-bbaa-ecbacec3d4c2' // Бубочки Галлины
 const SYSMSG_KEY = `sysmsg:${PLAYER_ID}`
-const SYSMSG_TEXT = 'Это у тебя под носом — так это же твои бипки! Не теряй их больше. С Новым годом!'
+const SYSMSG_TEXT = 'Это у тебя что под носом? Так это же твои бипки, не теряй их больше, с новым годом 🙂'
 
 async function main() {
   const client = new Client({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
