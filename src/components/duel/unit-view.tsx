@@ -50,8 +50,8 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
   const [metaSaving, setMetaSaving] = useState(false)
 
   // God-режим: кнопка полного редактора юнита видна только владельцу (аккаунт Li)
-  // при включённом переключателе — тот же паттерн, что в profile-view (godActive).
-  // Переключатель включается сам при входе под Li (syncGodAutoEnable в app.tsx).
+  // при включённом god-режиме — тот же паттерн, что в profile-view (godActive).
+  // God-режим включается вручную: меню кнопки «🐞» → GOD MODE.
   const godEnabled = useGodMode((s) => s.enabled)
   const auth = useAuthState((s) => s.auth)
   const isGodAccountUser = isGodAccount(auth?.username)
@@ -124,7 +124,7 @@ export function UnitView({ unitId, onBack, onStartPractice, onUnitDeleted, onNav
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pb-6">
+    <div className="mx-auto max-w-3xl px-4 pb-6">
       <button onClick={onBack} className="mb-2 text-sm font-bold text-gray-400 hover:text-teal-600">
         ← К юнитам
       </button>

@@ -20,6 +20,8 @@ import { api, type LanguageStatsDto } from '@/lib/api'
 import { logoutAccount, useAuthState } from '@/lib/account'
 import { useGodMode, isGodAccount } from '@/lib/god-mode'
 import { AVATARS, BUN_SLOTS, BUN_STREAK_AT, applyServerStats, daysToNextBun, levelFromXp, pluralRu, rivalsSummary, usePlayer, type UnitsProgress } from '@/lib/player'
+import type { ProfileChipItem } from './profile-chips'
+import { ProfileChips } from './profile-chips'
 import type { RivalryRivalDto, RivalrySummary } from '@/lib/server/rivalry'
 import { FRAME_STYLES, FX_STYLES, SHOP_ITEMS, isImageAvatar, type CustomShopAvatar, type ShopItem, type ShopItemType } from '@/lib/shop'
 import { langLabel } from '@/lib/langs'
@@ -325,7 +327,6 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   }
 
   const { level, progress, inLevel, need } = levelFromXp(profile.totalXp)
-  const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
   const shopItems = allShopItems.filter((i) => i.type === shopTab)
   const ownedSet = new Set(profile.ownedItems)
   const rivals = rivalsSummary(history)
@@ -342,11 +343,12 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   // Индикатор «бипка за сегодня получена?»: сравниваем последний учебный день с локальным днём
   const bipToday = profile.lastStudyDay === frogLocalDayKey(Date.now(), new Date().getTimezoneOffset())
 
-  // ── Набор граф статистики: нули скрыты, состав правится вручную ──
-  // Запрос учителя: «очень много ненужных значков, где всё по нулям».
-  // Правило: графа с ненулевым значением показывается, если её НЕ выключили;
-  // нулевую — только если включили руками. Выбор хранится в localStorage.
-  const STAT_ITEMS_BASE = [
+  // ── Капсулы статистики (чипсы): состав правится в режиме редактирования ──
+  // Нули скрыты по умолчанию; убранные капсулы возвращаются через плюсик.
+  // Чипса «бипка за сегодня» показывает, получена ли ежедневная бипка
+  const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
+  const statChipItems: ProfileChipItem[] = [
+    { id: 'bipToday', label: 'Бипка за сегодня', emoji: '⚡', value: 1, display: bipToday ? 'получена' : 'ещё нет', tone: bipToday ? 'amber' : 'gray' },
     { id: 'duels', label: 'Дуэлей', emoji: '⚔️', value: profile.duelsPlayed },
     { id: 'wins', label: 'Побед', emoji: '🏆', value: profile.duelsWon },
     { id: 'bestSpeedrun', label: 'Спринт-рекорд', emoji: '⏱', value: profile.bestSpeedrun },
@@ -356,49 +358,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
     { id: 'unitsCompleted', label: 'Юнитов пройдено', emoji: '📗', value: profile.unitsCompleted },
     { id: 'wordsLearned', label: 'Слов выучено', emoji: '🔤', value: profile.wordsLearned },
   ]
-  const [statsShown, setStatsShown] = useState<string[]>([])
-  const [statsHidden, setStatsHidden] = useState<string[]>([])
-  const [statsEditing, setStatsEditing] = useState(false)
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem('galina:profile-stats-prefs-v1')
-      if (raw) {
-        const parsed = JSON.parse(raw) as { shown?: string[]; hidden?: string[] }
-        setStatsShown(Array.isArray(parsed.shown) ? parsed.shown : [])
-        setStatsHidden(Array.isArray(parsed.hidden) ? parsed.hidden : [])
-      }
-    } catch {
-      // нет сохранённых предпочтений — правило нулей
-    }
-  }, [])
-  const saveStatsPrefs = (shown: string[], hidden: string[]) => {
-    setStatsShown(shown)
-    setStatsHidden(hidden)
-    try {
-      localStorage.setItem('galina:profile-stats-prefs-v1', JSON.stringify({ shown, hidden }))
-    } catch {
-      // localStorage недоступен — выбор живёт до перезагрузки
-    }
-  }
-  const toggleStatItem = (id: string) => {
-    const item = STAT_ITEMS_BASE.find((s) => s.id === id)
-    const visible = statsVisibleIds.includes(id)
-    if (visible) {
-      // выключить: нулевую просто снять с «включённых», ненулевую — в «скрытые»
-      saveStatsPrefs(
-        statsShown.filter((x) => x !== id),
-        item && item.value > 0 ? [...statsHidden.filter((x) => x !== id), id] : statsHidden.filter((x) => x !== id),
-      )
-    } else {
-      // включить: убираем из скрытых и добавляем в явные
-      saveStatsPrefs([...new Set([...statsShown, id])], statsHidden.filter((x) => x !== id))
-    }
-  }
-  const statsVisibleIds = STAT_ITEMS_BASE.filter((s) => (s.value > 0 ? !statsHidden.includes(s.id) : statsShown.includes(s.id))).map((s) => s.id)
-  const visibleStatItems = STAT_ITEMS_BASE.filter((s) => statsVisibleIds.includes(s.id))
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pb-6">
+    <div className="mx-auto max-w-3xl px-4 pb-6">
       <div className="mb-4 text-center">
         <h1 className="text-2xl font-black text-gray-900">👤 Профиль</h1>
       </div>
@@ -570,9 +532,17 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
               xp: profile.xp,
               totalXp: profile.totalXp,
               bips: profile.bips,
-              lastBips: profile.lastBips,
             }}
+            lostBips={profile.lastBips ?? 0}
+            frogs={profile.frogs ?? []}
             onStatsApplied={(stats) => applyServerStats(stats)}
+            onFrogsChanged={() => {
+              // Лягушки изменились (имя/лимит/воскрешение) — перечитываем сводку с сервера
+              api
+                .playerState({ id: profile.id, name: profile.name, avatar: profile.avatar })
+                .then((res) => applyServerStats(res.stats))
+                .catch(() => undefined)
+            }}
           />
         </div>
       )}
@@ -581,66 +551,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
       {profileSection === 'progress' && (
         <>
-      {/* Статистика: нули скрыты автоматически, состав граф правится карандашом */}
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs font-semibold text-gray-500">Графы с нулями скрыты — включить их можно кнопкой «Изменить набор».</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => setStatsEditing((v) => !v)}
-          className="h-8 shrink-0 rounded-full px-3 text-xs font-black"
-          aria-expanded={statsEditing}
-        >
-          Изменить набор
-        </Button>
-      </div>
-      {statsEditing && (
-        <div className="mt-2 rounded-2xl border border-dashed border-teal-300 bg-teal-50/40 p-3">
-          <p className="mb-2 text-[11px] font-bold text-gray-500">Выберите, какие графы показывать (остальные будут скрыты):</p>
-          <div className="flex flex-wrap gap-1.5">
-            {STAT_ITEMS_BASE.map((s) => {
-              const on = statsVisibleIds.includes(s.id)
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => toggleStatItem(s.id)}
-                  aria-pressed={on}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-black transition ${
-                    on ? 'bg-teal-500 text-white shadow-sm' : 'bg-white text-gray-400 ring-1 ring-gray-200 hover:text-gray-600'
-                  }`}
-                >
-                  {s.emoji} {s.label} {on ? '✓' : ''}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {visibleStatItems.length === 0 ? (
-          <div className="col-span-2 rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-xs font-semibold text-gray-500 sm:col-span-4">
-            Все графы скрыты — включите нужные кнопкой «Изменить набор».
-          </div>
-        ) : (
-          visibleStatItems.map((s) => (
-            <StatCard key={s.id} label={s.label} value={'display' in s && s.display ? s.display : s.value} emoji={s.emoji} />
-          ))
-        )}
-      </div>
-
-      {/* Индикатор «бипка за сегодня получена?» — рядом со сводкой, две ежедневные
-          обязанности (бипка + рацион лягушки в «Побеге») видно одним взглядом */}
-      <div className="mt-3 flex justify-center">
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-black ${
-            bipToday ? 'bg-amber-400/90 text-slate-900' : 'bg-gray-100 text-gray-400'
-          }`}
-          title={bipToday ? 'Бипка за сегодня получена (юнит пройден)' : 'Бипка за сегодня ещё не получена — пройдите юнит'}
-        >
-          ⚡ Бипка за сегодня: {bipToday ? 'получена' : 'ещё нет'}
-        </span>
-      </div>
+      {/* Капсулы статистики: нули скрыты, состав правится карандашом —
+          убранные капсулы возвращаются через плюсик в квадрате */}
+      <ProfileChips items={statChipItems} playerId={profile.id} editable />
 
       {/* Языковые уровни (сданные экзамены) + сводка слов по уровням мастерства:
           не просто «слов выучено», а «слов уровня 1 — 10, уровня 2 — 5 …» */}
@@ -1195,18 +1108,6 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       </div>
         </>
       )}
-    </div>
-  )
-}
-
-function StatCard({ label, value, emoji }: { label: string; value: number | string; emoji: string }) {
-  return (
-    <div className="rounded-3xl border border-orange-100 bg-white p-4 text-center shadow-sm">
-      <div className="text-2xl" aria-hidden>
-        {emoji}
-      </div>
-      <div className="mt-1 text-2xl font-black text-gray-900">{value}</div>
-      <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{label}</div>
     </div>
   )
 }

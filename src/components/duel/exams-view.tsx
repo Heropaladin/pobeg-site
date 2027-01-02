@@ -14,7 +14,6 @@ import {
   ChevronRight,
   GraduationCap,
   Loader2,
-  Lock,
   Plus,
   Trash2,
   Volume2,
@@ -484,26 +483,25 @@ function ExamFormDialog({
           <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Название (например, «Экзамен Pre-A1»)" className="rounded-xl" />
           <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Описание экзамена (необязательно)" className="min-h-16 rounded-2xl" />
 
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-bold text-gray-500">Слов нужно</label>
-              <Input type="number" min={0} value={minWords} onChange={(e) => setMinWords(Math.max(0, Number(e.target.value) || 0))} className="rounded-xl" />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-bold text-gray-500">От уровня</label>
-              <Input type="number" min={1} max={5} value={minWordLevel} onChange={(e) => setMinWordLevel(Math.max(1, Math.min(5, Number(e.target.value) || 2)))} className="rounded-xl" />
-            </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-bold text-gray-500">Порог сдачи, %</label>
               <Input type="number" min={10} max={100} value={passPercent} onChange={(e) => setPassPercent(Math.max(10, Math.min(100, Number(e.target.value) || 80)))} className="rounded-xl" />
             </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-gray-500">Уровень лестницы</label>
+              <div className="rounded-xl border border-[#EFECE6] bg-gray-50 px-3 py-2 text-sm font-bold text-gray-500">
+                {code ? languageLevelLabel(code) : '— выберите выше —'} · допуск: предыдущий экзамен
+              </div>
+            </div>
           </div>
           <p className="text-xs font-semibold text-gray-400">
-            Допуск: ученик знает ≥ {minWords} слов уровня {minWordLevel}+ на этом языке и закрыл все обязательные юниты.
+            Жёстких требований допуска нет: «допуск не получен» показывается только пока НЕ сдан предыдущий экзамен лестницы
+            (для Pre-A1 допуск открыт сразу). Ниже выберите юниты, из банков которых набираете вопросы.
           </p>
 
           <div>
-            <label className="mb-1.5 block text-xs font-bold text-gray-500">Обязательные юниты (допуск — все закрыты)</label>
+            <label className="mb-1.5 block text-xs font-bold text-gray-500">Юниты с вопросами (набор вопросов из их банков)</label>
             {langCourses.length === 0 ? (
               <p className="text-xs text-gray-400">Курсов этого языка нет.</p>
             ) : (
@@ -704,33 +702,17 @@ export function ExamsView({ playerId, isGod }: { playerId: string; isGod: boolea
                     {exam.title.trim() && <div className="mt-1.5 font-black text-gray-900">{exam.title}</div>}
                     {exam.description.trim() && <p className="mt-0.5 text-xs font-semibold leading-snug text-gray-400">{exam.description}</p>}
 
-                    {/* Условия допуска */}
-                    <div className="mt-3 space-y-1.5 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Слов уровня {exam.minWordLevel}+ в изучении</span>
-                        <span className={adm.wordsKnown >= exam.minWords ? 'text-emerald-600' : 'text-rose-500'}>
-                          {adm.wordsKnown} / {exam.minWords}
+                    {/* Допуск: жёстких требований нет — только предыдущий экзамен лестницы.
+                        Слова/юниты больше не блокируют (условия остались подсказкой учителю при наборе) */}
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
+                      <span>Допуск к экзамену</span>
+                      {adm.eligible ? (
+                        <span className="text-emerald-600">получен</span>
+                      ) : (
+                        <span className="text-rose-500">
+                          не получен — сначала сдайте «{adm.prevLevelLabel || 'предыдущий'}»
                         </span>
-                      </div>
-                      {exam.unitIdList.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="shrink-0">Юниты:</span>
-                          {adm.units.map((u) => (
-                            <span
-                              key={u.id}
-                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${u.done ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-50 text-rose-500'}`}
-                              title={u.done ? 'Юнит пройден' : 'Юнит ещё не пройден'}
-                            >
-                              {u.done ? <Check className="h-3 w-3" aria-hidden /> : <Lock className="h-3 w-3" aria-hidden />}
-                              {u.title}
-                            </span>
-                          ))}
-                        </div>
                       )}
-                      <div className="flex items-center justify-between gap-2">
-                        <span>Порог сдачи</span>
-                        <span>{exam.passPercent}% · вопросов: {exam.questionCount}</span>
-                      </div>
                     </div>
 
                     <div className="mt-3 flex items-center justify-between gap-2">
@@ -740,7 +722,7 @@ export function ExamsView({ playerId, isGod }: { playerId: string; isGod: boolea
                         <span className="text-xs font-bold text-emerald-600">Допуск получен — можно приступить!</span>
                       ) : (
                         <span className="text-xs font-semibold text-gray-400">
-                          {adm.missingUnits.length > 0 ? 'Закройте обязательные юниты' : `Наберите порог слов (${adm.wordsKnown}/${exam.minWords})`}
+                          Допуск не получен: сначала сдайте экзамен «{adm.prevLevelLabel || 'предыдущий уровень'}»
                         </span>
                       )}
                       <Button

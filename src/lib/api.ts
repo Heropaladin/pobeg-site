@@ -117,6 +117,8 @@ export interface ExamAdmissionDto {
   passedAlready: boolean
   myLevel: string
   myLevelLabel: string
+  /** Подпись предыдущего экзамена лестницы; пусто — экзамен первый, допуск открыт */
+  prevLevelLabel?: string
 }
 
 export interface ExamDto {
@@ -740,11 +742,14 @@ export const api = {
   }) =>
     json<{ ok: boolean; id: string }>('/api/bugreport', { method: 'POST', body: JSON.stringify(data) }),
 
-  // Список репортов (god, заголовки Li прикладываются сами): новые сверху.
+  // Список репортов: god видит ВСЕ (заголовки Li прикладываются сами),
+  // игрок — только СВОИ (mine=1 + свой playerId): активные и исправленные,
+  // удалённых в списке нет (удаление убирает строку из базы).
   // Скриншоты в списке — только флагом hasScreenshot: поллинг бейджа не таскает
   // мегабайты картинок; сама картинка — getBugReportScreenshot(id)
-  getBugReports: () =>
-    json<{
+  getBugReports: (opts?: { minePlayerId?: string }) => {
+    const mine = opts?.minePlayerId ? `mine=1&playerId=${encodeURIComponent(opts.minePlayerId)}` : ''
+    return json<{
       reports: {
         id: string
         playerId: string
@@ -757,11 +762,15 @@ export const api = {
         fixedAt: string | null
       }[]
       newCount: number
-    }>(`/api/bugreport?t=${Date.now()}`),
+      scope?: 'all' | 'mine'
+    }>(`/api/bugreport?${mine}${mine ? '&' : ''}t=${Date.now()}`)
+  },
 
-  // Скриншот репорта (god): data-URL по явному запросу
-  getBugReportScreenshot: (id: string) =>
-    json<{ dataUrl: string }>(`/api/bugreport/${encodeURIComponent(id)}/screenshot`),
+  // Скриншот репорта (god — любой, автор — свой): data-URL по явному запросу
+  getBugReportScreenshot: (id: string, opts?: { minePlayerId?: string }) =>
+    json<{ dataUrl: string }>(
+      `/api/bugreport/${encodeURIComponent(id)}/screenshot${opts?.minePlayerId ? `?playerId=${encodeURIComponent(opts.minePlayerId)}` : ''}`,
+    ),
 
   // Пометить репорт исправленным / вернуть в новые (god). notified=true —
   // автору репорта ушёл одноразовый диалог «баг исправлен»
@@ -1211,6 +1220,18 @@ export const api = {
   // Публичный профиль игрока (для просмотра через ладдер)
   getPlayerProfile: (playerId: string) =>
     json<{ profile: PublicProfile; buns: BunDto[] }>(`/api/player/profile?id=${encodeURIComponent(playerId)}`),
+
+  // ─── Состав капсул-граф профиля (DbMeta «chips:<playerId>») ─────────────────
+  // Какие чипсы показывать: shown — включённые вручную (в т.ч. нулевые),
+  // hidden — убранные вручную. Выбор живёт на сервере: виден на всех устройствах,
+  // god может править состав капсул чужого профиля.
+  getChipsPrefs: (playerId: string) =>
+    json<{ prefs: { shown: string[]; hidden: string[] } | null }>(
+      `/api/player/chips-prefs?playerId=${encodeURIComponent(playerId)}&t=${Date.now()}`,
+    ),
+
+  setChipsPrefs: (data: { playerId: string; shown: string[]; hidden: string[] }) =>
+    json<{ ok: boolean }>('/api/player/chips-prefs', { method: 'POST', body: JSON.stringify(data) }),
 
   // Булочки Галлины игрока
   getBuns: (playerId: string) =>

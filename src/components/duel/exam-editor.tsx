@@ -920,7 +920,7 @@ export function ExamEditor({
                     />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label className="text-xs font-bold text-gray-600">Порог сдачи, %</Label>
                       <Input
@@ -936,42 +936,21 @@ export function ExamEditor({
                       />
                     </div>
                     <div className="space-y-1">
-                      <Label className="text-xs font-bold text-gray-600">Слов нужно</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        value={minWords}
-                        onChange={(e) => {
-                          setMinWords(Math.max(0, Number(e.target.value) || 0))
-                          setDirty(true)
-                        }}
-                        className="h-10 rounded-xl text-sm font-black"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label className="text-xs font-bold text-gray-600">От уровня</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        max={5}
-                        value={minWordLevel}
-                        onChange={(e) => {
-                          setMinWordLevel(Math.max(1, Math.min(5, Number(e.target.value) || 1)))
-                          setDirty(true)
-                        }}
-                        className="h-10 rounded-xl text-sm font-black"
-                      />
+                      <Label className="text-xs font-bold text-gray-600">Уровень лестницы</Label>
+                      <div className="grid h-10 place-items-center rounded-xl border border-[#EFECE6] bg-gray-50 px-3 text-sm font-bold text-gray-500">
+                        допуск — предыдущий экзамен лестницы
+                      </div>
                     </div>
                   </div>
 
                   <p className="rounded-2xl bg-gray-50 px-3.5 py-2.5 text-[11px] font-bold leading-relaxed text-gray-500">
-                    Допуск: ученик знает ≥ {minWords} слов уровня {minWordLevel}+ на этом языке и закрыл все обязательные юниты.
-                    Сохранение перезаписывает экзамен того же уровня (язык + уровень = один экзамен).
+                    Жёстких требований допуска нет: «допуск не получен» — только пока НЕ сдан предыдущий экзамен лестницы
+                    (для Pre-A1 допуск открыт сразу). Сохранение перезаписывает экзамен того же уровня (язык + уровень = один экзамен).
                   </p>
 
-                  {/* Обязательные юниты */}
+                  {/* Юниты — источник вопросов (допуск от них больше не зависит) */}
                   <div className="space-y-1.5">
-                    <Label className="text-xs font-bold text-gray-600">Обязательные юниты (допуск — все закрыты)</Label>
+                    <Label className="text-xs font-bold text-gray-600">Юниты с вопросами (набор вопросов из их банков)</Label>
                     {langCourses.length === 0 ? (
                       <p className="text-xs font-semibold text-gray-400">Курсов языка «{langLabel(language)}» нет.</p>
                     ) : (

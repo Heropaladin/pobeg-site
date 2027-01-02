@@ -22,7 +22,7 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { api, type ExamDto } from '@/lib/api'
 import { languageLevelLabel, LANGUAGE_LEVELS } from '@/lib/language-levels'
-import { Award, Check, GraduationCap, Loader2, Lock, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Award, GraduationCap, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { LangExamRunner } from './lang-exam-runner'
 import { ExamEditor } from './exam-editor'
 
@@ -228,33 +228,14 @@ export function LangExamsView({
                 <p className="mt-3 text-xs font-semibold text-gray-400">Вопросов: {exam.questionCount} (формат без секций)</p>
               )}
 
-              {/* Условия допуска */}
-              <div className="mt-3 space-y-1.5 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
-                <div className="flex items-center justify-between gap-2">
-                  <span>Слов уровня {exam.minWordLevel}+ в изучении</span>
-                  <span className={adm.wordsKnown >= exam.minWords ? 'text-emerald-600' : 'text-rose-500'}>
-                    {adm.wordsKnown} / {exam.minWords}
-                  </span>
-                </div>
-                {adm.units.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="shrink-0">Юниты:</span>
-                    {adm.units.map((u) => (
-                      <span
-                        key={u.id}
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${u.done ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-50 text-rose-500'}`}
-                        title={u.done ? 'Юнит пройден' : 'Юнит ещё не пройден'}
-                      >
-                        {u.done ? <Check className="h-3 w-3" aria-hidden /> : <Lock className="h-3 w-3" aria-hidden />}
-                        {u.title}
-                      </span>
-                    ))}
-                  </div>
+              {/* Допуск: жёстких требований нет — только предыдущий экзамен лестницы */}
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
+                <span>Допуск к экзамену</span>
+                {adm.eligible ? (
+                  <span className="text-emerald-600">получен</span>
+                ) : (
+                  <span className="text-rose-500">не получен — сначала сдайте «{adm.prevLevelLabel || 'предыдущий'}»</span>
                 )}
-                <div className="flex items-center justify-between gap-2">
-                  <span>Порог сдачи</span>
-                  <span>{exam.passPercent}% · вопросов: {totalOnAttempt}</span>
-                </div>
               </div>
 
               {/* Статус + кнопка старта */}
@@ -265,7 +246,7 @@ export function LangExamsView({
                   <span className="text-xs font-bold text-emerald-600">Допуск получен — можно приступить!</span>
                 ) : (
                   <span className="text-xs font-semibold text-gray-400">
-                    {adm.missingUnits.length > 0 ? 'Закройте обязательные юниты' : `Наберите порог слов (${adm.wordsKnown}/${exam.minWords})`}
+                    Допуск не получен: сначала сдайте «{adm.prevLevelLabel || 'предыдущий уровень'}»
                   </span>
                 )}
                 <Button

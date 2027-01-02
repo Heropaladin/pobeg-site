@@ -27,10 +27,11 @@ import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
 import { GodEditPanel } from './god-panel'
+import { ProfileChips, type ProfileChipItem } from './profile-chips'
 import { StudyHistorySection, StudyStatsSection } from './study-history-stats'
 import { useMounted } from '@/lib/use-mounted'
 import { useToast } from '@/hooks/use-toast'
-import { BookOpen, Check, ChevronDown, Crown, Eye, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
+import { BookOpen, Check, Crown, Eye, Flame, Gift, Loader2, Lock, Pencil, Zap } from 'lucide-react'
 
 // ─── Склад булочек Галлины ─────────────────────────────────────────────────────
 // 4 именные булочки (Пышка-упружка, Сердечная, Подтянутая плюшка, Персик в глазури).
@@ -583,18 +584,6 @@ export function RivalryBunsSection({
 
 // ─── Диалог профиля другого игрока (открывается из ладдера) ───────────────────
 
-function ProfileStat({ emoji, label, value }: { emoji: string; label: string; value: number | string }) {
-  return (
-    <div className="rounded-2xl border border-orange-100 bg-white p-3 text-center">
-      <div className="text-xl" aria-hidden>
-        {emoji}
-      </div>
-      <div className="mt-0.5 text-lg font-black text-gray-900">{value}</div>
-      <div className="text-[10px] font-bold uppercase tracking-wide text-gray-400">{label}</div>
-    </div>
-  )
-}
-
 export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId: string | null; open: boolean; onOpenChange: (v: boolean) => void }) {
   const mounted = useMounted()
   const myId = usePlayer((s) => s.profile.id)
@@ -609,8 +598,17 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
   // Курсы игрока (как в своём профиле): сколько юнитов пройдено в каждом.
   // Показываем только НАЧАТЫЕ курсы (done > 0) — нулевые графы не занимают место
   const [courses, setCourses] = useState<{ courseId: string; name: string; emoji: string; done: number; total: number }[] | null>(null)
-  // God-раскрышка «Статистика и история»: приватные разделы чужого профиля видит только Li
-  const [godStatsOpen, setGodStatsOpen] = useState(false)
+  // ── Вкладки чужого профиля: Обзор / Статистика / История / Булочки ──
+  // Статистика и История — приватные разделы: у god они отдельными вкладками,
+  // у обычных игроков этих вкладок нет вовсе (запрос учителя о приватности)
+  const [dlgTab, setDlgTab] = useState<'overview' | 'stats' | 'history' | 'buns'>('overview')
+  // Смена игрока возвращает на «Обзор» (правка состояния во время рендера —
+  // рекомендованный React способ вместо setState внутри эффекта)
+  const [dlgTabFor, setDlgTabFor] = useState<string | null>(null)
+  if (dlgTabFor !== (playerId ?? null)) {
+    setDlgTabFor(playerId ?? null)
+    setDlgTab('overview')
+  }
 
   useEffect(() => {
     if (!open || !playerId || !mounted) return
@@ -651,9 +649,23 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
       .catch(() => undefined)
   }
 
+  // Капсулы статистики чужого профиля (god может править их состав)
+  const otherChipItems: ProfileChipItem[] = p
+    ? [
+        { id: 'duels', label: 'Дуэлей', emoji: '⚔️', value: p.duels },
+        { id: 'wins', label: 'Побед', emoji: '🏆', value: p.wins },
+        { id: 'bips', label: 'Бипок', emoji: '⚡', value: p.bips },
+        { id: 'bestStudyStreak', label: 'Рекорд бипок', emoji: '🏅', value: p.bestStudyStreak },
+        { id: 'bunsCount', label: 'Булочек', emoji: '🥐', value: p.bunsCount },
+        { id: 'unitsCompleted', label: 'Юнитов', emoji: '📗', value: p.unitsCompleted },
+        { id: 'wordsLearned', label: 'Слов', emoji: '🔤', value: p.wordsLearned },
+        { id: 'bestSpeedrun', label: 'Спринт', emoji: '⏱', value: p.bestSpeedrun },
+      ]
+    : []
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto rounded-3xl">
+      <DialogContent className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-3xl sm:max-w-2xl">
         {/* Доступность: сам диалог показывает имя внутри контента — даём скрытый заголовок для скринридеров */}
         <DialogTitle className="sr-only">Профиль игрока</DialogTitle>
         <DialogDescription className="sr-only">Статистика игрока и склад булочек Галлины</DialogDescription>
@@ -689,127 +701,131 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
               </div>
             </div>
 
-            {/* Графы профиля: нулевые скрываем (запрос учителя — «много ненужных
-                значков, где всё по нулям»). Если ВСЁ по нулям — сетки не будет */}
-            {(() => {
-              const stats = [
-                { emoji: '⚔️', label: 'дуэлей', value: p.duels },
-                { emoji: '🏆', label: 'побед', value: p.wins },
-                { emoji: '⏱', label: 'спринт', value: p.bestSpeedrun },
-                // «бипки» — счётчик текущей серии: сбрасывается при пропуске дня учёбы
-                { emoji: '⚡', label: 'бипки', value: p.bips },
-                { emoji: '🏅', label: 'рекорд бипок', value: p.bestStudyStreak },
-                { emoji: '🥐', label: 'булочек', value: p.bunsCount },
-                { emoji: '📗', label: 'юнитов', value: p.unitsCompleted },
-                { emoji: '🔤', label: 'слов', value: p.wordsLearned },
-              ].filter((s) => s.value > 0)
-              if (stats.length === 0) return null
-              return (
-                <div className="grid grid-cols-3 gap-2">
-                  {stats.map((s) => (
-                    <ProfileStat key={s.label} emoji={s.emoji} label={s.label} value={s.value} />
-                  ))}
-                </div>
+            {/* Вкладки чужого профиля: статистика, история и булочки расфасованы
+                по отдельным вкладкам, чтобы не занимали весь экран одним пластом */}
+            <div className="flex gap-1 rounded-2xl bg-[#FAF6EC] p-1" role="tablist" aria-label="Разделы профиля">
+              {(
+                [
+                  { id: 'overview', label: '👤 Обзор', show: true },
+                  { id: 'stats', label: '📈 Статистика', show: godActive },
+                  { id: 'history', label: '📅 История', show: godActive },
+                  { id: 'buns', label: '🥐 Булочки', show: true },
+                ] as const
               )
-            })()}
-
-            {/* Курсы игрока: какие языки/курсы изучает (как в своём профиле).
-                Только начатые курсы — нулевые не занимают место */}
-            {courses !== null && courses.filter((c) => c.done > 0).length > 0 && (
-              <div>
-                <h3 className="mb-2 flex items-center gap-1.5 text-sm font-black text-gray-900">
-                  <BookOpen className="h-4 w-4 text-teal-500" /> Изучаемые курсы
-                </h3>
-                <div className="space-y-2">
-                  {courses
-                    .filter((c) => c.done > 0)
-                    .map((c) => (
-                      <div key={c.courseId} className="rounded-2xl border border-orange-100 bg-white px-3.5 py-2.5">
-                        <div className="flex items-center justify-between gap-3 text-sm">
-                          <span className="min-w-0 truncate font-bold text-gray-800">
-                            <span aria-hidden>{c.emoji}</span> {c.name}
-                          </span>
-                          <span className="shrink-0 font-black text-teal-600">
-                            {c.done} из {c.total}
-                          </span>
-                        </div>
-                        <Progress value={c.total > 0 ? (c.done / c.total) * 100 : 0} className="mt-1.5 h-1.5 bg-orange-100 [&>div]:bg-teal-500" aria-label={`Прогресс курса ${c.name}`} />
-                      </div>
-                    ))}
-                </div>
-              </div>
-            )}
-
-            {/* Прогресс по лягушкам: НЕСКОЛЬКО лягушек — по одной на язык
-                (эмодзи на цвете иконки + флаг языка + стадия) */}
-            {(p.frogs ?? []).map((frog) => (
-              <div key={frog.frogId} className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3">
-                <div className="flex items-center justify-between gap-2 text-xs font-black text-emerald-700">
-                  <span className="flex min-w-0 items-center gap-1">
-                    <span
-                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-sm"
-                      style={{ backgroundColor: frogIconColor(frog.color) }}
-                      aria-hidden
-                    >
-                      {frog.emoji}
-                    </span>
-                    <span className="min-w-0 truncate">{frog.frogName}</span>
-                    <span aria-hidden>{frogLangByCode(frog.lang).flag}</span>
-                    <span className="font-semibold text-gray-400">· {frogStageOf(frog.totalWords).stage.title}</span>
-                  </span>
-                  <span className="shrink-0">скормлено слов: {frog.totalWords}</span>
-                </div>
-              </div>
-            ))}
-
-            {p.studyStreak > 0 && (
-              <div className="rounded-2xl bg-orange-50/70 p-3">
-                <div className="flex items-center justify-between text-xs font-black text-orange-600">
-                  <span className="inline-flex items-center gap-1">
-                    <Flame className="h-3.5 w-3.5" /> До следующей булочки:{' '}
-                    {daysToNextBun(p.studyStreak, p.bunsEarned)} {pluralDays(daysToNextBun(p.studyStreak, p.bunsEarned))}
-                  </span>
-                  <span>
-                    {bunSlotProgress(p.studyStreak, p.bunsEarned)}/{BUN_STREAK_AT}
-                  </span>
-                </div>
-                <Progress value={(bunSlotProgress(p.studyStreak, p.bunsEarned) / BUN_STREAK_AT) * 100} className="mt-2 h-2 bg-orange-100 [&>div]:bg-orange-400" />
-              </div>
-            )}
-
-            <div>
-              <h3 className="mb-2 flex items-center gap-1.5 text-sm font-black text-gray-900">
-                <span aria-hidden>🥐</span> Склад булочек Галлины ({p.bunsCount})
-              </h3>
-              <BunsSection buns={fresh?.data?.buns ?? []} studyStreak={p.studyStreak} />
+                .filter((t) => t.show)
+                .map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={dlgTab === t.id}
+                    onClick={() => setDlgTab(t.id)}
+                    className={`flex-1 rounded-xl px-2 py-1.5 text-xs font-black transition ${
+                      dlgTab === t.id ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-400 hover:text-gray-600'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
             </div>
 
-            {/* God-режим (только Li): приватные разделы чужого профиля — статистика
-                и история занятий. У обычных игроков кнопки нет, чужие дни/ошибки
-                не подсмотреть (запрос учителя о приватности) */}
-            {godActive && !isMe && (
-              <div className="rounded-2xl border border-dashed border-purple-300 bg-purple-50/40">
-                <button
-                  type="button"
-                  onClick={() => setGodStatsOpen((v) => !v)}
-                  aria-expanded={godStatsOpen}
-                  className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-                >
-                  <span className="text-sm font-black text-purple-900">🧪 Статистика и история (god)</span>
-                  <ChevronDown className={`h-4 w-4 shrink-0 text-purple-600 transition ${godStatsOpen ? 'rotate-180' : ''}`} aria-hidden />
-                </button>
-                {godStatsOpen && (
-                  <div className="space-y-4 border-t border-purple-200 px-3.5 py-3">
-                    <div>
-                      <div className="mb-1.5 text-xs font-black text-purple-900">📈 Статистика</div>
-                      <StudyStatsSection playerId={p.id} />
-                    </div>
-                    <div>
-                      <div className="mb-1.5 text-xs font-black text-purple-900">📅 История</div>
-                      <StudyHistorySection playerId={p.id} />
+            {/* ═══ Вкладка «Обзор»: капсулы + курсы + лягушки + до булочки ═══ */}
+            {dlgTab === 'overview' && (
+              <div className="space-y-4">
+                {/* Капсулы статистики: god может править состав (убрать/вернуть чипсы) */}
+                <ProfileChips items={otherChipItems} playerId={p.id} editable={godActive && !isMe} />
+
+                {/* Курсы игрока: какие языки/курсы изучает (как в своём профиле).
+                    Только начатые курсы — нулевые не занимают место */}
+                {courses !== null && courses.filter((c) => c.done > 0).length > 0 && (
+                  <div>
+                    <h3 className="mb-2 flex items-center gap-1.5 text-sm font-black text-gray-900">
+                      <BookOpen className="h-4 w-4 text-teal-500" /> Изучаемые курсы
+                    </h3>
+                    <div className="space-y-2">
+                      {courses
+                        .filter((c) => c.done > 0)
+                        .map((c) => (
+                          <div key={c.courseId} className="rounded-2xl border border-orange-100 bg-white px-3.5 py-2.5">
+                            <div className="flex items-center justify-between gap-3 text-sm">
+                              <span className="min-w-0 truncate font-bold text-gray-800">
+                                <span aria-hidden>{c.emoji}</span> {c.name}
+                              </span>
+                              <span className="shrink-0 font-black text-teal-600">
+                                {c.done} из {c.total}
+                              </span>
+                            </div>
+                            <Progress value={(c.total > 0 ? (c.done / c.total) * 100 : 0)} className="mt-1.5 h-1.5 bg-orange-100 [&>div]:bg-teal-500" aria-label={`Прогресс курса ${c.name}`} />
+                          </div>
+                        ))}
                     </div>
                   </div>
                 )}
+
+                {/* Прогресс по лягушкам: НЕСКОЛЬКО лягушек — по одной на язык
+                    (эмодзи на цвете иконки + флаг языка + стадия) */}
+                {(p.frogs ?? []).length > 0 && (
+                  <div className="space-y-2">
+                    {(p.frogs ?? []).map((frog) => (
+                      <div key={frog.frogId} className="rounded-2xl border border-emerald-100 bg-emerald-50/70 p-3">
+                        <div className="flex items-center justify-between gap-2 text-xs font-black text-emerald-700">
+                          <span className="flex min-w-0 items-center gap-1">
+                            <span
+                              className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-sm"
+                              style={{ backgroundColor: frogIconColor(frog.color) }}
+                              aria-hidden
+                            >
+                              {frog.emoji}
+                            </span>
+                            <span className="min-w-0 truncate">{frog.frogName}</span>
+                            <span aria-hidden>{frogLangByCode(frog.lang).flag}</span>
+                            <span className="font-semibold text-gray-400">· {frogStageOf(frog.totalWords).stage.title}</span>
+                          </span>
+                          <span className="shrink-0">скормлено слов: {frog.totalWords}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {p.studyStreak > 0 && (
+                  <div className="rounded-2xl bg-orange-50/70 p-3">
+                    <div className="flex items-center justify-between text-xs font-black text-orange-600">
+                      <span className="inline-flex items-center gap-1">
+                        <Flame className="h-3.5 w-3.5" /> До следующей булочки:{' '}
+                        {daysToNextBun(p.studyStreak, p.bunsEarned)} {pluralDays(daysToNextBun(p.studyStreak, p.bunsEarned))}
+                      </span>
+                      <span>
+                        {bunSlotProgress(p.studyStreak, p.bunsEarned)}/{BUN_STREAK_AT}
+                      </span>
+                    </div>
+                    <Progress value={(bunSlotProgress(p.studyStreak, p.bunsEarned) / BUN_STREAK_AT) * 100} className="mt-2 h-2 bg-orange-100 [&>div]:bg-orange-400" />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ═══ Вкладка «Статистика» (god): время, юниты, ошибки, процент ═══ */}
+            {dlgTab === 'stats' && godActive && (
+              <div>
+                <StudyStatsSection playerId={p.id} />
+              </div>
+            )}
+
+            {/* ═══ Вкладка «История» (god): какие юниты проходил, по дням ═══ */}
+            {dlgTab === 'history' && godActive && (
+              <div>
+                <StudyHistorySection playerId={p.id} />
+              </div>
+            )}
+
+            {/* ═══ Вкладка «Булочки»: склад Галлины отдельной вкладкой ═══ */}
+            {dlgTab === 'buns' && (
+              <div>
+                <h3 className="mb-2 flex items-center gap-1.5 text-sm font-black text-gray-900">
+                  <span aria-hidden>🥐</span> Склад булочек Галлины ({p.bunsCount})
+                </h3>
+                <BunsSection buns={fresh?.data?.buns ?? []} studyStreak={p.studyStreak} />
               </div>
             )}
 
@@ -822,11 +838,13 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
                   xp: p.xp,
                   totalXp: p.totalXp,
                   bips: p.bips,
-                  lastBips: p.lastBips ?? 0,
                 }}
+                lostBips={p.lastBips ?? 0}
+                frogs={p.frogs ?? []}
                 showDanger
                 isTest={p.isTest}
                 onStatsApplied={() => refreshProfile(p.id)}
+                onFrogsChanged={() => refreshProfile(p.id)}
                 onDeleted={() => onOpenChange(false)}
               />
             )}

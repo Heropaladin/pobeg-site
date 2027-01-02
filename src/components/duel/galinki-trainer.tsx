@@ -205,10 +205,12 @@ export interface GalinkiInlineSource {
   pool?: { id: string; translation: string }[]
 }
 
-/** Цель тренажёра-задания: 'levels' — довести слова до 2-го уровня (по умолчанию),
- *  тренироваться value минут или набрать value баллов.
- *  Для 'levels': target считается внутри тренажёра — минимум из 10 и числа слов:
- *  10+ слов — 2-й уровень у 10 из них; слов меньше 10 — у ВСЕХ слов юнита. */
+/** Цель тренажёра-задания: 'levels' — ответить на 10 РАЗНЫХ вопросов дважды
+ *  без ошибок (по умолчанию), тренироваться value минут или набрать value баллов.
+ *  Для 'levels': цель считается внутри тренажёра — минимум из 10 и числа вопросов:
+ *  10+ вопросов — по 2 верных подряд у 10 РАЗНЫХ; меньше 10 — у ВСЕХ вопросов.
+ *  Ошибка сбрасывает счётчик вопроса; вопросы идут по кругу БЕЗ ожидания
+ *  SRS-срока — ученик не сидит, пока слова «откатятся по времени». */
 export interface GalinkiGoal {
   kind: 'time' | 'points' | 'levels'
   value: number
@@ -240,12 +242,13 @@ export function GalinkiTrainer({
   /** Верно отвеченное слово — стрик «работы над ошибками» +1 */
   onCorrectWord?: (word: string) => void
   /**
-   * Цель тренажёра-задания (блок юнита с goal): 'levels' — довести слова до 2-го
-   * уровня мастерства (у 10 слов; если в блоке меньше — у всех, запрос игрока:
-   * «не нужно до посинения одни и те же вопросы заучивать»), набрать value баллов
-   * (по скорости ответа) или провести в тренировке value минут (без учёта паузы).
-   * Пока цель не достигнута, слова циклически возвращаются; по достижении —
-   * банер «цель достигнута», тренироваться можно и дальше.
+   * Цель тренажёра-задания (блок юнита с goal): 'levels' — ответить на 10 разных
+   * вопросов ДВАЖДЫ без ошибок (ошибка сбрасывает счётчик вопроса; если вопросов
+   * меньше 10 — довести до двух верных подряд все), набрать value баллов (по
+   * скорости ответа) или провести в тренировке value минут. Пока цель не
+   * достигнута, вопросы идут ПО КРУГУ сразу (без ожидания «отката по времени»);
+   * по достижении — банер «цель достигнута»: можно идти дальше ИЛИ остаться
+   * тренироваться (тоже без ожидания).
    */
   goal?: GalinkiGoal | null
   /** Слова, которые нужно показывать чаще (проблемные из связанного тренажёра юнита):
@@ -270,6 +273,24 @@ export function GalinkiTrainer({
   const [sessionPoints, setSessionPoints] = useState(0)
   const [activeMs, setActiveMs] = useState(0)
   const [goalDone, setGoalDone] = useState(false)
+  // ── Цель «2 раза без ошибок» (kind 'levels') ──
+  // Каждый вопрос нужно ответить верно ДВАЖДЫ ПОДРЯД (ошибка сбрасывает его счётчик).
+  // Прогресс хранится в localStorage по колоде: перезапустил урок — продолжил
+  // с того же места (уже выполненные вопросы заново не спрашиваются).
+  const [streaks, setStreaks] = useState<Record<string, number>>({})
+  // Курсор карусели goal-режима: на какой карточке из пула сейчас стоим
+  const [goalCursor, setGoalCursor] = useState(0)
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(`galinki-streak2:${deckId}`)
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, number>
+        if (parsed && typeof parsed === 'object') setStreaks(parsed)
+      }
+    } catch {
+      /* приватный режим — прогресс серии живёт до перезагрузки */
+    }
+  }, [deckId])
   // Карточка, на которую только что ответили: держим её на экране всю паузу показа.
   // Без этого оптимистичное обновление сразу делало «current» следующую карточку —
   // вспышка от отвеченной рендерилась поверх следующей (чужой правильный ответ зелёным).
@@ -408,8 +429,27 @@ export function GalinkiTrainer({
     return () => window.clearInterval(t)
   }, [])
 
-  // ── Цель «время»: активное время тренировки (тикает раз в секунду, пауза не считается) ──
-  const doneAllNow = items.length > 0 && items.every((i) => i.srsDue > Date.now())
+  // ── Цель «2 раза без ошибок» ('levels'): сколько вопросов уже выполнено ──
+  // Вопрос выполнен, когда на него ответили верно ДВАЖДЫ ПОДРЯД (ошибка сбрасывает).
+  const streakDoneCount = useMemo(
+    () => items.filter((i) => (streaks[i.id] ?? 0) >= 2).length,
+    [items, streaks],
+  )
+  const streakTarget = Math.min(10, Math.max(1, items.length))
+  const goalReached = goal
+    ? goal.kind === 'points'
+      ? sessionPoints >= goal.value
+      : goal.kind === 'time'
+        ? activeMs >= goal.value * 60_000
+        : items.length > 0 && streakDoneCount >= streakTarget
+    : false
+
+  // ── Цель «время»: активное время тренировки (тикает раз в секунду, пауза не считается).
+  // В goal-режиме слова идут ПО КРУГУ без ожидания — «пауза всё повторено» не нужна:
+  // время не замирает, пока не достигнута цель ──
+  const doneAllNow = goal
+    ? items.length > 0 && goalReached
+    : items.length > 0 && items.every((i) => i.srsDue > Date.now())
   useEffect(() => {
     if (!goal || goal.kind !== 'time' || goalDone) return
     if (phase !== 'playing') return
@@ -423,22 +463,6 @@ export function GalinkiTrainer({
   const onGoalReachedRef = useRef(onGoalReached)
   onGoalReachedRef.current = onGoalReached
   const goalReachedRef = useRef(false)
-  // ── Цель «уровни»: сколько слов уже на 2-м уровне+ (или в «Повторении») ──
-  // items обновляются оптимистично после каждого ответа (applySrs) — счётчик
-  // растёт по ходу тренировки. Цель: минимум из 10 и числа слов (меньше 10 слов —
-  // довести до 2-го уровня все).
-  const level2Count = useMemo(
-    () => items.filter((i) => i.masteryLevel >= 2 || i.srsInterval >= 86_400).length,
-    [items],
-  )
-  const levelTarget = Math.min(10, Math.max(1, items.length))
-  const goalReached = goal
-    ? goal.kind === 'points'
-      ? sessionPoints >= goal.value
-      : goal.kind === 'time'
-        ? activeMs >= goal.value * 60_000
-        : items.length > 0 && level2Count >= levelTarget
-    : false
   useEffect(() => {
     if (goal && goalReached && !goalReachedRef.current) {
       goalReachedRef.current = true
@@ -447,8 +471,9 @@ export function GalinkiTrainer({
     }
   }, [goal, goalReached])
 
-  // ── Автоцикл слов под цель: все карточки ушли на повтор — слова возвращаются
-  // сразу (SRS-уровни сохраняются), тренировка продолжается, пока цель не набрана ──
+  // ── Автоцикл слов БЕЗ цели: все карточки ушли на повтор — слова возвращаются
+  // сразу (SRS-уровни сохраняются). В goal-режиме это не нужно: очередь
+  // вращается по кругу сама, независимо от SRS-сроков ──
   const recycledRef = useRef(false)
   useEffect(() => {
     if (!goal || goalDone || phase !== 'playing') return
@@ -549,7 +574,20 @@ export function GalinkiTrainer({
     () => items.filter((i) => i.srsDue <= now).sort((a, b) => a.srsDue - b.srsDue || (a.id < b.id ? -1 : 1)),
     [items, now],
   )
-  const current = dueItems[0] ?? null
+  // ── Очередь goal-режима: вопросы идут ПО КРУГУ, не дожидаясь SRS-срока ──
+  // Сначала невыполненные (серия < 2 верных подряд); когда цель достигнута —
+  // все слова по кругу («продолжить или остаться тренироваться дальше»).
+  // Ученик больше не сидит, пока слова «откатятся по времени».
+  const pendingIds = useMemo(
+    () => items.filter((i) => (streaks[i.id] ?? 0) < 2).map((i) => i.id),
+    [items, streaks],
+  )
+  const rotationPool = pendingIds.length > 0 ? pendingIds : items.map((i) => i.id)
+  const rotationCurrent =
+    rotationPool.length > 0
+      ? (items.find((i) => i.id === rotationPool[goalCursor % rotationPool.length]) ?? null)
+      : null
+  const current = goal ? rotationCurrent : (dueItems[0] ?? null)
   const nextItem = dueItems[1] ?? null
 
   // Варианты ответа: перегенерируются на каждом показе (cardNonce) — повторное
@@ -600,6 +638,24 @@ export function GalinkiTrainer({
       setSessionPoints((p) => (rating === 'again' ? p : p + RATING_POINTS[rating]))
       onAnswerResult?.(rating !== 'again', current.word, rating)
 
+      // Цель «2 раза без ошибок»: верный ответ +1 к серии вопроса, ошибка/«Не знаю»
+      // сбрасывает серию. Прогресс — в localStorage по колоде (переживает уроки).
+      // Карусель goal-режима сразу крутится дальше — без ожидания SRS-срока.
+      if (goal) {
+        const wordId = current.id
+        setStreaks((prev) => {
+          const nextVal = correct ? (prev[wordId] ?? 0) + 1 : 0
+          const next = { ...prev, [wordId]: nextVal }
+          try {
+            window.localStorage.setItem(`galinki-streak2:${deckId}`, JSON.stringify(next))
+          } catch {
+            /* приватный режим — серия живёт до перезагрузки */
+          }
+          return next
+        })
+        setGoalCursor((c) => c + 1)
+      }
+
       const levelUp = updated.masteryLevel > current.masteryLevel
       const graduated = !isReview(current) && isReview(updated)
       setFlash({ chosen: info.chosen, correctIndex, correct, reveal: info.chosen < 0, rating, levelUp, graduated, timedOut: info.timedOut })
@@ -618,7 +674,7 @@ export function GalinkiTrainer({
         setCardNonce((n) => n + 1)
       }, pause)
     },
-    [current, options, flash, phase, deckId, playerId],
+    [current, options, flash, phase, deckId, playerId, goal],
   )
 
   // «Далее» после истёкшего времени: SRS «Опоздал» уже применён при заморозке —
@@ -774,10 +830,18 @@ export function GalinkiTrainer({
     )
   }
 
-  const remaining = dueItems.length
+  const remaining = goal ? pendingIds.length : dueItems.length
   const nextPreload = flashCard ? (dueItems[0] ?? null) : nextItem
   const done = !viewCard
-  const progressPct = remaining === 0 && !flashCard ? 100 : Math.min(100, Math.round((answered / (answered + remaining)) * 100))
+  // Прогресс-бар сессии: в goal-режиме «levels» — доля выполненных вопросов цели,
+  // иначе — доля отвеченных карточек
+  const goalProgressPct = Math.min(100, Math.round((streakDoneCount / streakTarget) * 100))
+  const progressPct =
+    goal && goal.kind === 'levels'
+      ? goalProgressPct
+      : remaining === 0 && !flashCard
+        ? 100
+        : Math.min(100, Math.round((answered / (answered + remaining)) * 100))
   const nextDueMs = done ? items.reduce<number | null>((min, i) => (i.srsDue > now && (min === null || i.srsDue < min) ? i.srsDue : min), null) : null
 
   // Индикатор уровня: «Новое · Уровень 1» / «Уровень N» / «Повторение»
@@ -863,8 +927,8 @@ export function GalinkiTrainer({
                 ? `Цель достигнута: ${sessionPoints} из ${goal.value} баллов`
                 : goal.kind === 'time'
                   ? `Цель достигнута: ${mmss(activeMs)} из ${goal.value} мин`
-                  : `Цель достигнута: 2-й уровень у ${level2Count} из ${levelTarget} слов`}
-              — можно идти дальше
+                  : `Цель достигнута: ${streakDoneCount} из ${streakTarget} вопросов отвечены дважды без ошибок`}
+              — можно идти дальше (тренироваться тоже можно)
             </span>
           ) : (
             <>
@@ -879,8 +943,8 @@ export function GalinkiTrainer({
                           ? sessionPoints
                           : goal.kind === 'time'
                             ? activeMs / 60_000
-                            : level2Count) /
-                          (goal.kind === 'levels' ? levelTarget : goal.value)) *
+                            : streakDoneCount) /
+                          (goal.kind === 'levels' ? streakTarget : goal.value)) *
                           100,
                       ),
                     )}%`,
@@ -892,7 +956,7 @@ export function GalinkiTrainer({
                   ? `Цель: ${goal.value} баллов · набрано ${sessionPoints}`
                   : goal.kind === 'time'
                     ? `Цель: ${goal.value} мин · ${mmss(activeMs)}`
-                    : `Цель: 2-й уровень у ${levelTarget} ${levelTarget === 1 ? 'слова' : 'слов'} · на 2-м уровне ${level2Count}`}
+                    : `Цель: ${streakTarget} разных вопросов по 2 раза без ошибок · выполнено ${streakDoneCount}`}
               </span>
             </>
           )}

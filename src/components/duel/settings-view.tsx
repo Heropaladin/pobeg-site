@@ -22,14 +22,13 @@ import {
 import { api, type StorageInfo } from '@/lib/api'
 import { speak } from '@/lib/speech'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId, type NavButtonSetting } from '@/lib/player'
-import { useGodMode, isGodAccount } from '@/lib/god-mode'
+import { isGodAccount } from '@/lib/god-mode'
 import { effectiveThemeOf, nightHoursLabel, type ThemeMode } from '@/lib/theme'
 import { BookOpen, Moon, Sun } from 'lucide-react'
 import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import type { Tab } from './bottom-nav'
 import { BadgeCheck, CloudCog, Download, FlaskConical, HardDrive, KeyRound, Loader2, LogOut, LogIn, Pencil, RotateCcw, ShieldCheck, SlidersHorizontal, Trash2, Upload, UserPlus, Volume2 } from 'lucide-react'
-import { BugReportsSection } from './bug-reports-section'
 
 // Тестовый профиль из GET /api/player/god
 interface TestPlayerInfo {
@@ -111,11 +110,9 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
     }
     window.setTimeout(() => window.location.reload(), 400)
   }
-  // ── God-режим + уборка тестовых профилей ──
-  // Доступен ТОЛЬКО аккаунту Li: у остальных игроков карточка не отображается,
-  // а сервер отклоняет god-запросы без его учётных данных (403).
-  const god = useGodMode((s) => s.enabled)
-  const setGod = useGodMode((s) => s.setEnabled)
+  // ── Уборка тестовых профилей (god-аккаунт Li) ──
+  // Сам переключатель god-режима переехал из «Настроек» в меню кнопки баг-репорта
+  // (кнопка «🐞» → «GOD MODE»). Здесь осталась только уборка тестовых профилей.
   const isGodOwner = isGodAccount(auth?.username)
   const [testInfo, setTestInfo] = useState<{ testCount: number; testPlayers: TestPlayerInfo[] } | null>(null)
   const [godAuthStale, setGodAuthStale] = useState(false) // сохранённый пароль Li сервер отклонил (403)
@@ -746,28 +743,17 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
           </div>
         </div>
 
-        {/* ── Баг-репорты игроков (god): что сломалось, где, кто ── */}
-        {isGodOwner && <BugReportsSection />}
-
-        {/* God-режим и уборка тестовых профилей — только для аккаунта Li */}
+        {/* ── Уборка тестовых профилей (god-аккаунт Li) ──
+            Сам переключатель god-режима теперь в меню кнопки «🐞» (GOD MODE),
+            а список репортов — там же в меню. Здесь осталась только уборка */}
         {isGodOwner && (
         <div className="rounded-3xl border-2 border-dashed border-purple-300 bg-purple-50/50 p-4 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 font-black text-purple-900">
-                <FlaskConical className="h-4 w-4" aria-hidden /> God-режим
-              </div>
-              <div className="mt-0.5 text-xs text-gray-400">
-                Правка XP и бипок себе и другим игрокам — для тестирования
-              </div>
-            </div>
-            <Switch checked={god} onCheckedChange={setGod} aria-label="Включить god-режим" />
+          <div className="flex items-center gap-1.5 font-black text-purple-900">
+            <FlaskConical className="h-4 w-4" aria-hidden /> Обслуживание god-режима
           </div>
-          {god && (
-            <div className="mt-2 rounded-2xl bg-white px-3 py-2 text-xs font-semibold text-purple-700">
-              Включён: панель правки появилась во вкладке «Профиль» и в чужих профилях из «Топа».
-            </div>
-          )}
+          <div className="mt-0.5 text-xs text-gray-400">
+            God-режим включается кнопкой «🐞» (меню → GOD MODE)
+          </div>
           {godAuthStale && (
             <div className="mt-2 rounded-2xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-600">
               ⚠️ Сохранённый пароль Li не подошёл — god-правки отклоняются. Выйдите из аккаунта и войдите заново
@@ -775,7 +761,7 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
             </div>
           )}
 
-          {/* Кнопка удаления тестовых профилей — работает независимо от god-режима */}
+          {/* Кнопка удаления тестовых профилей */}
           <div className="mt-3 border-t border-purple-200 pt-3">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">

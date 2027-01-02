@@ -30,7 +30,7 @@ import { XpSyncBanner } from './xp-sync-banner'
 import { BugReportButton } from './bug-report'
 import { resetBugContext } from '@/lib/bug-context'
 import { api } from '@/lib/api'
-import { syncGodAutoEnable, isGodAccount } from '@/lib/god-mode'
+import { isGodAccount } from '@/lib/god-mode'
 import {
   dismissAuthGate,
   isAuthGateDismissed,
@@ -172,12 +172,9 @@ export default function App() {
     initXpSync()
   }, [])
 
-  // God-режим включается сам во вкладке владельца (аккаунт Li): при входе в
-  // аккаунт в ЛЮБОЙ вкладке — превью или обычное окно — правки контента доступны
-  // сразу, без ручного переключателя в Настройках.
-  useEffect(() => {
-    syncGodAutoEnable(auth?.username)
-  }, [auth?.username])
+  // God-режим включается ВРУЧНУЮ через меню кнопки баг-репорта («🐞» → GOD MODE):
+  // автовключение при входе под Li убрано — теперь владелец сам решает, когда
+  // инструмент правки активен (переключатель из «Настроек» тоже убран).
 
   useEffect(() => {
     if (!mounted) return

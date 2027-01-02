@@ -56,7 +56,7 @@ export function GalinkiBlockView({
       : block.goal === 'points'
         ? { kind: 'points', value: block.goalPoints ?? 30 }
         : block.goal === 'levels'
-          ? { kind: 'levels', value: 0 } // цель считается в тренажёре: 2-й уровень у 10 слов (или у всех, если их меньше)
+          ? { kind: 'levels', value: 0 } // цель считается в тренажёре: 10 РАЗНЫХ вопросов по 2 раза без ошибок (меньше 10 вопросов — все)
           : null
   const isGoalTrainer = goal !== null
 

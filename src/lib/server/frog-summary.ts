@@ -19,6 +19,8 @@ export interface FrogSummaryRow {
   bestTotalWords: number
   escapes: number
   deaths: number
+  /** God-режим: дневной лимит снят (кнопка «снять лимит» уже нажата) */
+  godUnlocked?: boolean
 }
 
 // У игрока НЕСКОЛЬКО лягушек (по одной на язык) — возвращаем все, от старой к новой
@@ -41,6 +43,7 @@ export async function getFrogSummaries(playerId: string): Promise<FrogSummaryRow
         bestTotalWords: true,
         escapes: true,
         deaths: true,
+        godUnlocked: true,
       },
     })
     return frogs.map((f) => ({
@@ -57,6 +60,7 @@ export async function getFrogSummaries(playerId: string): Promise<FrogSummaryRow
       bestTotalWords: f.bestTotalWords,
       escapes: f.escapes,
       deaths: f.deaths,
+      godUnlocked: f.godUnlocked,
     }))
   } catch {
     return []

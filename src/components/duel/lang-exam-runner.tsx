@@ -33,7 +33,7 @@ import { api, type ExamDto, type ExamResultDto, type ExamStartDto } from '@/lib/
 import { speak } from '@/lib/speech'
 import { languageLevelLabel } from '@/lib/language-levels'
 import { langLabel } from '@/lib/langs'
-import { Award, Check, ChevronRight, ChevronLeft, CircleAlert, GraduationCap, Loader2, Lock, Volume2, X } from 'lucide-react'
+import { Award, Check, ChevronRight, ChevronLeft, CircleAlert, GraduationCap, Loader2, Volume2, X } from 'lucide-react'
 
 const SECTION_ICONS: Record<string, string> = {
   listening: '🎧',
@@ -585,34 +585,15 @@ export function LangExamRunner({
             </div>
           )}
 
-          {/* Допуск: слова уровня + обязательные юниты */}
+          {/* Допуск: жёстких требований нет — только предыдущий экзамен лестницы */}
           {adm && (
-            <div className="mt-4 space-y-1.5 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
-              <div className="flex items-center justify-between gap-2">
-                <span>Слов уровня {exam.minWordLevel}+ в изучении</span>
-                <span className={adm.wordsKnown >= exam.minWords ? 'text-emerald-600' : 'text-rose-500'}>
-                  {adm.wordsKnown} / {exam.minWords}
-                </span>
-              </div>
-              {adm.units.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="shrink-0">Юниты:</span>
-                  {adm.units.map((u) => (
-                    <span
-                      key={u.id}
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${u.done ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-50 text-rose-500'}`}
-                      title={u.done ? 'Юнит пройден' : 'Юнит ещё не пройден'}
-                    >
-                      {u.done ? <Check className="h-3 w-3" aria-hidden /> : <Lock className="h-3 w-3" aria-hidden />}
-                      {u.title}
-                    </span>
-                  ))}
-                </div>
+            <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
+              <span>Допуск к экзамену</span>
+              {adm.eligible ? (
+                <span className="text-emerald-600">получен</span>
+              ) : (
+                <span className="text-rose-500">пока не получен — сначала сдайте «{adm.prevLevelLabel || 'предыдущий'}»</span>
               )}
-              <div className="flex items-center justify-between gap-2">
-                <span>Допуск к экзамену</span>
-                <span className={adm.eligible ? 'text-emerald-600' : 'text-rose-500'}>{adm.eligible ? 'получен' : 'пока не получен'}</span>
-              </div>
             </div>
           )}
 

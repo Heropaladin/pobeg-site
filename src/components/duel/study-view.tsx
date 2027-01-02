@@ -40,7 +40,7 @@ import { GameLogo } from './game-logo'
 import type { CourseWithUnits, CourseWordsDto } from '@/lib/types'
 import { langFromSpeechLang } from '@/lib/langs'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, HelpCircle, ListChecks, Loader2, Pencil, Plus, Puzzle, RotateCcw, Trash2, Zap } from 'lucide-react'
+import { BookMarked, BookOpen, Check, CheckCircle2, GraduationCap, ListChecks, Loader2, Pencil, Plus, RotateCcw, Trash2, Zap } from 'lucide-react'
 
 const COURSE_EMOJIS = ['🇪🇸', '🇬🇧', '🇫🇷', '🇩🇪', '🇮🇹', '🇵🇹', '🇷🇺', '🇯🇵', '🇰🇷', '🇨🇳', '🌍', '📚', '🧠', '🎼', '💻', '🧮']
 
@@ -88,39 +88,10 @@ interface UnitProgressInfo {
   wordsDone: string[]
 }
 
-/** Переключатель внутри курса: «Юниты» или «Экзамены» на уровень языка.
-    Тот же стиль, что у бывшего верхнего переключателя «Курсы | Экзамены». */
-function CourseTabSwitcher({ tab, onChange }: { tab: 'units' | 'exams'; onChange: (t: 'units' | 'exams') => void }) {
-  const tabs: { id: 'units' | 'exams'; label: string; icon: '📘' | '🎓' }[] = [
-    { id: 'units', label: 'Юниты', icon: '📘' },
-    { id: 'exams', label: 'Экзамены', icon: '🎓' },
-  ]
-  return (
-    <div className="mx-auto mb-4 flex w-full max-w-xs rounded-full bg-white p-1 shadow-sm" role="tablist" aria-label="Юниты или экзамены курса">
-      {tabs.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          role="tab"
-          aria-selected={tab === t.id}
-          onClick={() => onChange(t.id)}
-          className={`flex-1 rounded-full px-4 py-2 text-sm font-black transition ${
-            tab === t.id ? 'bg-teal-500 text-white shadow' : 'text-gray-500 hover:text-gray-700'
-          }`}
-        >
-          <span className="mr-1" aria-hidden>
-            {t.icon}
-          </span>
-          {t.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPractice }: StudyViewProps) {
-  // ── Вкладка внутри курса: «Юниты» или «Экзамены» (на уровень языка).
-  // Смена курса всегда возвращает на «Юниты».
+  // ── Раздел курса: «Юниты» или «Экзамены» — выбирается КНОПКАМИ на карточке
+  // курса (карточка разделена на 2 равные части). Внутри курса переключателя
+  // больше нет — мусор из меню юнитов убран.
   const [courseTab, setCourseTab] = useState<'units' | 'exams'>('units')
   const [courses, setCourses] = useState<CourseWithUnits[] | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -189,10 +160,9 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
     load()
   }, [load])
 
-  // Смена курса — вкладка сбрасывается на «Юниты»
-  useEffect(() => {
-    setCourseTab('units')
-  }, [courseId])
+  // Раздел курса («Юниты»/«Экзамены») выбирается кнопками на карточке курса —
+  // эффекта сброса больше НЕТ: он перебивал выбор «Экзамены», мгновенно
+  // возвращая игрока на «Юниты» сразу после клика.
 
   // Слова выбранного курса (для кнопки «N слов» и экспорта в Anki)
   useEffect(() => {
@@ -370,7 +340,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   // ─── Список курсов ───
   if (!courseId) {
     return (
-      <div className="mx-auto max-w-2xl px-4 pb-6">
+      <div className="mx-auto max-w-4xl px-4 pb-6">
         <div className="mb-4 flex items-center justify-center gap-3">
           <GameLogo size={56} className="rounded-2xl shadow-md" />
           <div>
@@ -382,43 +352,57 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           {courses!.map((c) => {
             const questions = c.units.reduce((acc, u) => acc + u.questionsCount, 0)
             return (
-              <button
+              <div
                 key={c.id}
-                onClick={() => setCourseId(c.id)}
-                className="group rounded-3xl border-2 border-orange-100 bg-white p-5 text-left shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)] transition hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg"
+                className="group rounded-3xl border-2 border-orange-100 bg-white p-4 shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)] transition hover:border-teal-300 hover:shadow-lg"
               >
-                <div className="flex items-start justify-between">
-                  <span className="text-4xl" aria-hidden>
+                {/* Только название + статистика (юниты, вопросы) — описания и прочий текст убраны */}
+                <div className="flex items-center gap-2.5">
+                  <span className="text-3xl" aria-hidden>
                     {c.emoji}
                   </span>
+                  <h2 className="min-w-0 flex-1 truncate text-lg font-black text-gray-900">{c.name}</h2>
                   {isGod && (
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        openEditCourse(c)
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.stopPropagation()
-                          openEditCourse(c)
-                        }
-                      }}
+                    <button
+                      type="button"
+                      onClick={() => openEditCourse(c)}
                       className="rounded-full p-1.5 text-gray-300 transition hover:bg-orange-50 hover:text-orange-400"
                       aria-label={`Редактировать курс ${c.name}`}
                     >
                       <Pencil className="h-4 w-4" />
-                    </span>
+                    </button>
                   )}
                 </div>
-                <h2 className="mt-2 text-lg font-black text-gray-900 group-hover:text-teal-600">{c.name}</h2>
-                {c.description && <p className="mt-0.5 line-clamp-2 text-xs text-gray-500">{c.description}</p>}
-                <div className="mt-3 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
                   <span className="rounded-full bg-teal-50 px-2 py-0.5 text-teal-600">{c.units.length} юнитов</span>
                   <span className="rounded-full bg-orange-50 px-2 py-0.5 text-orange-500">{questions} вопросов</span>
                 </div>
-              </button>
+                {/* Кнопка разделена на 2 равные части: «Юниты» | «Экзамены» */}
+                <div className="mt-3 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCourseId(c.id)
+                      setCourseTab('units')
+                    }}
+                    className="h-10 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 transition hover:bg-teal-50"
+                    aria-label={`Открыть юниты курса ${c.name}`}
+                  >
+                    <BookOpen className="mr-1 inline h-4 w-4" /> Юниты
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCourseId(c.id)
+                      setCourseTab('exams')
+                    }}
+                    className="h-10 flex-1 rounded-2xl border-2 border-violet-200 font-black text-violet-600 transition hover:bg-violet-50"
+                    aria-label={`Открыть экзамены курса ${c.name}`}
+                  >
+                    <GraduationCap className="mr-1 inline h-4 w-4" /> Экзамены
+                  </button>
+                </div>
+              </div>
             )
           })}
           {isGod && (
@@ -473,266 +457,208 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   }
 
   return (
-    <div className="mx-auto max-w-2xl px-4 pb-6">
+    <div className="mx-auto max-w-4xl px-4 pb-6">
       <button onClick={() => setCourseId(null)} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
         ← Все курсы
       </button>
-      <div className="mb-3 flex items-start gap-3 rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
-        <span className="text-4xl" aria-hidden>
-          {course.emoji}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h1 className="text-xl font-black text-gray-900">{course.name}</h1>
-          {course.description && <p className="text-sm text-gray-500">{course.description}</p>}
-        </div>
+      {/* Компактная шапка курса: только название («GB»-флаг, описание «лексика,
+          грамматика…» и прочий текст убраны по запросу) */}
+      <div className="mb-2.5 flex items-center gap-2">
+        <h1 className="min-w-0 flex-1 truncate text-lg font-black text-gray-900">{course.name}</h1>
         {isGod && (
           <Button
             variant="ghost"
             size="icon"
             onClick={() => setDeleteCourseId(course.id)}
             aria-label="Удалить курс"
-            className="text-gray-300 hover:bg-red-50 hover:text-red-500"
+            className="h-8 w-8 shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
           >
             <Trash2 className="h-4 w-4" />
           </Button>
         )}
       </div>
 
-      {/* Вкладки курса: «Юниты» | «Экзамены» (экзамены переехали внутрь курса) */}
-      <CourseTabSwitcher tab={courseTab} onChange={setCourseTab} />
-
-      {/* Содержимое вкладки «Юниты»: слова курса, работа над ошибками, юниты */}
-      {courseTab === 'units' && (
+      {/* ═══ Раздел «Экзамены»: открывается кнопкой «Экзамены» на карточке курса ═══ */}
+      {courseTab === 'exams' && (
         <>
-      {/* Кнопка «N слов»: браузер слов курса + экспорт колоды Anki (.apkg).
-          Количество живое: пересчитывается при добавлении/удалении слов юнитов. */}
-      {(() => {
-        const totalWords = courseWords ? courseWords.units.reduce((n, u) => n + u.words.length, 0) : null
-        const fallbackWords = course.units.reduce((n, u) => n + (u.wordsCount ?? 0), 0)
-        return (
-          <button
-            onClick={() => setWordsOpen(true)}
-            className="mb-4 flex w-full items-center gap-3 rounded-3xl border border-teal-100 bg-teal-50/60 p-4 text-left shadow-sm transition hover:border-teal-300 hover:bg-teal-50"
-            aria-label="Открыть список слов курса и экспорт в Anki"
-          >
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-teal-500 text-white" aria-hidden>
-              <BookMarked className="h-5 w-5" />
-            </span>
-            <span className="min-w-0 flex-1">
-              <span className="block font-black text-gray-900">
-                {courseWordsLoading ? 'Слова курса…' : `${totalWords ?? fallbackWords} ${pluralRu(totalWords ?? fallbackWords, ['слово', 'слова', 'слов'])}`}
-              </span>
-              <span className="block text-xs font-semibold text-gray-500">
-                Нажмите, чтобы посмотреть список и скачать колоду для Anki
-              </span>
-            </span>
+          <button type="button" onClick={() => setCourseTab('units')} className="mb-3 text-sm font-bold text-gray-400 hover:text-teal-600">
+            ← К юнитам
           </button>
-        )
-      })()}
-
-      <WordsDeckDialog
-        open={wordsOpen}
-        onOpenChange={setWordsOpen}
-        courseId={course.id}
-        courseName={course.name}
-        data={courseWords}
-        loading={courseWordsLoading}
-        language={langFromSpeechLang(course.speechLang)}
-      />
-
-      {/* Работа над ошибками: слова И задания юнитов, в которых были ошибки.
-          Записи висят, пока не исправлены (3 верных подряд); дедуп по ошибке. */}
-      <button
-        onClick={() => setMistakesOpen(true)}
-        className={`mb-4 flex w-full items-center gap-3 rounded-3xl border p-4 text-left shadow-sm transition ${
-          wordMistakesCount + quizMistakesCount > 0
-            ? 'border-orange-200 bg-orange-50/60 hover:border-orange-300 hover:bg-orange-50'
-            : 'border-gray-100 bg-gray-50/60 opacity-80'
-        }`}
-        aria-label="Открыть работу над ошибками"
-      >
-        <span
-          className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl text-white ${
-            wordMistakesCount + quizMistakesCount > 0 ? 'bg-orange-500' : 'bg-gray-300'
-          }`}
-          aria-hidden
-        >
-          <ListChecks className="h-5 w-5" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block font-black text-gray-900">
-            {wordMistakesCount + quizMistakesCount > 0
-              ? `Работа над ошибками — ${wordMistakesCount + quizMistakesCount} ${pluralRu(wordMistakesCount + quizMistakesCount, ['ошибка', 'ошибки', 'ошибок'])}`
-              : 'Работа над ошибками — пока пусто'}
-          </span>
-          <span className="block text-xs font-semibold text-gray-500">
-            {wordMistakesCount + quizMistakesCount > 0
-              ? `Слова: ${wordMistakesCount} · Задания: ${quizMistakesCount} · потренируй или скачай колоду для Anki`
-              : 'Ошибёшься в юните — ошибка появится здесь и будет висеть, пока не ответишь верно 3 раза подряд'}
-          </span>
-        </span>
-      </button>
-      <WordMistakesDialog open={mistakesOpen} onOpenChange={setMistakesOpen} />
-
-      <div className="space-y-3">
-        {course.units.map((u, i) => {
-          // Прогресс юнита: пройден — ВСЯ таблетка светится зелёным (запрос игрока);
-          // в маленькой строке статистики: ошибки красным, слова — зелёные/жёлтые/серые
-          const prog = unitProgress[u.id]
-          const completed = prog?.completed ?? false
-          // Живые ошибки юнита: записи «работы над ошибками» этого юнита (слова +
-          // задания). Исправил ошибку (3 верных подряд) — она ушла из списка и
-          // счётчик уменьшился; дубли одной ошибки — одна запись со счётчиком
-          const unitActiveErrors =
-            wordMistakes.filter((m) => m.unitId === u.id).length + quizMistakes.filter((m) => m.unitId === u.id).length
-          return (
-            <div
-              key={u.id}
-              className={`rounded-3xl border-2 p-4 transition ${
-                completed
-                  ? 'border-emerald-400 bg-gradient-to-b from-emerald-100 to-teal-100 shadow-[0_0_30px_-4px_rgba(16,185,129,0.6)] dark:shadow-[0_0_26px_-8px_rgba(16,185,129,0.3)]'
-                  : 'border-orange-100 bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <span
-                  className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl text-sm font-black text-white ${
-                    completed ? 'bg-emerald-500 ring-2 ring-white' : 'bg-teal-500'
-                  }`}
-                >
-                  {completed ? <Check className="h-5 w-5" strokeWidth={3} aria-hidden /> : i + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <h2 className={`font-black ${completed ? 'text-emerald-900' : 'text-gray-900'}`}>{u.title}</h2>
-                  {u.subtitle && (
-                    <p className={`truncate text-xs italic ${completed ? 'text-emerald-700/80' : 'text-gray-400'}`}>{u.subtitle}</p>
-                  )}
-                  {/* Статистика юнита маленькими буквами (не перегружает, но всё видно):
-                      ошибки — красным, слова X/Y — зелёные (все) / жёлтые (частично) / серые (ноль) */}
-                  {prog && (
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-bold">
-                      {unitActiveErrors > 0 && (
-                        <span className="text-red-500" title="Нерешённые ошибки юнита: висят в «Работе над ошибками», пока не ответишь верно 3 раза подряд">
-                          ошибки: {unitActiveErrors}
-                        </span>
-                      )}
-                      {u.wordsCount > 0 && (
-                        <span
-                          className={wordsTextCls(prog.wordsDone.length, u.wordsCount)}
-                          title="Слова юнита, отвеченные верно в тестах слов"
-                        >
-                          слова {prog.wordsDone.length}/{u.wordsCount}
-                        </span>
-                      )}
-                      {completed && (
-                        <span className="inline-flex items-center gap-1 text-teal-600">
-                          <CheckCircle2 className="h-3 w-3" /> пройден
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  <div className="mt-1.5 flex flex-wrap gap-1.5 text-[11px] font-bold">
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-orange-500' : 'bg-orange-50 text-orange-500'}`}>
-                      <BookOpen className="h-3 w-3" /> {u.wordsCount}
-                    </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-teal-600' : 'bg-teal-50 text-teal-600'}`}>
-                      <Puzzle className="h-3 w-3" /> {u.grammarCount}
-                    </span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${completed ? 'bg-white/85 text-gray-500' : 'bg-gray-100 text-gray-500'}`}>
-                      <HelpCircle className="h-3 w-3" /> {u.questionsCount}
-                    </span>
-                  </div>
-                </div>
-                {isGod && (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setDeleteUnitId(u.id)}
-                    aria-label="Удалить юнит"
-                    className="shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                )}
-              </div>
-              <div className="mt-3 flex gap-2">
-                <Button
-                  onClick={() => setUnitId(u.id)}
-                  variant={completed ? 'default' : 'outline'}
-                  className={
-                    completed
-                      ? 'h-11 flex-1 rounded-2xl bg-teal-600 font-black text-white hover:bg-teal-700'
-                      : 'h-11 flex-1 rounded-2xl border-2 border-teal-200 font-black text-teal-600 hover:bg-teal-50'
-                  }
-                >
-                  <GraduationCap className="mr-1 h-4 w-4" /> Урок
-                </Button>
-                <Button
-                  onClick={() => onStartPractice(course.id, u.id)}
-                  disabled={u.questionsCount === 0}
-                  className={
-                    completed
-                      ? 'h-11 flex-1 rounded-2xl bg-emerald-200 font-black text-emerald-800 hover:bg-emerald-300 disabled:opacity-40'
-                      : 'h-11 flex-1 rounded-2xl bg-orange-500 font-black hover:bg-orange-600 disabled:opacity-40'
-                  }
-                >
-                  <Zap className="mr-1 h-4 w-4" /> Практика
-                </Button>
-              </div>
-              {/* Вторая строка: «Экзамен юнита» (если учитель создал экзамен) и
-                  «Начать заново» — ВСЕГДА, не только у пройденных: юнит мог остаться
-                  в странном состоянии (прошёл урок — сервер не засчитал), и без
-                  кнопки игрок был заперт (жалоба: «кнопка пропадает») */}
-              <div className="mt-2 flex gap-2">
-                {u.exam && u.exam.total > 0 && (
-                  <Button
-                    onClick={() => setExamUnitId(u.id)}
-                    className={
-                      u.exam.passed
-                        ? 'h-10 flex-1 rounded-2xl bg-emerald-500 font-black text-white hover:bg-emerald-600'
-                        : 'h-10 flex-1 rounded-2xl bg-violet-500 font-black text-white hover:bg-violet-600'
-                    }
-                  >
-                    {u.exam.passed ? <CheckCircle2 className="mr-1 h-4 w-4" /> : <GraduationCap className="mr-1 h-4 w-4" />}
-                    Экзамен{u.exam.passed ? ' сдан' : ''}
-                  </Button>
-                )}
-                <Button
-                  onClick={() => setResetUnitId(u.id)}
-                  variant="outline"
-                  className="h-10 flex-1 rounded-2xl border-2 border-gray-200 font-black text-gray-500 hover:bg-gray-50"
-                >
-                  <RotateCcw className="mr-1 h-4 w-4" /> Начать заново
-                </Button>
-              </div>
-            </div>
-          )
-        })}
-
-        {isGod && (
-          <button
-            onClick={() => setUnitDialogOpen(true)}
-            className="grid w-full place-items-center rounded-3xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-4 font-black text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
-          >
-            <Plus className="mr-1 inline h-5 w-5" /> Добавить юнит
-          </button>
-        )}
-        <p className="pb-2 text-center text-xs text-gray-400">
-          Юнит = раздел учебника. Слова и грамматика изучаются на «Уроке»{isGod ? ', вопросы добавляются в редакторе юнита.' : '.'}
-        </p>
-          </div>
+          <LangExamsView
+            language={langFromSpeechLang(course.speechLang)}
+            speechLang={course.speechLang}
+            courseName={course.name}
+            playerId={playerId}
+            isGod={isGod}
+          />
         </>
       )}
 
-      {/* Вкладка «Экзамены»: экзамены на уровень языка этого курса */}
-      {courseTab === 'exams' && (
-        <LangExamsView
-          language={langFromSpeechLang(course.speechLang)}
-          speechLang={course.speechLang}
-          courseName={course.name}
-          playerId={playerId}
-          isGod={isGod}
-        />
+      {/* ═══ Раздел «Юниты» ═══ */}
+      {courseTab === 'units' && (
+        <>
+          {/* Компактный блок чипов в одну строку под заголовком курса:
+              [📖 Слова · 271] — список слов и колода Anki; [⚠️ Ошибки · 1] — работа
+              над ошибками (скрывается полностью, когда ошибок 0). Широкие баннеры
+              больше не занимают экран */}
+          {(() => {
+            const totalWords = courseWords ? courseWords.units.reduce((n, u) => n + u.words.length, 0) : null
+            const fallbackWords = course.units.reduce((n, u) => n + (u.wordsCount ?? 0), 0)
+            const mistakes = wordMistakesCount + quizMistakesCount
+            return (
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => setWordsOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-teal-200 bg-teal-50/80 px-3.5 text-xs font-black text-teal-700 transition hover:bg-teal-100"
+                  aria-label="Открыть список слов курса и экспорт в Anki"
+                  title="Список слов курса и экспорт колоды для Anki"
+                >
+                  <BookMarked className="h-4 w-4" aria-hidden />
+                  Слова · {totalWords ?? fallbackWords}
+                </button>
+                {mistakes > 0 && (
+                  <button
+                    onClick={() => setMistakesOpen(true)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-orange-200 bg-orange-50 px-3.5 text-xs font-black text-orange-500 transition hover:bg-orange-100"
+                    aria-label="Открыть работу над ошибками"
+                    title="Слова и задания с ошибками — тренируй, пока не исправишь"
+                  >
+                    <ListChecks className="h-4 w-4" aria-hidden />
+                    Ошибки · {mistakes}
+                  </button>
+                )}
+              </div>
+            )
+          })()}
+
+          <WordsDeckDialog
+            open={wordsOpen}
+            onOpenChange={setWordsOpen}
+            courseId={course.id}
+            courseName={course.name}
+            data={courseWords}
+            loading={courseWordsLoading}
+            language={langFromSpeechLang(course.speechLang)}
+          />
+          <WordMistakesDialog open={mistakesOpen} onOpenChange={setMistakesOpen} />
+
+          {/* Компактные панели юнитов: раньше карточка занимала больше 250px
+              (два ряда больших кнопок + чипы лексики) — на 27" мониторе влезало
+              меньше 4 юнитов. Теперь панель ≈ 90px: строка заголовка со статистикой
+              + один ряд кнопок «Урок · Практика · ↺» */}
+          <div className="space-y-2">
+            {course.units.map((u, i) => {
+              const prog = unitProgress[u.id]
+              const completed = prog?.completed ?? false
+              // Живые ошибки юнита: записи «работы над ошибками» этого юнита
+              const unitActiveErrors =
+                wordMistakes.filter((m) => m.unitId === u.id).length + quizMistakes.filter((m) => m.unitId === u.id).length
+              return (
+                <div
+                  key={u.id}
+                  className={`rounded-2xl border px-3 py-2.5 transition ${
+                    completed
+                      ? 'border-emerald-400 bg-gradient-to-b from-emerald-100 to-teal-100 shadow-[0_0_30px_-4px_rgba(16,185,129,0.6)] dark:shadow-[0_0_26px_-8px_rgba(16,185,129,0.3)]'
+                      : 'border-orange-100 bg-white shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-sm font-black text-white ${
+                        completed ? 'bg-emerald-500 ring-2 ring-white' : 'bg-teal-500'
+                      }`}
+                    >
+                      {completed ? <Check className="h-5 w-5" strokeWidth={3} aria-hidden /> : i + 1}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <h2 className={`truncate text-sm font-black ${completed ? 'text-emerald-900' : 'text-gray-900'}`}>{u.title}</h2>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11px] font-bold">
+                        {u.exam && u.exam.total > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExamUnitId(u.id)}
+                            className={`inline-flex items-center gap-1 hover:underline ${u.exam.passed ? 'text-emerald-600' : 'text-violet-500'}`}
+                            title={u.exam.passed ? 'Экзамен юнита сдан — пересдача открыта' : 'Открыть экзамен юнита'}
+                          >
+                            <GraduationCap className="h-3 w-3" aria-hidden /> экзамен{u.exam.passed ? ' сдан' : ''}
+                          </button>
+                        )}
+                        {unitActiveErrors > 0 && (
+                          <span className="text-red-500" title="Нерешённые ошибки юнита: висят в «Ошибках», пока не ответишь верно 3 раза подряд">
+                            ошибки: {unitActiveErrors}
+                          </span>
+                        )}
+                        {u.wordsCount > 0 && (
+                          <span className={wordsTextCls(prog?.wordsDone.length ?? 0, u.wordsCount)} title="Слова юнита, отвеченные верно в тестах слов">
+                            слова {prog?.wordsDone.length ?? 0}/{u.wordsCount}
+                          </span>
+                        )}
+                        {completed && (
+                          <span className="inline-flex items-center gap-1 text-teal-600">
+                            <CheckCircle2 className="h-3 w-3" aria-hidden /> пройден
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    {isGod && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setDeleteUnitId(u.id)}
+                        aria-label="Удалить юнит"
+                        className="h-8 w-8 shrink-0 text-gray-300 hover:bg-red-50 hover:text-red-500"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex gap-1.5">
+                    <Button
+                      onClick={() => setUnitId(u.id)}
+                      variant={completed ? 'default' : 'outline'}
+                      className={
+                        completed
+                          ? 'h-9 flex-1 rounded-xl bg-teal-600 text-xs font-black text-white hover:bg-teal-700'
+                          : 'h-9 flex-1 rounded-xl border-2 border-teal-200 text-xs font-black text-teal-600 hover:bg-teal-50'
+                      }
+                    >
+                      <GraduationCap className="mr-1 h-3.5 w-3.5" /> Урок
+                    </Button>
+                    <Button
+                      onClick={() => onStartPractice(course.id, u.id)}
+                      disabled={u.questionsCount === 0}
+                      className={
+                        completed
+                          ? 'h-9 flex-1 rounded-xl bg-emerald-200 text-xs font-black text-emerald-800 hover:bg-emerald-300 disabled:opacity-40'
+                          : 'h-9 flex-1 rounded-xl bg-orange-500 text-xs font-black hover:bg-orange-600 disabled:opacity-40'
+                      }
+                    >
+                      <Zap className="mr-1 h-3.5 w-3.5" /> Практика
+                    </Button>
+                    <Button
+                      onClick={() => setResetUnitId(u.id)}
+                      variant="outline"
+                      aria-label="Начать юнит заново"
+                      title="Начать заново — сбросить прогресс урока юнита"
+                      className="h-9 w-9 shrink-0 rounded-xl border-2 border-gray-200 p-0 text-gray-400 hover:bg-gray-50 hover:text-gray-600"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              )
+            })}
+
+            {isGod && (
+              <button
+                onClick={() => setUnitDialogOpen(true)}
+                className="grid w-full place-items-center rounded-2xl border-2 border-dashed border-orange-200 bg-orange-50/30 p-3 font-black text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+              >
+                <Plus className="mr-1 inline h-4 w-4" /> Добавить юнит
+              </button>
+            )}
+          </div>
+        </>
       )}
 
       {/* Диалог создания юнита */}

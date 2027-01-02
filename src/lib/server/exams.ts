@@ -4,7 +4,7 @@
 // повышает языковой уровень игрока (PlayerLanguageLevel, только вверх).
 
 import { db } from '@/lib/db'
-import { languageLevelLabel, languageLevelRank, isHigherLevel } from '@/lib/language-levels'
+import { languageLevelLabel, languageLevelRank, isHigherLevel, LANGUAGE_LEVELS } from '@/lib/language-levels'
 
 export interface ExamAdmission {
   wordsKnown: number
@@ -18,6 +18,9 @@ export interface ExamAdmission {
   /** Текущий уровень игрока на языке экзамена */
   myLevel: string
   myLevelLabel: string
+  /** Подпись ПРЕДЫДУЩЕГО экзамена лестницы («Pre-A1» для A1-): допуск зависит только от него.
+   *  Пусто — экзамен первый в лестнице, допуск открыт сразу. */
+  prevLevelLabel: string
 }
 
 interface ExamLike {
@@ -80,9 +83,15 @@ export async function toExamDto(row: ExamLike, playerId: string | null): Promise
     for (const u of units) u.title = titles.get(u.id) ?? ''
   }
   const missingUnits = units.filter((u) => !u.done).map((u) => u.id)
-  const eligible = wordsKnown >= minWords && missingUnits.length === 0
+  // ── Допуск: НЕ зависит от порогов слов и обязательных юнитов (жёстких требований
+  // нет — они остались только подсказкой учителю при наборе вопросов). Допуск
+  // открыт, если СДАН ПРЕДЫДУЩИЙ экзамен лестницы (уровень игрока не ниже него).
+  // Pre-A1 — самый первый уровень: предыдущего нет, допуск открыт сразу.
   const myRank = languageLevelRank(myLevel)
   const examRank = languageLevelRank(row.code)
+  const prevRank = examRank - 1
+  const prevLevelLabel = prevRank >= 0 ? (LANGUAGE_LEVELS[prevRank]?.label ?? '') : ''
+  const eligible = examRank <= 0 || (prevRank >= 0 && myRank >= prevRank)
 
   return {
     ...row,
@@ -98,6 +107,7 @@ export async function toExamDto(row: ExamLike, playerId: string | null): Promise
       passedAlready: myRank >= examRank && examRank >= 0,
       myLevel,
       myLevelLabel: myLevel ? languageLevelLabel(myLevel) : '',
+      prevLevelLabel,
     },
   }
 }

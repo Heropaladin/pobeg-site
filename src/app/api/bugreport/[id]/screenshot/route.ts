@@ -13,18 +13,21 @@ import { isAuthorizedGod } from '@/lib/server/god'
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  if (!(await isAuthorizedGod(req))) {
-    return NextResponse.json({ error: 'Скриншот репорта доступен только преподавателю' }, { status: 403 })
-  }
+  // Скриншот видит god (все репорты) ИЛИ автор репорта (свой: ?playerId=…).
+  const { id } = await params
+  const god = await isAuthorizedGod(req)
+  const minePlayerId = req.nextUrl.searchParams.get('playerId')?.trim().slice(0, 100) ?? ''
   try {
-    const { id } = await params
-    let row: { screenshot: string } | null
+    let row: { screenshot: string; playerId: string } | null
     try {
-      row = await db.bugReport.findUnique({ where: { id }, select: { screenshot: true } })
+      row = await db.bugReport.findUnique({ where: { id }, select: { screenshot: true, playerId: true } })
     } catch (e) {
       if (!isMissingTableError(e)) throw e
       await ensureBugReportTable()
-      row = await db.bugReport.findUnique({ where: { id }, select: { screenshot: true } })
+      row = await db.bugReport.findUnique({ where: { id }, select: { screenshot: true, playerId: true } })
+    }
+    if (!god && !(minePlayerId && row && row.playerId === minePlayerId)) {
+      return NextResponse.json({ error: 'Скриншот репорта доступен только преподавателю' }, { status: 403 })
     }
     if (!row || !row.screenshot) {
       return NextResponse.json({ error: 'Скриншот не найден' }, { status: 404 })

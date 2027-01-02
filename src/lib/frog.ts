@@ -208,6 +208,8 @@ export interface FrogSummary {
   bestTotalWords: number // рекорд забега (не сбрасывается)
   escapes: number
   deaths: number
+  /** God-режим: дневной лимит снят (кнопка «снять лимит» уже нажата) */
+  godUnlocked?: boolean
 }
 
 // Строка очереди проверки слов (сервер → клиент, полл статусов)

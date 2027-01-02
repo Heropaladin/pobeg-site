@@ -37,7 +37,7 @@ import { RichTextEditor } from './rich-text-editor'
 import { ArrowLeft, Check, CheckCircle2, Clock, Loader2, NotebookPen, PenLine, Send, X } from 'lucide-react'
 
 // ── Режим страницы: учитель (Li) или ученик ──
-// god-режим включается автоматически при входе под Li (syncGodAutoEnable);
+// god-режим включается вручную (меню кнопки «🐞» → GOD MODE);
 // точный режим также приходит с сервера (mode: 'teacher' | 'student') —
 // клиентский признак используется только для мгновенного первого рендера.
 

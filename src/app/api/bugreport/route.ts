@@ -102,28 +102,35 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  if (!(await isAuthorizedGod(req))) {
+  const god = await isAuthorizedGod(req)
+  // Режим «мои репорты» (?mine=1&playerId=…): игрок видит СВОИ репорты и их
+  // статусы (активные и исправленные; удалённых в списке нет вообще — удаление
+  // убирает строку из базы). Полный список по-прежнему только у god.
+  const mine = req.nextUrl.searchParams.get('mine') === '1'
+  const minePlayerId = req.nextUrl.searchParams.get('playerId')?.trim().slice(0, 100) ?? ''
+  if (!god && !(mine && minePlayerId)) {
     return NextResponse.json({ error: 'Список репортов доступен только преподавателю' }, { status: 403 })
   }
   try {
     const status = String(req.nextUrl.searchParams.get('status') ?? 'all')
-    const where = status === 'new' || status === 'fixed' ? { status } : undefined
+    const statusWhere = status === 'new' || status === 'fixed' ? { status } : {}
+    const where = god && !mine ? (Object.keys(statusWhere).length ? statusWhere : undefined) : { playerId: minePlayerId, ...statusWhere }
     let reports
     let newCount
     try {
       ;[reports, newCount] = await Promise.all([
         db.bugReport.findMany({ where, orderBy: [{ createdAt: 'desc' }], take: 200 }),
-        db.bugReport.count({ where: { status: 'new' } }),
+        db.bugReport.count({ where: god && !mine ? { status: 'new' } : { playerId: minePlayerId, status: 'new' } }),
       ])
     } catch (e) {
       if (!isMissingTableError(e)) throw e
       await ensureBugReportTable()
       ;[reports, newCount] = await Promise.all([
         db.bugReport.findMany({ where, orderBy: [{ createdAt: 'desc' }], take: 200 }),
-        db.bugReport.count({ where: { status: 'new' } }),
+        db.bugReport.count({ where: god && !mine ? { status: 'new' } : { playerId: minePlayerId, status: 'new' } }),
       ])
     }
-    return NextResponse.json({ reports: reports.map(serialize), newCount })
+    return NextResponse.json({ reports: reports.map(serialize), newCount, scope: mine && !god ? 'mine' : 'all' })
   } catch (e) {
     console.error('[bugreport] GET не удалось:', e instanceof Error ? e.message : e)
     return NextResponse.json({ error: 'Не удалось загрузить репорты' }, { status: 500 })
