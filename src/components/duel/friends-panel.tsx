@@ -81,6 +81,12 @@ export function dispatchOpenFriendsPanel(): void {
 export function dispatchOpenFriendsChat(peerId: string): void {
   window.dispatchEvent(new CustomEvent('galina:open-friends-chat', { detail: { peerId } }))
 }
+// Клик по уведомлению о заявке: панель разворачивается (даже если была свернута
+// до списка друзей) — сразу видно, кто приглашает, с кнопками принять/отклонить
+export function dispatchShowFriendRequests(): void {
+  window.dispatchEvent(new CustomEvent('galina:friends-show-requests'))
+  window.dispatchEvent(new CustomEvent('galina:open-friends'))
+}
 
 // «был(а) N назад» по ISO-штампу lastSeen: клиент считает сам, сервер гоняет только дату
 export function lastSeenText(iso: string): string {
@@ -183,16 +189,47 @@ export function useFriendsBadge(playerId: string): FriendsBadge {
                 ),
             })
           }
-          // Новая заявка в друзья → тот же колокольчик + тост; клик открывает панель
+          // Новая заявка в друзья → колокольчик + тост, из которого можно СРАЗУ
+          // принять или отклонить (запрос учителя: «нажав на уведомление ничего
+          // не происходит — сделай чтобы сразу показывалась информация кто
+          // приглашает, и кнопки принять и отклонить»). Кнопка «Открыть» разворачивает
+          // панель даже если она была свернута
           if (prev.primed && requests > prev.requests && names) {
             if (msgSound) sfx.notify()
+            const fresh = res.incoming[0]
+            const answerRequest = async (accept: boolean) => {
+              if (!fresh) return
+              try {
+                if (accept) {
+                  const res2 = await api.acceptFriendRequest(playerId, fresh.id)
+                  toast({ title: 'Теперь вы друзья', description: `${fresh.player.name} — ${res2.message}` })
+                } else {
+                  await api.declineFriendRequest(playerId, fresh.id)
+                  toast({ title: 'Заявка отклонена', description: `${fresh.player.name} не добавлен(а) в друзья.` })
+                }
+                window.dispatchEvent(new CustomEvent('galina:friends-badge-refresh'))
+              } catch (e) {
+                toast({
+                  title: e instanceof Error ? e.message : 'Не удалось обработать заявку',
+                  variant: 'destructive',
+                })
+              }
+            }
             toast({
               title: '👥 Заявка в друзья',
-              description: `${names} прислал(а) вам заявку — принять можно в панели «знакомы?».`,
+              description: `${names} приглашает в друзья — примите или отклоните прямо здесь.`,
               action: (
-                <ToastAction altText="Открыть панель друзей" onClick={() => dispatchOpenFriendsPanel()}>
-                  Открыть
-                </ToastAction>
+                <span className="flex gap-1">
+                  <ToastAction altText="Принять заявку" onClick={() => void answerRequest(true)}>
+                    Принять
+                  </ToastAction>
+                  <ToastAction altText="Отклонить заявку" onClick={() => void answerRequest(false)}>
+                    Отклонить
+                  </ToastAction>
+                  <ToastAction altText="Открыть панель друзей" onClick={() => dispatchShowFriendRequests()}>
+                    Открыть
+                  </ToastAction>
+                </span>
               ),
             })
           }
@@ -795,9 +832,18 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
   const [viewOpen, setViewOpen] = useState(false)
   // Свёрнутый режим: видно ТОЛЬКО список друзей, окно сжимается до размера,
   // где помещаются все друзья (2 друга — окно на 2 друга). Запоминаем выбор.
+  // И всё равно показываем входящие заявки (свернутая панель — не повод
+  // пропустить заявку: тост разворачивает панель, но и в свёрнутом виде
+  // приглашения видны с кнопками принять/отклонить)
   const [compact, setCompact] = useState(false)
   useEffect(() => {
     setCompact(readCompactPreference())
+  }, [])
+  // Тост «заявка в друзья» (кнопка «Открыть») разворачивает свернутую панель
+  useEffect(() => {
+    const onShowRequests = () => setCompact(false)
+    window.addEventListener('galina:friends-show-requests', onShowRequests)
+    return () => window.removeEventListener('galina:friends-show-requests', onShowRequests)
   }, [])
   const toggleCompact = useCallback(() => {
     setCompact((cur) => {
@@ -1226,8 +1272,58 @@ export function FriendsPanel({ open, onClose, onBadgeRefresh, chatWithPeerId, on
           /* ── Чат с игроком (другом или нет — писать можно любому) ── */
           <ChatView playerId={playerId} peer={chatPeer} onBack={() => setChatPeer(null)} />
         ) : compact ? (
-          /* ── Свёрнуто: единый список друзей (жопы внутри — с бейджем), окно по числу строк ── */
-          friendsSection
+          /* ── Свёрнуто: заявки (если есть) + список друзей (жопы внутри — с бейджем).
+              Заявки видны даже в свёрнутом виде — сразу видно кто приглашает ── */
+          <>
+            {incoming.length > 0 && (
+              <div className="mb-3">
+                <h3 className="mb-1.5 flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-teal-700">
+                  Заявки в друзья
+                  <span className="rounded-full bg-teal-500 px-1.5 py-0.5 text-[10px] font-black text-white">{incoming.length}</span>
+                </h3>
+                <ul className="space-y-1.5">
+                  {incoming.map((r) => (
+                    <PlayerRow
+                      key={r.id}
+                      id={r.player.id}
+                      name={r.player.name}
+                      avatar={r.player.avatar}
+                      online={r.player.online}
+                      lastSeen={r.player.lastSeen}
+                      activityKey={r.player.activityKey}
+                      activityLabel={r.player.activityLabel}
+                      activityFresh={r.player.activityFresh}
+                      isTest={players?.find((p) => p.id === r.player.id)?.isTest}
+                      onOpen={() => openProfile(r.player.id)}
+                      action={
+                        <span className="flex shrink-0 gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void acceptRequest(r.id, { id: r.player.id, name: r.player.name })}
+                            aria-label={`Принять заявку от ${r.player.name}`}
+                            title="Принять"
+                            className="rounded-full bg-emerald-50 p-1.5 text-emerald-600 transition hover:bg-emerald-100 hover:text-emerald-700"
+                          >
+                            <Check className="h-4 w-4" aria-hidden />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void declineRequest(r.id)}
+                            aria-label={`Отклонить заявку от ${r.player.name}`}
+                            title="Отклонить"
+                            className="rounded-full p-1.5 text-gray-300 transition hover:bg-red-50 hover:text-red-400"
+                          >
+                            <X className="h-4 w-4" aria-hidden />
+                          </button>
+                        </span>
+                      }
+                    />
+                  ))}
+                </ul>
+              </div>
+            )}
+            {friendsSection}
+          </>
         ) : (
           <>
             {/* Добавление по логину: две кнопки — заявка в друзья И «Будешь моей жопой?» */}

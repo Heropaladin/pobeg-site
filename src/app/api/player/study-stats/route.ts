@@ -29,6 +29,7 @@ interface AttemptRow {
   correct: number
   wrong: number
   percent: number
+  mistakes: unknown // Json: [{ prompt, your, correct }] — разбор ошибок попытки
   createdAt: Date
 }
 
@@ -59,7 +60,12 @@ export async function GET(req: NextRequest) {
 
     const [logRows, attempts, progressRows] = await Promise.all([
       db.studyDayLog.findMany({ where: { playerId }, orderBy: { day: 'desc' }, take: 120 }),
-      db.unitAttempt.findMany({ where: { playerId }, orderBy: { createdAt: 'desc' }, take: 400 }) as Promise<AttemptRow[]>,
+      db.unitAttempt.findMany({
+        where: { playerId },
+        orderBy: { createdAt: 'desc' },
+        take: 400,
+        select: { id: true, unitId: true, correct: true, wrong: true, percent: true, mistakes: true, createdAt: true },
+      }) as Promise<AttemptRow[]>,
       db.unitProgress.findMany({ where: { playerId, totalErrors: { gt: 0 } }, select: { unitId: true, totalErrors: true } }),
     ])
 
@@ -134,6 +140,20 @@ export async function GET(req: NextRequest) {
       days,
       events: attempts.slice(0, 300).map((a) => {
         const info = unitInfo.get(a.unitId)
+        // Разбор ошибок попытки: [{ prompt, your, correct }] — клик по плашке
+        // юнита в «Истории» разворачивает список (что ответил, что правильно)
+        let mistakes: { prompt: string; your: string; correct: string }[] = []
+        if (Array.isArray(a.mistakes)) {
+          mistakes = (a.mistakes as unknown[])
+            .filter((m): m is Record<string, unknown> => Boolean(m) && typeof m === 'object')
+            .slice(0, 40)
+            .map((m) => ({
+              prompt: String(m.prompt ?? '').slice(0, 300),
+              your: String(m.your ?? '').slice(0, 300),
+              correct: String(m.correct ?? '').slice(0, 300),
+            }))
+            .filter((m) => m.prompt)
+        }
         return {
           id: a.id,
           day: dayOf(a.createdAt),
@@ -146,6 +166,7 @@ export async function GET(req: NextRequest) {
           wrong: a.wrong,
           percent: a.percent,
           repeat: repeatFlags.get(a.id) ?? false,
+          mistakes,
         }
       }),
       totals: {

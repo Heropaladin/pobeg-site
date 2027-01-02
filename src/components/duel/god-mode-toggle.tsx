@@ -1,15 +1,18 @@
 'use client'
 
-// ─── Кнопка-тумблер GOD MODE по концепт-арту ────────────────────────────────────
-// Два режима кнопки (концепт-арты 2.webp / 3.webp):
+// ─── Кнопка-тумблер GOD MODE ────────────────────────────────────────────────────
+// По умолчанию — встроенный вид по концепт-арту:
 //   • тусклая (выключен): тёмная плашка, серый текст, серый тумблер;
 //   • включённая: неоновая рамка (голубой + золотой), светящийся текст «GOD MODE»,
 //     снежинки и звёздочки, тумблер загорается бирюзовым.
+// КАСТОМИЗАЦИЯ (Настройки → «Кастомизация оформления»): если игрок загрузил
+// свои картинки godOn/godOff — рисуем ИХ целиком вместо встроенного дизайна
+// (запрос учителя: «я дал 2 конкретные картинки — просто взять и вставить»).
 // Используется в меню кнопки баг-репорта (главная активация) и в шапке
 // god-панели профиля (быстрое выключение/включение на месте).
-// В кружке — аватар текущего игрока (у владельца — его аватар, как на концепте).
 
 import { usePlayer } from '@/lib/player'
+import { useThemePrefs } from '@/lib/theme-prefs'
 import { AvatarView } from './player-avatar'
 import { isImageAvatar } from '@/lib/shop'
 
@@ -26,6 +29,27 @@ export function GodModeToggleRow({
   /** Своя подсказка (title) вместо стандартной */
   title?: string
 }) {
+  const theme = useThemePrefs()
+  const custom = enabled ? theme.godOn : theme.godOff
+
+  // Своя картинка: заменяет весь дизайн целиком (обе картинки от пользователя)
+  if (custom) {
+    return (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={enabled}
+        aria-label="GOD MODE: включить или выключить"
+        title={title ?? (enabled ? 'GOD MODE включён — нажмите, чтобы выключить' : 'GOD MODE выключен — нажмите, чтобы включить')}
+        onClick={onToggle}
+        className={`block transition active:scale-[0.98] ${compact ? 'max-w-[220px]' : ''}`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={custom} alt={enabled ? 'GOD MODE включён' : 'GOD MODE выключен'} className="h-auto w-full rounded-2xl" />
+      </button>
+    )
+  }
+
   return (
     <button
       type="button"

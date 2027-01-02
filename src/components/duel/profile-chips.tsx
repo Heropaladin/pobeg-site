@@ -13,6 +13,13 @@
 //
 // Правило показа: ненулевая капсула видна, пока её не убрали вручную;
 // нулевая скрыта, пока её не включили вручную.
+//
+// ДВА ВИДА (запрос учителя: «не понравилось как ты уменьшил чипы в обзоре,
+// верни размер как был»):
+//  • variant="cards" — БОЛЬШИЕ карточки как раньше (эмодзи + крупное значение +
+//    подпись снизу, сетка 2×2 / 4 колонки) — свой профиль;
+//  • variant="pills" — компактные капсулы в строку — чужой профиль (там такой
+//    вид нравится, его не трогаем).
 
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -38,6 +45,7 @@ export function ProfileChips({
   playerId,
   editable = false,
   className = '',
+  variant = 'pills',
 }: {
   items: ProfileChipItem[]
   /** Чей набор капсул: свой playerId или чужой (god-правка) */
@@ -45,6 +53,8 @@ export function ProfileChips({
   /** Разрешить редактирование (свой профиль — всем, чужой — только god) */
   editable?: boolean
   className?: string
+  /** «cards» — большие карточки (свой профиль), «pills» — капсулы в строку (чужой) */
+  variant?: 'cards' | 'pills'
 }) {
   const { toast } = useToast()
   const [shown, setShown] = useState<string[]>([])
@@ -114,6 +124,125 @@ export function ProfileChips({
   const visibleItems = items.filter(isVisible)
   const removedItems = items.filter((s) => !isVisible(s))
 
+  // ── БОЛЬШИЕ КАРТОЧКИ (свой профиль — «верни размер как был») ────────────────
+  if (variant === 'cards') {
+    return (
+      <div className={className}>
+        <div className="flex items-center justify-end">
+          {editable && (
+            <button
+              type="button"
+              onClick={() => setEditing((v) => !v)}
+              aria-pressed={editing}
+              aria-label="Редактировать набор граф"
+              title={editing ? 'Закончить редактирование' : 'Убрать лишние графы или вернуть убранные'}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-black transition ${
+                editing ? 'bg-teal-500 text-white shadow-sm' : 'bg-white text-gray-400 shadow-sm ring-1 ring-orange-100 hover:text-gray-600'
+              }`}
+            >
+              {editing ? <span className="text-[11px] font-black">✓ Готово</span> : <Pencil className="h-3.5 w-3.5" />}
+              {editing ? '' : 'Изменить набор'}
+            </button>
+          )}
+        </div>
+
+        <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4" role="list" aria-label="Графы статистики профиля">
+          {visibleItems.map((item) => {
+            const toneCls =
+              item.tone === 'amber'
+                ? 'border-amber-300 bg-gradient-to-b from-amber-100 to-amber-50'
+                : item.tone === 'gray'
+                  ? 'border-gray-200 bg-gray-50'
+                  : 'border-orange-100 bg-white shadow-sm'
+            return (
+              <div key={item.id} role="listitem" className={`relative rounded-3xl border p-4 text-center shadow-sm ${toneCls}`} title={item.label}>
+                {/* Режим редактирования: крестик убирает графу */}
+                {editing && (
+                  <button
+                    type="button"
+                    onClick={() => toggle(item.id)}
+                    aria-label={`Убрать графу «${item.label}»`}
+                    title={`Убрать «${item.label}»`}
+                    className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full bg-white text-gray-400 shadow-sm ring-1 ring-gray-200 transition hover:bg-red-50 hover:text-red-500"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <div className="text-2xl" aria-hidden>
+                  {item.emoji}
+                </div>
+                <div className={`mt-1 text-2xl font-black ${item.tone === 'gray' ? 'text-gray-400' : 'text-gray-900'}`}>{item.display ?? item.value}</div>
+                <div className="text-[11px] font-bold uppercase tracking-wide text-gray-400">{item.label}</div>
+              </div>
+            )
+          })}
+
+          {/* Плюсик в квадрате размером с карточку: окно с убранными графами —
+              клик возвращает графу обратно */}
+          {editing && (
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              aria-label="Вернуть убранные графы"
+              title="Вернуть убранные графы (дуэли, булочки и т.п.)"
+              className="grid min-h-[112px] place-items-center rounded-3xl border-2 border-dashed border-orange-300 bg-orange-50/40 text-orange-400 transition hover:border-teal-300 hover:text-teal-500"
+            >
+              <span className="text-center">
+                <Plus className="mx-auto h-7 w-7" aria-hidden />
+                <span className="mt-1 block text-[11px] font-black uppercase tracking-wide">вернуть</span>
+              </span>
+            </button>
+          )}
+        </div>
+
+        {visibleItems.length === 0 && !editing && (
+          <p className="mt-2 rounded-2xl border border-dashed border-orange-200 bg-orange-50/30 p-4 text-center text-xs font-semibold text-gray-500">
+            Все графы скрыты — верните нужные кнопкой «Изменить набор».
+          </p>
+        )}
+
+        {/* Окно выбора: убранные графы, каждую можно вернуть кликом */}
+        <Dialog open={addOpen} onOpenChange={setAddOpen}>
+          <DialogContent className="max-w-sm rounded-3xl">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <Plus className="h-5 w-5 text-teal-500" aria-hidden /> Вернуть графы
+              </DialogTitle>
+              <DialogDescription>
+                {removedItems.length > 0
+                  ? 'Нажмите на графу — она вернётся на панель профиля.'
+                  : 'Убранных граф нет — все и так на панели.'}
+              </DialogDescription>
+            </DialogHeader>
+            {removedItems.length === 0 ? (
+              <p className="py-2 text-center text-sm font-bold text-gray-400">Пока пусто.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {removedItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => toggle(item.id)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs font-black text-gray-600 shadow-sm ring-1 ring-teal-200 transition hover:bg-teal-50 hover:text-teal-700"
+                  >
+                    <span aria-hidden>{item.emoji}</span>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex justify-end">
+              <Button variant="outline" onClick={() => setAddOpen(false)} className="rounded-full px-5 font-black">
+                Готово
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+    )
+  }
+
+  // ── КОМПАКТНЫЕ КАПСУЛЫ В СТРОКУ (чужой профиль — как понравилось) ───────────
   return (
     <div className={className}>
       <div className="flex flex-wrap items-center gap-2" role="list" aria-label="Капсулы статистики профиля">

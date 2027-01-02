@@ -24,7 +24,9 @@ import { speak } from '@/lib/speech'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId, type NavButtonSetting } from '@/lib/player'
 import { isGodAccount } from '@/lib/god-mode'
 import { effectiveThemeOf, nightHoursLabel, type ThemeMode } from '@/lib/theme'
-import { BookOpen, Moon, Sun } from 'lucide-react'
+import { saveThemePrefs, uploadThemeImage, useThemePrefs, type ThemePrefs } from '@/lib/theme-prefs'
+import { applyServerStats } from '@/lib/player'
+import { BookOpen, ImagePlus, Moon, Palette, Sun } from 'lucide-react'
 import { authenticate, logoutAccount, saveAuth, startFreshProfile, useAuthState } from '@/lib/account'
 import { useToast } from '@/hooks/use-toast'
 import type { Tab } from './bottom-nav'
@@ -618,6 +620,16 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
           </div>
         </div>
 
+        {/* ── Кастомизация оформления: свои картинки кнопок и «Побега» ──
+            Запрос учителя: «сделай меню кастомизации тем для кнопки гад мода,
+            побега — можно менять ольгу, лягушку, фон; показываешь требования
+            по размеру и формату картинки, и он сам добавляет; но гад мод
+            очевидно будет только у меня» */}
+        <ThemeCustomizationCard isGod={isGodOwner || isGodAccount(auth?.username)} />
+
+        {/* ── Имя игрока (перенесено из профиля): один раз ввёл и играешь ── */}
+        <PlayerNameCard />
+
         {/* Звук */}
         <div className="flex items-center justify-between rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
           <div>
@@ -873,6 +885,223 @@ export function SettingsView({ onNavigate, onOpenFriends }: SettingsViewProps) {
           с другом за булочки — с одинаковыми вопросами в реальном времени. Аудирование — через синтез речи браузера
           или свои аудиофайлы, дуэли — в реальном времени. Комнаты дуэлей живут в памяти сервера.
         </div>
+      </div>
+    </div>
+  )
+}
+
+// ═══ Кастомизация оформления: свои картинки для кнопок и «Побега» ═════════════
+// Каждый пункт — требование по размеру/формату + кнопка «Загрузить» + сброс.
+// GOD MODE — только у владельца (Li), остальная кастомизация — у всех игроков.
+
+type ThemeFieldKey = keyof ThemePrefs
+
+const THEME_ROWS: {
+  key: ThemeFieldKey
+  label: string
+  hint: string
+  godOnly?: boolean
+  previewCls: string
+}[] = [
+  {
+    key: 'godOn',
+    label: 'Кнопка GOD MODE — включена',
+    hint: 'Светящийся вид. Формат: PNG/JPG/WebP, до 5 МБ; рекомендуемый размер — 320×96 (широкая плашка)',
+    godOnly: true,
+    previewCls: 'h-12 w-24',
+  },
+  {
+    key: 'godOff',
+    label: 'Кнопка GOD MODE — выключена',
+    hint: 'Тусклый вид. Формат: PNG/JPG/WebP, до 5 МБ; рекомендуемый размер — 320×96 (широкая плашка)',
+    godOnly: true,
+    previewCls: 'h-12 w-24',
+  },
+  {
+    key: 'pobegBtn',
+    label: 'Кнопка «Побег» на панели задач',
+    hint: 'Квадратная картинка 96×96 (PNG с прозрачным фоном лучше всего), до 5 МБ',
+    previewCls: 'h-12 w-12',
+  },
+  {
+    key: 'olga',
+    label: 'Ольга в «Побеге»',
+    hint: 'Вертикальная картинка 256×512 (персонаж подглядывает из-за панели), до 5 МБ',
+    previewCls: 'h-14 w-10',
+  },
+  {
+    key: 'frog',
+    label: 'Лягушка в «Побеге»',
+    hint: 'Картинка 160×160 с прозрачным фоном (сидит на кувшинке в центре сцены), до 5 МБ',
+    previewCls: 'h-12 w-12',
+  },
+  {
+    key: 'bg',
+    label: 'Фон «Побега»',
+    hint: 'Широкая картинка 1440×810 (болото), до 5 МБ — заполнит всю сцену',
+    previewCls: 'h-12 w-24',
+  },
+]
+
+function ThemeCustomizationCard({ isGod }: { isGod: boolean }) {
+  const prefs = useThemePrefs()
+  const { toast } = useToast()
+  const [busy, setBusy] = useState<ThemeFieldKey | null>(null)
+  const fileRef = useRef<HTMLInputElement | null>(null)
+  const activeField = useRef<ThemeFieldKey | null>(null)
+
+  const pick = (key: ThemeFieldKey) => {
+    activeField.current = key
+    fileRef.current?.click()
+  }
+
+  const onFile = async (f: File | undefined) => {
+    const key = activeField.current
+    if (!f || !key) return
+    setBusy(key)
+    try {
+      const url = await uploadThemeImage(f)
+      await saveThemePrefs({ [key]: url } as Partial<ThemePrefs>)
+      toast({ title: 'Картинка применена', description: 'Новая тема уже видна — загляните на кнопку или в «Побег».' })
+    } catch (e) {
+      toast({ title: e instanceof Error ? e.message : 'Не удалось загрузить картинку', variant: 'destructive' })
+    } finally {
+      setBusy(null)
+      activeField.current = null
+      if (fileRef.current) fileRef.current.value = ''
+    }
+  }
+
+  const reset = async (key: ThemeFieldKey) => {
+    setBusy(key)
+    try {
+      await saveThemePrefs({ [key]: '' } as Partial<ThemePrefs>)
+      toast({ title: 'Сброшено', description: 'Вернулся встроенный вид.' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+      <div className="flex items-center gap-2">
+        <Palette className="h-5 w-5 text-violet-500" aria-hidden />
+        <div className="font-black text-gray-900">Кастомизация оформления</div>
+      </div>
+      <div className="mt-0.5 text-xs text-gray-400">
+        Свои картинки: кнопка «Год мода», кнопка «Побега», Ольга, лягушка и фон игры. Тема хранится на сервере —
+        видна на всех устройствах.
+      </div>
+
+      {/* Скрытый file input: один на все пункты, активный пункт в ref */}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        className="hidden"
+        onChange={(e) => void onFile(e.target.files?.[0])}
+      />
+
+      {THEME_ROWS.filter((row) => !row.godOnly || isGod).map((row) => {
+        const value = prefs[row.key]
+        return (
+          <div key={row.key} className="mt-3 flex items-center gap-3 rounded-2xl bg-orange-50/50 p-3">
+            <span
+              className={`grid shrink-0 place-items-center overflow-hidden rounded-xl border border-orange-100 bg-white ${row.previewCls}`}
+              aria-hidden
+            >
+              {value ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={value} alt="" className="h-full w-full object-contain" />
+              ) : (
+                <span className="text-[10px] font-bold text-gray-300">нет</span>
+              )}
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-black text-gray-900">{row.label}</div>
+              <div className="text-[11px] leading-snug text-gray-400">{row.hint}</div>
+            </div>
+            <span className="flex shrink-0 flex-col gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => pick(row.key)}
+                disabled={busy !== null}
+                className="h-8 rounded-full px-3 text-xs font-black"
+              >
+                {busy === row.key ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                Загрузить
+              </Button>
+              {value && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void reset(row.key)}
+                  disabled={busy !== null}
+                  className="h-7 rounded-full px-3 text-[11px] font-bold text-gray-400"
+                >
+                  Сбросить
+                </Button>
+              )}
+            </span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+// ═══ Имя игрока (перенесено из профиля в «Настройки») ═════════════════════════
+// «Один раз вводит имя и это поле пропадает, перенеси его в настройки лучше».
+// Сохранение: локально + тихий пуш на сервер (топ подхватывает событием).
+function PlayerNameCard() {
+  const profile = usePlayer((s) => s.profile)
+  const updateProfile = usePlayer((s) => s.updateProfile)
+  const [name, setName] = useState(profile.name)
+  const [saving, setSaving] = useState(false)
+  const { toast } = useToast()
+
+  // Профиль мог измениться на другом экране — подтягиваем
+  useEffect(() => {
+    setName(profile.name)
+  }, [profile.name])
+
+  const save = async () => {
+    const newName = name.trim() || 'Игрок'
+    if (newName === profile.name) return
+    setSaving(true)
+    // Локально имя сохраняем ДО сервера: даже при сбое сети остаёмся с новым именем
+    updateProfile({ name: newName })
+    try {
+      const p = usePlayer.getState().profile
+      const res = await api.playerState({ id: p.id, name: newName, avatar: p.avatar })
+      applyServerStats(res.stats)
+      // Топ обновится сразу: leaderboard-view слушает это событие
+      window.dispatchEvent(new Event('galina:profile-updated'))
+      toast({ title: 'Имя сохранено', description: `Теперь вы «${newName}» — имя уже в таблице лидеров.` })
+    } catch {
+      toast({
+        title: 'Имя сохранено локально',
+        description: 'Сервер недоступен — изменения догрузятся при следующей синхронизации',
+        variant: 'destructive',
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="rounded-3xl border border-orange-100 bg-white p-4 shadow-sm">
+      <div className="font-black text-gray-900">Имя игрока</div>
+      <div className="mt-0.5 text-xs text-gray-400">Как вас видят в топе и дуэлях. Ввели один раз — в профиле поле больше не мозолит глаза.</div>
+      <div className="mt-3 flex items-end gap-2">
+        <div className="min-w-0 flex-1 space-y-1">
+          <Label className="text-xs font-bold text-gray-500">Имя</Label>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} className="h-11 rounded-2xl" />
+        </div>
+        <Button onClick={() => void save()} disabled={saving || (name.trim() || 'Игрок') === profile.name} className="h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-60">
+          {saving ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Pencil className="mr-1 h-4 w-4" />} Сохранить
+        </Button>
       </div>
     </div>
   )

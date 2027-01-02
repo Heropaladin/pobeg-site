@@ -22,7 +22,7 @@ import {
   type PublicProfile,
 } from '@/lib/player'
 import { isImageAvatar } from '@/lib/shop'
-import { frogStageOf } from '@/lib/frog'
+import { frogLocalDayKey, frogStageOf } from '@/lib/frog'
 import { frogIconColor, frogLangByCode } from '@/lib/frog-lang'
 import { AvatarView } from './player-avatar'
 import { RankBadge } from './rank-badge'
@@ -650,8 +650,13 @@ export function PlayerProfileDialog({ playerId, open, onOpenChange }: { playerId
   }
 
   // Капсулы статистики чужого профиля (god может править их состав)
+  // Индикатор «бипка за сегодня» у ЧУЖОГО профиля — компактный «⚡1/0»
+  // (запрос учителя: «снова не добавил индикатор бипки сегодня при просмотре
+  // чужого профиля, и измени это громоздкое название на "⚡0/1"»)
+  const otherBipToday = p ? p.lastStudyDay === frogLocalDayKey(Date.now(), new Date().getTimezoneOffset()) : false
   const otherChipItems: ProfileChipItem[] = p
     ? [
+        { id: 'bipToday', label: 'бипка за сегодня', emoji: '⚡', value: 1, display: otherBipToday ? '1' : '0', tone: otherBipToday ? 'amber' : 'gray' },
         { id: 'duels', label: 'Дуэлей', emoji: '⚔️', value: p.duels },
         { id: 'wins', label: 'Побед', emoji: '🏆', value: p.wins },
         { id: 'bips', label: 'Бипок', emoji: '⚡', value: p.bips },

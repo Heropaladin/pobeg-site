@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { DEFAULT_NAV_BUTTONS, usePlayer, type NavButtonId } from '@/lib/player'
 import { msUntilMidnight, useFrogStatus } from '@/lib/frog-status'
+import { useThemePrefs } from '@/lib/theme-prefs'
 import { ChevronRight, Settings } from 'lucide-react'
 
 export type Tab = 'duels' | 'broccoli' | 'frog' | 'solo' | 'study' | 'galinki' | 'top' | 'profile' | 'settings' | 'homework' | 'trainers'
@@ -21,6 +22,8 @@ const NAV_ORDER: NavButtonId[] = ['duels', 'broccoli', 'frog', 'solo', 'study', 
 // Не кормил(а) — таймер до прихода Оли; покормил(а) — сытая жаба; съели — надгробие.
 function FrogNavIcon() {
   const state = useFrogStatus((s) => s.state)
+  // КАСТОМИЗАЦИЯ: своя картинка кнопки «Побега» (Настройки → Кастомизация)
+  const theme = useThemePrefs()
   const [now, setNow] = useState<number | null>(null)
 
   // Тикаем только пока лягушка жива и не сыта: таймер до полуночи
@@ -36,6 +39,10 @@ function FrogNavIcon() {
   if (!state?.exists) return '🐇' // лягушки нет — обычный значок
   if (!state.alive) return '⚰️' // съедена Олей — надгробие
   if (state.rationDone) return '🐸' // сыта и рада — ждёт следующего дня
+  if (theme.pobegBtn) {
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={theme.pobegBtn} alt="" aria-hidden className="h-6 w-6 object-contain" />
+  }
   return (
     <span className="font-mono text-[9px] font-black leading-none tracking-tight text-amber-600 sm:text-[11px]" aria-label="Таймер до прихода Оли">
       {now === null ? '--:--' : formatNavCountdown(msUntilMidnight(new Date(now)))}

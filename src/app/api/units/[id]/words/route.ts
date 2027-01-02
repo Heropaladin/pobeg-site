@@ -27,8 +27,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
         example: String(w.example ?? '').trim(),
         // Свой звук слова (пусто — синтез речи по TTS)
         audioUrl: String(w.audioUrl ?? '').trim().slice(0, 500),
-        // WORD — слово словаря юнита (идёт в тест слов); PHRASE — фраза-карточка
-        kind: String(w.kind ?? 'WORD') === 'PHRASE' ? 'PHRASE' : 'WORD',
+        // WORD — слово словаря юнита (идёт в тест слов); PHRASE — фраза-карточка;
+        // QUESTION — предложение курса (папка «Вопросы», в тест слов не идёт)
+        kind: ['PHRASE', 'QUESTION'].includes(String(w.kind ?? '')) ? String(w.kind) : 'WORD',
       }))
       .filter((w) => w.term && w.translation)
     if (!clean.length) {

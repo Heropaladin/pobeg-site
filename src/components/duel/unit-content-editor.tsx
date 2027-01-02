@@ -3198,7 +3198,7 @@ function GalinkiBlockBody({
   // Актуальные слова юнита (kind=WORD, без фраз-карточек)
   const collectWords = () =>
     unitWords
-      .filter((w) => w.kind !== 'PHRASE' && w.term.trim() && w.translation.trim())
+      .filter((w) => w.kind === 'WORD' && w.term.trim() && w.translation.trim())
       .map((w) => ({ id: w.id, term: w.term, translation: w.translation, transcription: w.transcription, imageUrl: '', audioUrl: w.audioUrl }))
 
   const refresh = () => {
@@ -4486,7 +4486,7 @@ export function UnitContentEditor({ unitId, onExit }: UnitContentEditorProps) {
     let finalBlock = newBlock
     if (type === 'galinki') {
       const words = unit.words
-        .filter((w) => w.kind !== 'PHRASE' && w.term.trim() && w.translation.trim())
+        .filter((w) => w.kind === 'WORD' && w.term.trim() && w.translation.trim())
         .map((w) => ({ id: w.id, term: w.term, translation: w.translation, transcription: w.transcription, imageUrl: '', audioUrl: w.audioUrl }))
       finalBlock = { ...newBlock, words } as LessonBlock
       showToast(words.length > 0 ? `Блок добавлен: слова юнита (${words.length})` : 'Блок добавлен — в юните пока нет слов')

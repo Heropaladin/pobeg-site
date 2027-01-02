@@ -4,6 +4,11 @@ import { db } from '@/lib/db'
 // GET /api/courses/[id]/words — все словарные слова курса, сгруппированные по юнитам
 // (юнит = топик). Используется браузером слов для экспорта колоды Anki:
 // напротив каждого слова галочка, юнит можно выделить/снять целиком.
+//
+// РАЗДЕЛЕНИЕ СЛОВ И ПРЕДЛОЖЕНИЙ (запрос учителя): записи с kind='QUESTION'
+// («I'm scared of dogs», «Steve is ill»…) в СЛОВАРЬ не попадают — они живут в
+// отдельной папке «Вопросы курса» (поле sentences в этом же ответе). Словарь —
+// только слова: apple, cold, dog.
 export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await ctx.params
@@ -21,9 +26,6 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
         title: true,
         subtitle: true,
         words: {
-          // В браузер слов идут ВСЕ слова юнита, включая фразы-карточки вокабуляра
-          // (kind: PHRASE): у юнита 1 английского это единственные слова, и именно
-          // на них висят аудиофайлы — они должны уезжать в колоду Anki со звуком.
           orderBy: [{ order: 'asc' }],
           select: {
             id: true,
@@ -32,22 +34,39 @@ export async function GET(_req: NextRequest, ctx: { params: Promise<{ id: string
             transcription: true,
             example: true,
             audioUrl: true, // свой аудиофайл — уедет в колоду Anki как [sound:]
+            kind: true, // WORD — слово; PHRASE — фраза вокабуляра; QUESTION — предложение из папки «Вопросы»
           },
         },
       },
     })
 
+    const sentences: { id: string; title: string; items: { id: string; term: string; translation: string; audioUrl: string }[] }[] = []
+    const unitRows = units
+      .map((u) => {
+        const words = u.words
+          .filter((w) => w.kind !== 'QUESTION' && w.term.trim() && w.translation.trim())
+          .map(({ id: wid, term, translation, transcription, example, audioUrl }) => ({
+            id: wid,
+            term,
+            translation,
+            transcription,
+            example,
+            audioUrl,
+          }))
+        // Папка «Вопросы»: предложения курса (kind QUESTION) этого юнита
+        const items = u.words
+          .filter((w) => w.kind === 'QUESTION' && w.term.trim())
+          .map(({ id: wid, term, translation, audioUrl }) => ({ id: wid, term, translation, audioUrl }))
+        if (items.length > 0) sentences.push({ id: u.id, title: u.title, items })
+        return { id: u.id, title: u.title, subtitle: u.subtitle, words }
+      })
+      // Юнит без словарных слов не показываем — выделять в нём нечего
+      .filter((u) => u.words.length > 0)
+
     return NextResponse.json({
       course,
-      units: units
-        .map((u) => ({
-          id: u.id,
-          title: u.title,
-          subtitle: u.subtitle,
-          words: u.words.filter((w) => w.term.trim() && w.translation.trim()),
-        }))
-        // Юнит без словарных слов не показываем — выделять в нём нечего
-        .filter((u) => u.words.length > 0),
+      units: unitRows,
+      sentences,
     })
   } catch (e) {
     return NextResponse.json(

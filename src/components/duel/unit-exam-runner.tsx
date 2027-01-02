@@ -13,7 +13,7 @@
 // ниже минимума (аудирование 5/9, остальные 6/9). Кулдаун: 1–2-я попытки без
 // ожидания, 3-я через час, далее раз в 6 часов; после сдачи — пересдача сразу.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -176,6 +176,19 @@ export function UnitExamRunner({
   const current = flat[idx]
   const isLast = idx >= flat.length - 1
 
+  // Перемешанные варианты показа (правильный не стоял всегда на первой позиции).
+  // Порядок стабилен, пока вопрос на экране; ответ хранится ТЕКСТОМ — на проверку
+  // порядок не влияет
+  const shownOptions = useMemo(() => {
+    if (!current || current.question.mode !== 'choice') return []
+    const arr = [...current.question.options]
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[arr[i], arr[j]] = [arr[j], arr[i]]
+    }
+    return arr
+  }, [current?.question.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const recordAnswer = useCallback(
     (questionId: string, answer: string) => {
       setAnswers((prev) => ({ ...prev, [questionId]: answer }))
@@ -213,6 +226,28 @@ export function UnitExamRunner({
     },
     [idx, flat, answers, finish],
   )
+
+  // Быстрые клавиши 1–9: выбирают вариант без мыши (жалоба: «сломана возможность
+  // нажатия на цифры 12345» — обработчика в экзамене не было). Пока фокус в поле
+  // ввода — не срабатывают (цифры набираются в ответе)
+  useEffect(() => {
+    if (phase !== 'run' || !current || current.question.mode !== 'choice') return
+    const count = shownOptions.length
+    if (count === 0) return
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const num = Number(e.key)
+      if (!Number.isInteger(num) || num < 1 || num > count) return
+      const opt = shownOptions[num - 1]
+      if (!opt) return
+      e.preventDefault()
+      recordAnswer(current.question.id, opt)
+      advance()
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [phase, current, shownOptions, recordAnswer, advance])
 
   // ── Листание назад: вернуться к уже отвеченному вопросу — посмотреть свой ответ,
   //    при желании исправить (жалоба игрока: нельзя было перелистать пройденное) ──
@@ -449,7 +484,7 @@ export function UnitExamRunner({
           {/* Варианты */}
           {q.mode === 'choice' && q.options.length >= 2 ? (
             <div className="mt-4 grid grid-cols-1 gap-2" role="group" aria-label="Варианты ответа">
-              {q.options.map((opt, i) => {
+              {shownOptions.map((opt, i) => {
                 // Уже отвечали (вернулись листать) — подсвечиваем сохранённый выбор
                 const chosen = answers[q.id] === opt
                 return (

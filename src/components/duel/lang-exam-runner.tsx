@@ -14,7 +14,7 @@
 // 6 часов; сдал — пересдача всегда открыта. Если попытка началась раньше
 // времени — сервер отвечает 423, показываем тост и возвращаемся на intro.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -52,18 +52,34 @@ interface RunnerQuestion {
 
 type Phase = 'intro' | 'loading' | 'run' | 'submitting' | 'result'
 
+// Fisher–Yates: перемешиваем варианты при старте — иначе правильный ответ
+// стоял всегда на первой позиции (жалоба игрока). Ответ хранится ТЕКСТОМ,
+// поэтому порядок показа на проверку не влияет
+function shuffleOptions(options: string[]): string[] {
+  const arr = [...options]
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+
 export function LangExamRunner({
   examId,
   playerId,
   language,
   speechLang,
   onExit,
+  autoStart = false,
 }: {
   examId: string
   playerId: string
   language: string
   speechLang: string
   onExit: (refresh?: boolean) => void
+  /** Открыт по клику «Начать экзамен» из списка: начинать попытку СРАЗУ,
+   *  без интро-плашки и второго «Начать» */
+  autoStart?: boolean
 }) {
   const { toast } = useToast()
   const [phase, setPhase] = useState<Phase>('intro')
@@ -117,7 +133,7 @@ export function LangExamRunner({
   const neededCorrect = totalPick > 0 ? Math.ceil((passPercent / 100) * totalPick) : 0
 
   // ── Старт попытки ──
-  const beginAttempt = async () => {
+  const beginAttempt = useCallback(async () => {
     setPhase('loading')
     setError('')
     try {
@@ -145,11 +161,27 @@ export function LangExamRunner({
       setError(msg)
       setPhase('intro')
     }
-  }
+  }, [examId, playerId, toast, fetchIntro])
+
+  // autoStart: ранер открыт по клику «Начать экзамен» из списка — начинаем
+  // попытку сразу при монтировании (без повторной плашки и второго «Начать»)
+  const autoStartRef = useRef(false)
+  useEffect(() => {
+    if (!autoStart || autoStartRef.current) return
+    autoStartRef.current = true
+    void beginAttempt()
+  }, [autoStart, beginAttempt])
 
   // ── Ответы ──
   const current = flat[idx]
   const isLast = idx >= flat.length - 1
+
+  // Перемешанные варианты показа — ОДИН раз на вопрос: пока тот же вопрос на
+  // экране, порядок стоит на месте (листание назад тоже не перетасовывает)
+  const shownOptions = useMemo(() => {
+    if (!current || current.question.mode !== 'choice') return []
+    return shuffleOptions(current.question.options)
+  }, [current?.question.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const recordAnswer = useCallback((questionId: string, answer: string) => {
     setAnswers((prev) => ({ ...prev, [questionId]: answer }))
@@ -193,6 +225,28 @@ export function LangExamRunner({
     // Сразу подставляем сохранённый ответ: выбор подсветится, ввод заполнится
     setTyped(prevQ ? (answers[prevQ.question.id] ?? '') : '')
   }, [idx, flat, answers])
+
+  // ── Быстрые клавиши 1–9: выбирают вариант без мыши (жалоба: «сломана
+  // возможность нажатия на цифры 12345 для быстрого ответа» — в ранере
+  // экзамена обработчика вообще не было). Не работает, пока фокус в поле ввода
+  useEffect(() => {
+    if (phase !== 'run' || !current || current.question.mode !== 'choice') return
+    const count = shownOptions.length
+    if (count === 0) return
+    const handler = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      const num = Number(e.key)
+      if (!Number.isInteger(num) || num < 1 || num > count) return
+      const opt = shownOptions[num - 1]
+      if (!opt) return
+      e.preventDefault()
+      recordAnswer(current.question.id, opt)
+      advance()
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [phase, current, shownOptions, recordAnswer, advance])
 
   const playAudio = (q: StartQuestion) => {
     if (q.audioUrl) {
@@ -425,10 +479,10 @@ export function LangExamRunner({
           {/* Задание */}
           <p className="mt-4 max-w-full break-words text-center text-lg font-black text-gray-900">{q.prompt}</p>
 
-          {/* Варианты */}
-          {q.mode === 'choice' && q.options.length >= 2 ? (
+          {/* Варианты (перемешаны — правильный не всегда первый) */}
+          {q.mode === 'choice' && shownOptions.length >= 2 ? (
             <div className="mt-4 grid grid-cols-1 gap-2" role="group" aria-label="Варианты ответа">
-              {q.options.map((opt, i) => {
+              {shownOptions.map((opt, i) => {
                 // Уже отвечали (вернулись листать) — подсвечиваем сохранённый выбор
                 const chosen = answers[q.id] === opt
                 return (

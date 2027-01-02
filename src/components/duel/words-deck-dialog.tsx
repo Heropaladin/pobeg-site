@@ -19,6 +19,12 @@
 //   • кнопка «Скачать колоду»: выбранные слова уезжают на сервер и возвращаются
 //     файлом .apkg (подколода на каждый юнит, карточка «слово → перевод»);
 //   • кнопка «Создать колоду ГалИНКИ»: выбранные слова становятся SRS-колодой.
+//
+// ПЕРЕНОС ПРЕДЛОЖЕНИЙ В ВОПРОСЫ (запрос учителя, «уже 10 раз просил»): словарь —
+// только СЛОВА (apple, cold, dog); ПРЕДЛОЖЕНИЯ («I'm scared of dogs», «Steve is
+// ill») уезжают в папку «Вопросы курса» (см. CourseQuestionsDialog). Перенос
+// ручной: выделяешь строки (чип «Выбрать предложения» помогает выделить всё,
+// где есть пробел) → «Перенести в вопросы». Обратно — из папки «Вопросы».
 
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -32,7 +38,7 @@ import { ALL_WORD_STATUSES, WORD_STATUS_BORDER, WORD_STATUS_DOT, WORD_STATUS_LAB
 import { pluralRu } from '@/lib/player'
 import { usePlayer } from '@/lib/player'
 import { useToast } from '@/hooks/use-toast'
-import { BookMarked, ChevronDown, ChevronRight, Download, Loader2, Sparkles, Volume2, Zap } from 'lucide-react'
+import { BookMarked, ChevronDown, ChevronRight, Download, HelpCircle, Loader2, MoveRight, Sparkles, Volume2, Zap } from 'lucide-react'
 
 interface WordsDeckDialogProps {
   open: boolean
@@ -43,6 +49,10 @@ interface WordsDeckDialogProps {
   loading: boolean
   /** Код языка курса (es|en|…): колода ГалИНКИ хранит его для дистракторов */
   language?: string
+  /** god-аккаунт: показывает перенос «в вопросы» (правка контента — только учителю) */
+  isGod?: boolean
+  /** После переноса родитель перечитывает слова курса (словарь/вопросы изменились) */
+  onRefresh?: () => void
 }
 
 /** Ключ чипа уровня: 1–5 или 'rev' («Повторение» — долгосрочный режим) */
@@ -59,7 +69,18 @@ function statusChipLabel(s: WordStatus): string {
   return WORD_STATUS_LABEL[s]
 }
 
-export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data, loading, language }: WordsDeckDialogProps) {
+// Признак ПРЕДЛОЖЕНИЯ: «I'm scared of dogs», «Steve is ill» — это не слово.
+// Правило: 3+ слова ИЛИ есть знак конца предложения/запятая. Двухчастное слово
+// (фразовый глагол «give up», «wake up») — ОДНО слово и остаётся в словаре
+// (запрос учителя: «двухчастное слово = один словарь»).
+export function isSentenceTerm(term: string): boolean {
+  const t = term.trim()
+  if (!t) return false
+  if (/[.!?…,;:]/.test(t)) return true
+  return t.split(/\s+/).filter(Boolean).length >= 3
+}
+
+export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data, loading, language, isGod = false, onRefresh }: WordsDeckDialogProps) {
   // Выбранные слова: Set id слов юнитов (сервер сам восстановит юнит для группировки)
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [downloading, setDownloading] = useState(false)
@@ -68,6 +89,8 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
   const [galinkiInputOpen, setGalinkiInputOpen] = useState(false)
   const [galinkiName, setGalinkiName] = useState('')
   const [galinkiBusy, setGalinkiBusy] = useState(false)
+  // Перенос выбранных записей в папку «Вопросы» (god): kind QUESTION на сервере
+  const [moving, setMoving] = useState(false)
   // Свернутые юниты-топики: экономим место — длинный список слов скрыт за шевроном
   const [collapsedUnits, setCollapsedUnits] = useState<Set<string>>(new Set())
   // Единый прогресс слов (уровни/баллы/сроки) — личный, грузится при открытии
@@ -209,6 +232,37 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
   }
 
   const setAll = (on: boolean) => setChecked(on ? new Set(allIds) : new Set())
+
+  // «Выбрать предложения»: выделяет ВСЕ записи, где есть пробел — это
+  // предложения («I'm scared of dogs»), их и переносят в папку «Вопросы».
+  // Слово из двух частей (фразовый глагол «give up») — ОДНО слово, пробел не
+  // признак предложения, поэтому порог — 2+ пробела (3+ слова) или знаки конца.
+  const selectSentences = () => {
+    const ids = allWords.filter((w) => isSentenceTerm(w.term)).map((w) => w.id)
+    setChecked((prev) => {
+      const next = new Set(prev)
+      for (const id of ids) next.add(id)
+      return next
+    })
+  }
+
+  // Перенос выбранных записей в папку «Вопросы курса» (kind QUESTION):
+  // они исчезают из словаря и появляются в диалоге «Вопросы»
+  const moveToQuestions = async () => {
+    if (checked.size === 0 || moving) return
+    setMoving(true)
+    setError('')
+    try {
+      const res = await api.bulkSetWordKind({ ids: [...checked], kind: 'QUESTION' })
+      toast({ title: 'Перенесено в «Вопросы»', description: `${res.updated} ${pluralRu(res.updated, ['запись', 'записи', 'записей'])} больше не в словаре — папка «Вопросы» на странице курса.` })
+      setChecked(new Set())
+      onRefresh?.()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось перенести')
+    } finally {
+      setMoving(false)
+    }
+  }
 
   const toggleCollapsed = (unitId: string) => {
     setCollapsedUnits((prev) => {
@@ -409,6 +463,33 @@ export function WordsDeckDialog({ open, onOpenChange, courseId, courseName, data
                 {progressLoading && <Loader2 className="ml-1 inline h-3 w-3 animate-spin" aria-hidden />}
               </span>
             </div>
+
+            {/* ПЕРЕНОС В ВОПРОСЫ (god): словарь — только слова, предложения уезжают
+                в папку «Вопросы». Чип помогает выделить предложения одной кнопкой */}
+            {isGod && (
+              <div className="flex shrink-0 flex-wrap items-center gap-2 rounded-2xl bg-violet-50/70 px-2.5 py-2">
+                <button
+                  type="button"
+                  onClick={selectSentences}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-full border border-violet-300 bg-white px-2.5 text-xs font-bold text-violet-700 transition hover:bg-violet-100"
+                  title="Выделить все записи, похожие на предложения («I'm scared of dogs» и т.п.)"
+                >
+                  Выбрать предложения
+                </button>
+                <Button
+                  size="sm"
+                  onClick={() => void moveToQuestions()}
+                  disabled={checked.size === 0 || moving}
+                  className="h-7 rounded-full bg-violet-600 px-3 text-xs font-black text-white hover:bg-violet-700 disabled:opacity-40"
+                >
+                  {moving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <MoveRight className="h-3.5 w-3.5" aria-hidden />}
+                  Перенести в вопросы{checked.size > 0 ? ` — ${checked.size}` : ''}
+                </Button>
+                <span className="min-w-0 flex-1 text-[11px] font-semibold leading-snug text-violet-500">
+                  Словарь — только слова; выбранные предложения уедут в папку «Вопросы» и исчезнут отсюда.
+                </span>
+              </div>
+            )}
 
             {/* Быстрый выбор по СТАТУСАМ: пора повторить / проблемные / новые / изученные */}
             <div className="mt-2 flex shrink-0 flex-wrap items-center gap-1.5" role="group" aria-label="Быстрый выбор по статусу">

@@ -204,7 +204,7 @@ export async function POST(req: NextRequest) {
             transcription: str(w.transcription, 200).trim(),
             example: str(w.example, 500).trim(),
             audioUrl: str(w.audioUrl, 300),
-            kind: str(w.kind, 10) === 'PHRASE' ? 'PHRASE' : 'WORD',
+            kind: ['PHRASE', 'QUESTION'].includes(str(w.kind, 10)) ? str(w.kind, 10) : 'WORD',
             order: Number.isFinite(Number(w.order)) ? Math.floor(Number(w.order)) : i,
           }
           if (haveWords.has(w.id as string)) {

@@ -4,17 +4,18 @@
 // История: какие юниты человек проходил и когда — по календарным дням ученика.
 // Статистика: сколько занимался (минуты), уникальные юниты, повторы, ошибки,
 // верные ответы, процент и средние ошибки на юнит + ошибки по юнитам.
-// Данные собирает сервер (/api/player/study-stats): время — из минутных
-// сердцебиений клиента, попытки — из завершений уроков (UnitAttempt).
+// Данные собирает сервер (/api/player/study-stats): время — из сердцебиений
+// клиента, попытки — из завершений уроков (UnitAttempt).
 // ПРИВАТНОСТЬ: раздел показывается только в СВОЁМ профиле (в чужом — только
 // god-аккаунту через панель правки), чужой день и ошибки не подсмотреть.
 //
-// Списки намеренно лаконичные: одна строка на день, одна строка на юнит —
-// экран не нагромождается, поиск по дню находит нужный день («20 декабря»,
-// «20.12», «2025-12-20», «декабрь»).
+// Оптимизация экрана (запрос учителя: «слишком загружены»):
+//  • день СВЁРНУТ по умолчанию — клик по строке дня разворачивает список юнитов;
+//  • клик по плашке юнита разворачивает РАЗБОР ОШИБОК попытки: что спрашивали,
+//    какой ответ дал ученик, какой был правильный (данные UnitAttempt.mistakes).
 
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, Loader2, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, Loader2, Search } from 'lucide-react'
 import { api } from '@/lib/api'
 import { localDayKey, type StudyStatsDto } from '@/lib/player'
 import { useMounted } from '@/lib/use-mounted'
@@ -137,12 +138,41 @@ function LoadingRow() {
   )
 }
 
+// ── Разбор ошибок попытки (клик по плашке юнита) ──────────────────────────────
+
+function AttemptMistakes({ rows }: { rows: StudyStatsDto['events'][number]['mistakes'] }) {
+  if (rows.length === 0) {
+    return <p className="px-2 py-1 text-[11px] font-semibold text-gray-400">Разбора ошибок нет — попытка прошла без ошибок или урок без заданий.</p>
+  }
+  return (
+    <ul className="space-y-1.5">
+      {rows.map((m, i) => (
+        <li key={i} className="rounded-xl bg-white px-2.5 py-1.5 text-xs shadow-sm ring-1 ring-orange-100">
+          <div className="truncate font-bold text-gray-800">{m.prompt}</div>
+          <div className="mt-0.5 grid gap-1 sm:grid-cols-2">
+            <span className="truncate rounded-lg bg-red-50 px-2 py-0.5 font-semibold text-red-500" title={m.your || 'нет ответа'}>
+              ваш ответ: {m.your.trim() || '—'}
+            </span>
+            <span className="truncate rounded-lg bg-teal-50 px-2 py-0.5 font-semibold text-teal-700" title={m.correct}>
+              правильно: {m.correct.split('|')[0]?.trim() || '—'}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
 // ── ИСТОРИЯ: какие юниты проходил, по дням ────────────────────────────────────
 
 export function StudyHistorySection({ playerId }: { playerId: string }) {
   const { stats, loading, error, today } = useStudyStats(playerId, true)
   const [query, setQuery] = useState('')
   const [limit, setLimit] = useState(10) // сразу немного, «Показать ещё» — по желанию
+  // Свёрнутые дни: по клику на заголовок дня список юнитов скрывается/возвращается
+  const [collapsedDays, setCollapsedDays] = useState<Set<string>>(new Set())
+  // Развёрнутая плашка юнита: id события → показать разбор ошибок попытки
+  const [expandedEvent, setExpandedEvent] = useState<string | null>(null)
 
   const groups = useMemo(() => {
     if (!stats) return []
@@ -158,6 +188,15 @@ export function StudyHistorySection({ playerId }: { playerId: string }) {
       .filter((g) => dayMatchesQuery(g.day, query))
   }, [stats, query])
 
+  const toggleDay = (day: string) => {
+    setCollapsedDays((prev) => {
+      const next = new Set(prev)
+      if (next.has(day)) next.delete(day)
+      else next.add(day)
+      return next
+    })
+  }
+
   if (loading) return <LoadingRow />
   if (error) {
     return (
@@ -171,7 +210,7 @@ export function StudyHistorySection({ playerId }: { playerId: string }) {
   return (
     <section aria-label="История занятий">
       <p className="mb-2 text-xs font-semibold text-gray-500">
-        Какие юниты вы проходили и когда. Одна строка — один юнит, чтобы легко найти нужный день.
+        Клик по дню — свернуть/развернуть. Клик по плашке юнита — разбор ошибок: что спрашивали, что ответили, что правильно.
       </p>
       <DaySearch value={query} onChange={setQuery} label="Поиск по дням" />
 
@@ -181,41 +220,83 @@ export function StudyHistorySection({ playerId }: { playerId: string }) {
         </div>
       ) : (
         <div className="space-y-2">
-          {groups.slice(0, limit).map((g) => (
-            <div key={g.day} className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
-              <div className="flex items-center justify-between gap-2 border-b border-orange-50 bg-orange-50/50 px-3.5 py-2">
-                <span className="text-sm font-black text-gray-800">{dayTitle(g.day, today)}</span>
-                <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-gray-400">
-                  {g.events.length} {g.events.length === 1 ? 'юнит' : 'юнита'}
-                </span>
-              </div>
-              <div className="divide-y divide-orange-50">
-                {g.events.map((e) => (
-                  <div key={e.id} className="flex items-center gap-2 px-3.5 py-2 text-sm">
-                    <span className="shrink-0 text-base" aria-hidden>
-                      {e.courseEmoji || '📘'}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-bold text-gray-800">{e.unitTitle}</div>
-                      {e.courseName && <div className="truncate text-[11px] font-semibold text-gray-400">{e.courseName}</div>}
-                    </div>
-                    {e.repeat && (
-                      <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-black text-violet-600" title="Юнит уже был пройден раньше — это повтор">
-                        повтор
-                      </span>
-                    )}
-                    {/* Результат показываем только если в уроке были задания:
-                        «0✓» у урока без тестов выглядит как ошибка */}
-                    {e.correct + e.wrong > 0 && (
-                      <span className="shrink-0 text-xs font-black text-teal-600">
-                        {e.correct}✓{e.wrong > 0 ? ` ${e.wrong}✗` : ''}
-                      </span>
-                    )}
+          {groups.slice(0, limit).map((g) => {
+            const collapsed = collapsedDays.has(g.day)
+            return (
+              <div key={g.day} className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
+                {/* Заголовок дня: клик сворачивает/разворачивает список юнитов */}
+                <button
+                  type="button"
+                  onClick={() => toggleDay(g.day)}
+                  aria-expanded={!collapsed}
+                  className="flex w-full items-center justify-between gap-2 border-b border-orange-50 bg-orange-50/50 px-3.5 py-2 text-left transition hover:bg-orange-100/60"
+                >
+                  <span className="flex items-center gap-1.5 text-sm font-black text-gray-800">
+                    {collapsed ? <ChevronRight className="h-4 w-4 text-gray-400" aria-hidden /> : <ChevronDown className="h-4 w-4 text-gray-400" aria-hidden />}
+                    {dayTitle(g.day, today)}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-gray-400">
+                    {g.events.length} {g.events.length === 1 ? 'юнит' : 'юнита'}
+                  </span>
+                </button>
+                {!collapsed && (
+                  <div className="divide-y divide-orange-50">
+                    {g.events.map((e) => {
+                      const open = expandedEvent === e.id
+                      const hasMistakes = e.mistakes.length > 0
+                      return (
+                        <div key={e.id}>
+                          {/* Плашка юнита: клик разворачивает разбор ошибок попытки */}
+                          <button
+                            type="button"
+                            onClick={() => setExpandedEvent(open ? null : e.id)}
+                            aria-expanded={open}
+                            title={hasMistakes ? 'Показать разбор ошибок этой попытки' : 'Разбора ошибок нет'}
+                            className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm transition hover:bg-orange-50/40"
+                          >
+                            <span className="shrink-0 text-base" aria-hidden>
+                              {e.courseEmoji || '📘'}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-bold text-gray-800">{e.unitTitle}</div>
+                              {e.courseName && <div className="truncate text-[11px] font-semibold text-gray-400">{e.courseName}</div>}
+                            </div>
+                            {e.repeat && (
+                              <span className="shrink-0 rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-black text-violet-600" title="Юнит уже был пройден раньше — это повтор">
+                                повтор
+                              </span>
+                            )}
+                            {/* Результат показываем только если в уроке были задания:
+                                «0✓» у урока без тестов выглядит как ошибка */}
+                            {e.correct + e.wrong > 0 && (
+                              <span className="shrink-0 text-xs font-black text-teal-600">
+                                {e.correct}✓{e.wrong > 0 ? ` ${e.wrong}✗` : ''}
+                              </span>
+                            )}
+                            {hasMistakes && (
+                              <span className="shrink-0 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-black text-red-500">
+                                ошибок: {e.mistakes.length}
+                              </span>
+                            )}
+                            {open ? (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" aria-hidden />
+                            )}
+                          </button>
+                          {open && (
+                            <div className="border-t border-orange-50 bg-orange-50/30 px-3.5 py-2.5">
+                              <AttemptMistakes rows={e.mistakes} />
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
                   </div>
-                ))}
+                )}
               </div>
-            </div>
-          ))}
+            )
+          })}
           {groups.length > limit && (
             <button
               type="button"
@@ -250,8 +331,23 @@ function MiniStat({ emoji, label, value, hint }: { emoji: string; label: string;
 export function StudyStatsSection({ playerId }: { playerId: string }) {
   const { stats, loading, error, today } = useStudyStats(playerId, true)
   const [query, setQuery] = useState('')
+  // Свёрнутые дни в «По дням»: клик по строке скрывает/показывает детали
+  const [collapsedDays, setCollapsedDays] = useState<Set<string>>(new Set())
+  // Разбор ошибок юнита: клик по строке «Ошибок по юнитам» показывает
+  // свежий разбор ошибок этого юнита (из последней попытки в истории)
+  const [expandedUnit, setExpandedUnit] = useState<string | null>(null)
 
   const visibleDays = useMemo(() => (stats?.days ?? []).filter((d) => dayMatchesQuery(d.day, query)), [stats, query])
+
+  const toggleDay = (day: string) => {
+    setCollapsedDays((prev) => {
+      const next = new Set(prev)
+      if (next.has(day)) next.delete(day)
+      else next.add(day)
+      return next
+    })
+  }
+
   if (loading) return <LoadingRow />
   if (error) {
     return (
@@ -265,6 +361,9 @@ export function StudyStatsSection({ playerId }: { playerId: string }) {
   const t = stats.totals
   const todayRow = stats.days.find((d) => d.day === today)
   const hasAny = t.attempts > 0 || t.seconds > 0
+
+  // Свежий разбор ошибок юнита — из последней попытки этого юнита в истории
+  const latestMistakesOfUnit = (unitId: string) => stats.events.find((e) => e.unitId === unitId)?.mistakes ?? []
 
   return (
     <section aria-label="Статистика занятий">
@@ -296,7 +395,7 @@ export function StudyStatsSection({ playerId }: { playerId: string }) {
         </>
       )}
 
-      {/* По дням: время + юниты + верные/ошибки, поиск по дню */}
+      {/* По дням: клик по дню сворачивает/разворачивает цифры дня */}
       <h3 className="mb-2 mt-5 text-sm font-black text-gray-900">📅 По дням</h3>
       <DaySearch value={query} onChange={setQuery} label="Поиск по дням" />
       {visibleDays.length === 0 ? (
@@ -306,43 +405,92 @@ export function StudyStatsSection({ playerId }: { playerId: string }) {
       ) : (
         <div className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
           <div className="divide-y divide-orange-50">
-            {visibleDays.slice(0, 20).map((d) => (
-              <div key={d.day} className="flex items-center gap-2 px-3.5 py-2 text-sm">
-                <span className="min-w-0 flex-1 truncate font-bold text-gray-800">{dayTitle(d.day, today)}</span>
-                <span className="shrink-0 rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-black text-teal-700" title="Время занятий">
-                  ⏱ {formatStudyTime(d.seconds)}
-                </span>
-                {d.attempts > 0 && (
-                  <span className="shrink-0 text-[11px] font-bold text-gray-400">
-                    📗 {d.attempts} · <span className="text-teal-600">{d.correct}✓</span>
-                    {d.wrong > 0 ? <span className="text-orange-500"> {d.wrong}✗</span> : null}
-                  </span>
-                )}
-              </div>
-            ))}
+            {visibleDays.slice(0, 20).map((d) => {
+              const collapsed = collapsedDays.has(d.day)
+              return (
+                <div key={d.day}>
+                  <button
+                    type="button"
+                    onClick={() => toggleDay(d.day)}
+                    aria-expanded={!collapsed}
+                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm transition hover:bg-orange-50/40"
+                  >
+                    {collapsed ? <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" aria-hidden /> : <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />}
+                    <span className="min-w-0 flex-1 truncate font-bold text-gray-800">{dayTitle(d.day, today)}</span>
+                    <span className="shrink-0 rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-black text-teal-700" title="Время занятий">
+                      ⏱ {formatStudyTime(d.seconds)}
+                    </span>
+                    {d.attempts > 0 && (
+                      <span className="shrink-0 text-[11px] font-bold text-gray-400">
+                        📗 {d.attempts} · <span className="text-teal-600">{d.correct}✓</span>
+                        {d.wrong > 0 ? <span className="text-orange-500"> {d.wrong}✗</span> : null}
+                      </span>
+                    )}
+                  </button>
+                  {!collapsed && d.attempts > 0 && (
+                    <div className="border-t border-orange-50 bg-orange-50/30 px-3.5 py-2">
+                      <ul className="space-y-1">
+                        {stats.events
+                          .filter((e) => e.day === d.day)
+                          .map((e) => (
+                            <li key={e.id} className="flex items-center gap-2 text-xs">
+                              <span aria-hidden>{e.courseEmoji || '📘'}</span>
+                              <span className="min-w-0 flex-1 truncate font-bold text-gray-700">{e.unitTitle}</span>
+                              {e.wrong > 0 && <span className="shrink-0 font-bold text-orange-500">{e.wrong}✗</span>}
+                              <span className="shrink-0 font-bold text-teal-600">{e.correct}✓</span>
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         </div>
       )}
 
-      {/* Ошибки по юнитам: где чаще всего ошибаетесь */}
+      {/* Ошибки по юнитам: клик по строке — разбор ошибок (свой ответ/правильный) */}
       {stats.unitErrors.length > 0 && (
         <div className="mt-5">
           <h3 className="mb-2 text-sm font-black text-gray-900">🎯 Ошибки по юнитам</h3>
           <div className="space-y-1.5">
-            {stats.unitErrors.map((u) => (
-              <div key={u.unitId} className="flex items-center gap-2 rounded-2xl border border-orange-100 bg-white px-3.5 py-2 text-sm">
-                <span className="shrink-0 text-base" aria-hidden>
-                  {u.courseEmoji || '📘'}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-bold text-gray-800">{u.title}</div>
-                  {u.courseName && <div className="truncate text-[11px] font-semibold text-gray-400">{u.courseName}</div>}
+            {stats.unitErrors.map((u) => {
+              const open = expandedUnit === u.unitId
+              const mistakes = latestMistakesOfUnit(u.unitId)
+              return (
+                <div key={u.unitId} className="overflow-hidden rounded-2xl border border-orange-100 bg-white">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedUnit(open ? null : u.unitId)}
+                    aria-expanded={open}
+                    className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-sm transition hover:bg-orange-50/40"
+                  >
+                    <span className="shrink-0 text-base" aria-hidden>
+                      {u.courseEmoji || '📘'}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-bold text-gray-800">{u.title}</div>
+                      {u.courseName && <div className="truncate text-[11px] font-semibold text-gray-400">{u.courseName}</div>}
+                    </div>
+                    <span className="shrink-0 rounded-full bg-orange-50 px-2 py-0.5 text-xs font-black text-orange-600" title="Ошибок за все прохождения юнита">
+                      {u.totalErrors} ✗
+                    </span>
+                    {open ? <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden /> : <ChevronRight className="h-4 w-4 shrink-0 text-gray-300" aria-hidden />}
+                  </button>
+                  {open && (
+                    <div className="border-t border-orange-50 bg-orange-50/30 px-3.5 py-2.5">
+                      <AttemptMistakes rows={mistakes} />
+                      {mistakes.length === 0 && (
+                        <p className="text-[11px] font-semibold text-gray-400">
+                          Разбора пока нет: он появится после следующего прохождения юнита (разборы ошибок пишутся с обновления).
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <span className="shrink-0 rounded-full bg-orange-50 px-2 py-0.5 text-xs font-black text-orange-600" title="Ошибок за все прохождения юнита">
-                  {u.totalErrors} ✗
-                </span>
-              </div>
-            ))}
+              )
+            })}
           </div>
         </div>
       )}

@@ -24,6 +24,7 @@ import { usePlayer, applyServerStats, localDayKey, localTzOffset } from '@/lib/p
 import { useFrogStatusPoll } from '@/lib/frog-status'
 import { flushStudyDayQueue } from '@/lib/study-day-queue'
 import { initXpSync } from '@/lib/xp-sync'
+import { initUserActivityTracking, isUserActive } from '@/lib/user-activity'
 import { useHomeworkBadge } from '@/lib/homework-badge'
 import { useBugReportsBadge } from '@/lib/bug-reports-badge'
 import { XpSyncBanner } from './xp-sync-banner'
@@ -274,23 +275,31 @@ export default function App() {
   }, [mounted, accountReady, toast])
 
   // ── Сердцебиение занятий (вкладка «Статистика» профиля) ──
-  // Раз в минуту, пока приложение открыто и вкладка видимая: +60 секунд к дню
-  // ученика. Считаются учебные вкладки (Обучение/Соло/Тренажёры/ГалИНКИ/
-  // Домашка/Побег) — профиль/настройки/топ занятием не считаются. Сбои тихие:
-  // минута пропущена — не страшно, следующие тики продолжат счёт.
+  // ВРЕМЯ ИДЁТ ТОЛЬКО КОГДА ЧЕЛОВЕК ЗАНИМАЕТСЯ (запрос учителя: «сидел в
+  // приложении 4.5 часа — всё по нулям… после минуты без активности таймер
+  // перестает мотать»):
+  //  • считаются только учебные вкладки (Обучение/Соло/Тренажёры/ГалИНКИ/
+  //    Домашка/Побег) — профиль/настройки/топ занятием не считаются;
+  //  • тик раз в 20 секунд: +20 сек — только если вкладка видима И за последние
+  //    60 секунд была реальная активность (клик/клавиши/скролл/тач).
+  //    Открыл юнит и сидит АФК — время не идёт; пошевелился — продолжается.
+  // Сбои тихие: минута пропущена — не страшно, следующие тики продолжат счёт.
   useEffect(() => {
     if (!mounted || !accountReady) return
+    initUserActivityTracking()
     const STUDY_TABS = new Set(['study', 'solo', 'trainers', 'galinki', 'homework', 'frog'])
+    const TICK = 20
     const beat = () => {
       if (document.visibilityState !== 'visible') return
       if (!STUDY_TABS.has(tabRef.current)) return
+      if (!isUserActive(60)) return // минута без активности — таймер стоит
       const p = usePlayer.getState().profile
       if (!p.id) return
       void api
-        .sendStudyHeartbeat({ playerId: p.id, day: localDayKey(), seconds: 60 })
+        .sendStudyHeartbeat({ playerId: p.id, day: localDayKey(), seconds: TICK })
         .catch(() => undefined)
     }
-    const timer = window.setInterval(beat, 60_000)
+    const timer = window.setInterval(beat, TICK * 1000)
     return () => window.clearInterval(timer)
   }, [mounted, accountReady])
 

@@ -6,8 +6,9 @@ import { requireContentGod } from '@/lib/server/god'
 //  - term, translation, transcription, example — текстовые поля
 //    (в translation варианты перевода можно хранить через «|» — засчитывается любой)
 //  - audioUrl: "/audio/xxx.mp3" — свой звук вместо синтеза речи; "" — убрать аудио
-//  - kind: WORD (слово словаря юнита) | PHRASE (фраза-карточка вокабуляра)
-const WORD_KINDS = ['WORD', 'PHRASE']
+//  - kind: WORD (слово словаря юнита) | PHRASE (фраза-карточка вокабуляра) |
+//          QUESTION (предложение курса — живёт в папке «Вопросы»)
+const WORD_KINDS = ['WORD', 'PHRASE', 'QUESTION']
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const gate = await requireContentGod(req)
@@ -45,7 +46,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (body.kind !== undefined) {
       const kind = String(body.kind ?? '')
       if (!WORD_KINDS.includes(kind)) {
-        return NextResponse.json({ error: 'kind должен быть WORD или PHRASE' }, { status: 400 })
+        return NextResponse.json({ error: 'kind должен быть WORD, PHRASE или QUESTION' }, { status: 400 })
       }
       data.kind = kind
     }

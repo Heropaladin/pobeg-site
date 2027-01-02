@@ -772,6 +772,9 @@ model UnitAttempt {
   correct   Int      @default(0) // верных ответов за попытку
   wrong     Int      @default(0) // неверных ответов за попытку
   percent   Int      @default(0) // процент верных (0–100)
+  // Разбор ошибок попытки (клик по плашке юнита в «Истории»): [{ prompt, your,
+  // correct }] — что спрашивали, что ответил ученик, что было правильно
+  mistakes  Json     @default("[]")
   createdAt DateTime @default(now()) @map("created_at")
 
   @@index([playerId, unitId])

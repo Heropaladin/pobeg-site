@@ -757,6 +757,9 @@ export interface PublicProfile {
   demotionShield: number
   isTest: boolean // тестовый профиль (god-режим)
   studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
+  // Последний учебный день (YYYY-MM-DD по календарю игрока): чужой профиль
+  // показывает чип «⚡1/0» — получена ли бипка за сегодня (запрос учителя)
+  lastStudyDay: string
   promo: PromoState | null
   frogs: FrogSummary[] // все лягушки игрока (по одной на язык — для карточек профиля)
   lastSeen: string
@@ -801,6 +804,7 @@ export async function getPublicProfile(playerId: string): Promise<{ profile: Pub
       demotionShield: p.demotionShield,
       isTest: p.isTest,
       studyStreakRaw: p.studyStreak,
+      lastStudyDay: p.lastStudyDay ?? '',
       promo: toDto(p).promo,
       frogs,
       lastSeen: p.lastSeen.toISOString(),

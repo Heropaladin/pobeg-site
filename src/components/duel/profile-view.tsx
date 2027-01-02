@@ -2,9 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -36,7 +41,7 @@ import { BunsSection, RivalryBunsSection, useMyBuns } from './buns-section'
 import { GodEditPanel } from './god-panel'
 import { StudyHistorySection, StudyStatsSection } from './study-history-stats'
 import { useToast } from '@/hooks/use-toast'
-import { Award, BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, GraduationCap, History, Loader2, LogIn, LogOut, Save, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
+import { Award, BadgeCheck, BookOpen, ChevronDown, ChevronUp, Clock, CloudCog, GraduationCap, History, Loader2, LogIn, LogOut, Pencil, ShoppingBag, Swords, Trophy, Undo2, UserPlus } from 'lucide-react'
 
 const SHOP_TABS: { id: ShopItemType; label: string }[] = [
   { id: 'avatar', label: 'Аватары' },
@@ -62,21 +67,24 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   const updateProfile = usePlayer((s) => s.updateProfile)
   const resetProgress = usePlayer((s) => s.resetProgress)
   const clearHistory = usePlayer((s) => s.clearHistory)
+  // Поле имени из профиля ПЕРЕНЕСЕНО в «Настройки» (запрос учителя:
+  // «один раз вводит имя и это поле пропадает, перенеси его в настройки лучше»)
   // Аккаунт: реактивное состояние (обновляется после входа/выхода из любого экрана)
   const auth = useAuthState((s) => s.auth)
   // God-режим: панель правки XP/бипок видна только при включённом переключателе,
   // и только у аккаунта Li (у остальных переключателя нет, сервер отвечает 403)
   const god = useGodMode((s) => s.enabled)
   const godActive = god && isGodAccount(auth?.username)
-  const [name, setName] = useState(profile.name)
   const [shopTab, setShopTab] = useState<ShopItemType>('avatar')
   const [buying, setBuying] = useState<string | null>(null)
   const [returning, setReturning] = useState<string | null>(null)
   const [fxPreview, setFxPreview] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
+  // Меню выбора аватара: открывается КЛИКОМ ПО ПОРТРЕТУ. Ряд эмодзи-кнопок
+  // под портретом убран (запрос: «эти мемоджи занимают слишком много места»)
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false)
   // Кастомные аватарки, опубликованные в магазине из god-режима (появляются во вкладке «Аватары»)
   const [customShop, setCustomShop] = useState<CustomShopAvatar[]>([])
-  const [savingName, setSavingName] = useState(false)
   const { toast } = useToast()
   const { buns, setBuns } = useMyBuns(mounted)
 
@@ -109,32 +117,6 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
       if (pushTimerRef.current) clearTimeout(pushTimerRef.current)
     }
   }, [])
-
-  // Сохранение имени (кнопка «Сохранить»): локально сохраняем всегда, затем
-  // ожидаем пула на сервер — после успеха топ обновляется мгновенно (Task 2-b)
-  const saveProfile = async () => {
-    const newName = name.trim() || 'Игрок'
-    // Локально имя сохраняем ДО сервера: даже при сбое сети остаёмся с новым именем
-    updateProfile({ name: newName })
-    if (savingName) return
-    setSavingName(true)
-    try {
-      const p = usePlayer.getState().profile
-      const res = await api.playerState({ id: p.id, name: newName, avatar: p.avatar })
-      applyServerStats(res.stats)
-      // Топ обновится сразу: leaderboard-view слушает это событие (Task 2-b)
-      window.dispatchEvent(new Event('galina:profile-updated'))
-      toast({ title: 'Профиль сохранён', description: 'Имя и аватар уже видны в таблице лидеров' })
-    } catch {
-      toast({
-        title: 'Профиль сохранён локально',
-        description: 'Сервер недоступен — изменения догрузятся при следующей синхронизации',
-        variant: 'destructive',
-      })
-    } finally {
-      setSavingName(false)
-    }
-  }
 
   const handleLogout = () => {
     logoutAccount()
@@ -348,7 +330,7 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
   // Чипса «бипка за сегодня» показывает, получена ли ежедневная бипка
   const soloAccuracy = profile.soloTotal > 0 ? Math.round((profile.soloCorrect / profile.soloTotal) * 100) : null
   const statChipItems: ProfileChipItem[] = [
-    { id: 'bipToday', label: 'Бипка за сегодня', emoji: '⚡', value: 1, display: bipToday ? 'получена' : 'ещё нет', tone: bipToday ? 'amber' : 'gray' },
+    { id: 'bipToday', label: 'Бипка за сегодня', emoji: '⚡', value: 1, display: bipToday ? '1' : '0', tone: bipToday ? 'amber' : 'gray' },
     { id: 'duels', label: 'Дуэлей', emoji: '⚔️', value: profile.duelsPlayed },
     { id: 'wins', label: 'Побед', emoji: '🏆', value: profile.duelsWon },
     { id: 'bestSpeedrun', label: 'Спринт-рекорд', emoji: '⏱', value: profile.bestSpeedrun },
@@ -442,24 +424,37 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
       {/* Аватар, лига, уровень */}
       <div className="mb-3 rounded-3xl border border-orange-100 bg-white p-5 text-center shadow-[0_8px_30px_-12px_rgba(0,0,0,0.12)]">
-        {/* Рамка «Кошки»: котики ходят по кругу вокруг аватара */}
-        {profile.frame === 'frame-cats' ? (
-          <div className="relative mx-auto grid h-24 w-24 place-items-center text-6xl" aria-hidden>
-            <span className="absolute inset-0 grid place-items-center overflow-hidden rounded-full bg-orange-50 ring-4 ring-orange-200">
-              <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+        {/* Портрет: КЛИК открывает меню выбора аватара (базовые + купленные в магазине).
+            Ряд мемоджи под портретом убран — занимал пол-экрана */}
+        <button
+          type="button"
+          onClick={() => setAvatarPickerOpen(true)}
+          aria-label="Сменить аватар"
+          title="Сменить аватар — базовые и купленные в магазине"
+          className="group relative mx-auto block w-24 cursor-pointer rounded-full transition active:scale-95"
+        >
+            {profile.frame === 'frame-cats' ? (
+              <span className="relative mx-auto grid h-24 w-24 place-items-center text-6xl">
+                <span className="absolute inset-0 grid place-items-center overflow-hidden rounded-full bg-orange-50 ring-4 ring-orange-200">
+                  <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+                </span>
+                <span className="absolute -inset-[20%] z-10">
+                  <CatRing />
+                </span>
+              </span>
+            ) : (
+              <span
+                className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
+              >
+                <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
+              </span>
+            )}
+            {/* Карандаш — подсказка «аватар можно сменить» */}
+            <span className="absolute -bottom-1 -right-1 grid h-8 w-8 place-items-center rounded-full border-2 border-white bg-teal-500 text-white shadow-md transition group-hover:bg-teal-600">
+              <Pencil className="h-3.5 w-3.5" aria-hidden />
             </span>
-            <span className="absolute -inset-[20%] z-10">
-              <CatRing />
-            </span>
-          </div>
-        ) : (
-          <div
-            className={`relative mx-auto grid h-24 w-24 place-items-center overflow-hidden rounded-full text-6xl ${FRAME_STYLES[profile.frame]?.className ?? 'bg-orange-100 ring-4 ring-orange-200'}`}
-            aria-hidden
-          >
-            <AvatarView avatar={profile.avatar} fill={isImageAvatar(profile.avatar)} />
-          </div>
-        )}
+        </button>
+        <p className="mt-1.5 text-[11px] font-semibold text-gray-300">нажмите на портрет — смена аватара</p>
         <div className="mt-2 flex flex-wrap items-center justify-center gap-2 text-xs font-black">
           <span className="inline-flex items-center gap-1 rounded-full bg-teal-50 px-3 py-1 text-teal-600">
             <Trophy className="h-3.5 w-3.5" /> Уровень {level} · {profile.totalXp} XP
@@ -486,41 +481,43 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
           <Progress value={progress * 100} className="h-2.5 bg-orange-100 [&>div]:bg-teal-500" />
           <div className="mt-1 text-[11px] font-bold text-gray-400">до уровня {level + 1}: {need - inLevel} XP</div>
         </div>
-
-        <div className="mt-4 grid grid-cols-8 gap-1">
-          {allAvatars.map((a) => (
-            <button
-              key={a}
-              onClick={() => {
-                updateProfile({ avatar: a })
-                // Task 2-b: аватар сразу на сервер — в топе сменится без ожидания синка
-                pushProfilePatch({ avatar: a })
-              }}
-              aria-label="Выбрать аватар"
-              aria-pressed={profile.avatar === a}
-              className={`relative grid h-10 place-items-center overflow-hidden rounded-xl text-2xl transition ${
-                profile.avatar === a ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
-              }`}
-            >
-              <AvatarView avatar={a} fill={isImageAvatar(a)} />
-            </button>
-          ))}
-        </div>
-
-        <div className="mx-auto mt-4 flex max-w-sm items-end gap-2">
-          <div className="flex-1 space-y-1.5 text-left">
-            <Label className="font-bold text-gray-700">Имя игрока</Label>
-            <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} className="h-11 rounded-2xl" />
-          </div>
-          <Button
-            onClick={() => void saveProfile()}
-            disabled={savingName}
-            className="h-11 rounded-2xl bg-teal-500 font-black hover:bg-teal-600 disabled:opacity-60"
-          >
-            {savingName ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Save className="mr-1 h-4 w-4" />} Сохранить
-          </Button>
-        </div>
       </div>
+
+      {/* Меню выбора аватара: базовые эмодзи + купленные в магазине аватары.
+          Открывается кликом по портрету (ряд мемоджи на странице убран) */}
+      <Dialog open={avatarPickerOpen} onOpenChange={setAvatarPickerOpen}>
+        <DialogContent className="max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Выбор аватара</DialogTitle>
+            <DialogDescription>
+              Базовые эмодзи бесплатны; аватары из магазина отмечены как купленные. За новыми — во вкладку «Магазин».
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-6 gap-1.5">
+            {allAvatars.map((a) => (
+              <button
+                key={a}
+                onClick={() => {
+                  updateProfile({ avatar: a })
+                  // Task 2-b: аватар сразу на сервер — в топе сменится без ожидания синка
+                  pushProfilePatch({ avatar: a })
+                  setAvatarPickerOpen(false)
+                }}
+                aria-label="Выбрать аватар"
+                aria-pressed={profile.avatar === a}
+                className={`relative grid h-12 place-items-center overflow-hidden rounded-xl text-2xl transition ${
+                  profile.avatar === a ? 'bg-teal-100 ring-2 ring-teal-400' : 'hover:bg-orange-50'
+                }`}
+              >
+                <AvatarView avatar={a} fill={isImageAvatar(a)} />
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] font-semibold text-gray-400">
+            Картинки-аватары из магазина появляются здесь после покупки (вкладка «Магазин» ниже).
+          </p>
+        </DialogContent>
+      </Dialog>
 
       {/* God-режим: правка своих XP/бипок/стриков (только при включённом god-режиме) */}
       {godActive && (
@@ -551,9 +548,9 @@ export function ProfileView({ onOpenAuth }: { onOpenAuth?: (mode: 'create' | 'lo
 
       {profileSection === 'progress' && (
         <>
-      {/* Капсулы статистики: нули скрыты, состав правится карандашом —
-          убранные капсулы возвращаются через плюсик в квадрате */}
-      <ProfileChips items={statChipItems} playerId={profile.id} editable />
+      {/* Капсулы статистики: БОЛЬШИЕ карточки как раньше («верни размер как был»);
+          нули скрыты, состав правится карандашом, убранные возвращаются через плюсик */}
+      <ProfileChips items={statChipItems} playerId={profile.id} editable variant="cards" />
 
       {/* Языковые уровни (сданные экзамены) + сводка слов по уровням мастерства:
           не просто «слов выучено», а «слов уровня 1 — 10, уровня 2 — 5 …» */}

@@ -2249,10 +2249,14 @@ function MatchingView({
   const soundOn = usePlayer((s) => s.settings.sound)
   const pairs = useMemo(() => block.pairs.filter((p) => p.left.trim() && p.right.trim()), [block.pairs])
 
-  // Перемешанная правая колонка — ЧИСТАЯ производная (useMemo): стабильна в рамках
-  // показа задания, пересобирается при смене пар учителем или по кнопке «Заново»
-  // (nonce). Никаких setState в эффектах — шаффл не «дрожит» на рендерах.
+  // Перемешанная правая колонка — ЧИСТАЯ производная, зависящая от СОДЕРЖАНИЯ
+  // пар (строковый ключ), а не от ссылки на объект: раньше родитель пересоздавал
+  // объект блока на каждый рендер, ключ useMemo менялся и правая колонка
+  // «прыгала» при каждом клике (запрос: «зачем ты прогаешь туда сюда — пусть
+  // будет перемешано случайно и стоит на месте»). Теперь перемешано ОДИН раз;
+  // новый порядок только по кнопке «Заново» (nonce) или смене пар учителем.
   const [shuffleNonce, setShuffleNonce] = useState(0)
+  const pairsKey = useMemo(() => pairs.map((p) => `${p.id}:${p.left}:${p.right}`).join('|'), [pairs])
   const shuffledRight = useMemo(() => {
     const arr = [...pairs]
     for (let i = arr.length - 1; i > 0; i--) {
@@ -2260,7 +2264,8 @@ function MatchingView({
       ;[arr[i], arr[j]] = [arr[j], arr[i]]
     }
     return arr
-  }, [pairs, shuffleNonce])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairsKey, shuffleNonce])
   const [selectedLeft, setSelectedLeft] = useState<string | null>(null)
   const [matched, setMatched] = useState<Set<string>>(new Set()) // id пары (left id)
   const [wrongFlash, setWrongFlash] = useState<{ left: string | null; right: string | null } | null>(null)

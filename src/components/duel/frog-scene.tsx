@@ -2,6 +2,7 @@
 
 import { memo } from 'react'
 import type { CSSProperties } from 'react'
+import { useThemePrefs } from '@/lib/theme-prefs'
 
 // ─── «Побег от Оли»: SVG-арт сцены в стиле референса ─────────────────────────
 // Мультяшное тёмно-бирюзовое болото: вода с кувшинками, камыши, камни, лилии,
@@ -248,6 +249,11 @@ function FrogSceneBase({ stageIndex }: { stageIndex: number }) {
   // Toad рисуется только при stageIndex > 0 (головастик — отдельным <Tadpole/>),
   // поэтому null из STAGE_LOOKS сюда не доходит — приводим честно, с гарантией
   const look = (STAGE_LOOKS[stageIndex] ?? STAGE_LOOKS[2]) as ToadLook
+  // КАСТОМИЗАЦИЯ: свои фон и лягушка (Настройки → Кастомизация оформления)
+  const theme = useThemePrefs()
+  if (theme.bg || theme.frog) {
+    return <CustomFrogScene stageIndex={stageIndex} bg={theme.bg} frog={theme.frog} />
+  }
   return (
     <svg className="h-full w-full" viewBox="0 0 1440 810" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
@@ -344,12 +350,69 @@ function FrogSceneBase({ stageIndex }: { stageIndex: number }) {
   )
 }
 
+// Своя сцена: картинка фона на весь экран + своя лягушка на кувшинке.
+// Виньетка сверху/снизу — чтобы панели интерфейса остались читаемыми.
+function CustomFrogScene({ stageIndex, bg, frog }: { stageIndex: number; bg?: string; frog?: string }) {
+  return (
+    <div className="relative h-full w-full overflow-hidden" aria-hidden="true">
+      {bg ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={bg} alt="" className="absolute inset-0 h-full w-full object-cover" />
+      ) : (
+        <FrogSceneSvgNoFrog />
+      )}
+      {/* Лягушка: своя картинка в центре сцены (где сидела векторная жаба) */}
+      {frog && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={frog}
+          alt=""
+          className="absolute left-1/2 top-[42%] h-[22%] w-auto max-w-[36%] -translate-x-1/2 -translate-y-1/2 object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.45)]"
+          style={{ transform: `translate(-50%, -50%) scale(${(STAGE_LOOKS[stageIndex] ?? STAGE_LOOKS[2])?.scale ?? 1})` }}
+        />
+      )}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_45%,rgba(3,29,25,0.55)_100%)]" />
+    </div>
+  )
+}
+
+// Векторная сцена БЕЗ жабы в центре — фон для своей лягушки-картинки
+function FrogSceneSvgNoFrog() {
+  return (
+    <svg className="h-full w-full" viewBox="0 0 1440 810" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="fs-water2" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#0a3f39" />
+          <stop offset="45%" stopColor="#10635a" />
+          <stop offset="100%" stopColor="#072a26" />
+        </linearGradient>
+      </defs>
+      <rect width="1440" height="810" fill="url(#fs-water2)" />
+      <path d="M 0,0 L 1440,0 L 1440,90 C 1300,120 1180,70 1040,96 C 900,122 780,66 640,88 C 500,110 360,70 220,94 C 130,110 60,84 0,96 Z" fill="#05221e" opacity={0.85} />
+      <LilyPad x={720} y={585} r={215} rot={8} tone="#2e8b62" />
+      <LilyPad x={350} y={640} r={80} rot={20} />
+      <LilyPad x={1050} y={650} r={88} rot={-14} tone="#2a8159" />
+      <Ripple x={720} y={590} r={230} delay={0.4} />
+      <Ripple x={720} y={590} r={230} delay={2.9} />
+      <Fireflies />
+    </svg>
+  )
+}
+
 // memo: таймер игры тикает каждую секунду — сцена не должна перерисовываться
 export const FrogScene = memo(FrogSceneBase)
 
 // ─── Оля подсматривает из-за панели словаря ──────────────────────────────────
 
 function OlyaPeekBase({ className, style }: { className?: string; style?: CSSProperties }) {
+  // КАСТОМИЗАЦИЯ: своя Оля (Настройки → Кастомизация) — картинка вместо векторного арта
+  const theme = useThemePrefs()
+  if (theme.olga) {
+    return (
+      // eslint-disable-next-line jsx-a11y/alt-text, @next/next/no-img-element
+      <img src={theme.olga} alt="" style={style} className={`${className ?? ''} object-contain object-bottom`} />
+    )
+  }
   return (
     <svg className={className} style={style} viewBox="0 0 320 400" preserveAspectRatio="xMidYMax meet" aria-hidden="true">
       <defs>

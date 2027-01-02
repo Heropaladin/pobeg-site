@@ -948,6 +948,38 @@ export const api = {
   getCourseWords: (courseId: string) =>
     json<CourseWordsDto>(`/api/courses/${encodeURIComponent(courseId)}/words`),
 
+  // Массовая смена типа словарных записей (god): перенос ПРЕДЛОЖЕНИЙ из словаря
+  // в папку «Вопросы» курса (kind QUESTION) и обратно (WORD/PHRASE)
+  bulkSetWordKind: (data: { ids: string[]; kind: 'WORD' | 'PHRASE' | 'QUESTION' }) =>
+    json<{ ok: boolean; updated: number }>('/api/words/bulk-kind', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      headers: api.godAuthHeaders(),
+    }),
+
+  // ─── Кастомизация оформления (темы): god-кнопка, «Побег», Ольга, лягушка, фон ──
+  getThemePrefs: (playerId: string) =>
+    json<{ prefs: Record<string, string> }>(`/api/player/theme-prefs?playerId=${encodeURIComponent(playerId)}`),
+
+  setThemePrefs: (data: { playerId: string; patch: Record<string, string> }) =>
+    json<{ ok: boolean; prefs: Record<string, string> }>('/api/player/theme-prefs', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
+
+  // Картинка темы: multipart/form-data, поле file. Отдаёт публичный URL
+  // (Supabase Storage на проде, public/images локально)
+  uploadThemeImage: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch('/api/player/theme-upload', { method: 'POST', body: form })
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string }
+      throw new Error(data.error || 'Не удалось загрузить картинку')
+    }
+    return res.json() as Promise<{ url: string; storage: string; permanent: boolean }>
+  },
+
   // Скачать колоду Anki (.apkg) из выбранных слов: сервер собирает zip
   // (collection.anki2 + media), клиент сохраняет файл через <a download>.
   // words — произвольный список (мини-колода «Работа над ошибками»), иначе wordIds.
@@ -1030,7 +1062,15 @@ export const api = {
     }),
 
   // ─── Попытка юнита (статистика на экране завершения + прошлая лучшая) ────
-  saveUnitAttempt: (data: { playerId: string; unitId: string; correct: number; wrong: number }) =>
+  // mistakes — разбор ошибок попытки: [{ prompt, your, correct }]. Клик по
+  // плашке юнита в «Истории» разворачивает этот список
+  saveUnitAttempt: (data: {
+    playerId: string
+    unitId: string
+    correct: number
+    wrong: number
+    mistakes?: { prompt: string; your: string; correct: string }[]
+  }) =>
     json<{ attempt: import('./api').AttemptResultDto; prevBest: import('./api').PrevBestDto | null }>(
       '/api/player/unit-attempt',
       { method: 'POST', body: JSON.stringify(data) },

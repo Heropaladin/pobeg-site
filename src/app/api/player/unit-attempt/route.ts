@@ -2,9 +2,38 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 
 // ─── Попытка прохождения юнита: сохранение + прошлая лучшая попытка ───────────
-// POST /api/player/unit-attempt { playerId, unitId, correct, wrong }
+// POST /api/player/unit-attempt { playerId, unitId, correct, wrong, mistakes? }
 // Экран завершения урока сравнивает результат с ЛУЧШЕЙ прошлой попыткой и
 // подсвечивает: лучше — зелёным, хуже — красным, поровну — серым.
+//
+// mistakes — разбор ошибок попытки (клик по плашке юнита в «Истории» профиля
+// показывает: что спрашивали, что ответил ученик, что было правильно):
+// [{ prompt: string, your: string, correct: string }]
+
+const MAX_MISTAKES = 40
+
+type MistakeRow = { prompt: string; your: string; correct: string }
+
+function sanitizeMistakes(raw: unknown): MistakeRow[] {
+  if (!Array.isArray(raw)) return []
+  const out: MistakeRow[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const prompt = String(rec.prompt ?? '').trim().slice(0, 300)
+    const your = String(rec.your ?? '').trim().slice(0, 300)
+    const correct = String(rec.correct ?? '').trim().slice(0, 300)
+    if (!prompt) continue
+    const key = `${prompt.toLowerCase()}|${your.toLowerCase()}`
+    if (seen.has(key)) continue // одна и та же ошибка 10 раз — одна строка
+    seen.add(key)
+    out.push({ prompt, your, correct })
+    if (out.length >= MAX_MISTAKES) break
+  }
+  return out
+}
+
 export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null
   const playerId = String(body?.playerId ?? '').trim()
@@ -15,6 +44,7 @@ export async function POST(req: NextRequest) {
   const wrong = Math.max(0, Math.round(Number(body?.wrong ?? 0)) || 0)
   const total = correct + wrong
   const percent = total > 0 ? Math.min(100, Math.round((correct / total) * 100)) : 0
+  const mistakes = sanitizeMistakes(body?.mistakes)
 
   try {
     const prevBest = await db.unitAttempt.findFirst({
@@ -23,7 +53,7 @@ export async function POST(req: NextRequest) {
       select: { correct: true, wrong: true, percent: true },
     })
     const saved = await db.unitAttempt.create({
-      data: { playerId, unitId, correct, wrong, percent },
+      data: { playerId, unitId, correct, wrong, percent, mistakes },
       select: { id: true, correct: true, wrong: true, percent: true, createdAt: true },
     })
     return NextResponse.json({

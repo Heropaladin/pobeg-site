@@ -456,11 +456,13 @@ function VocabTestView({ body, unit, speechLang, speechRate, onFinish, progress 
   const addWordMistake = usePlayer((s) => s.addWordMistake)
   const markWordCorrect = usePlayer((s) => s.markWordCorrect)
   // Слова берём из таблицы Word юнита (kind=WORD): правка в редакторе сразу
-  // видна в тесте. PHRASE-карточки («She's eating an apple.») в тест не идут.
+  // видна в тесте. PHRASE-карточки («She's eating an apple.») и ПРЕДЛОЖЕНИЯ
+  // (kind=QUESTION — папка «Вопросы курса») в тест слов НЕ идут: словарь —
+  // только слова (запрос учителя о разделении слов и предложений).
   // Если в юните ещё нет слов-строк (старые юниты) — откатываемся на слова,
   // вшитые в шаг урока при создании.
   const fromUnitWords: VocabTestWord[] = unit.words
-    .filter((w) => w.kind !== 'PHRASE')
+    .filter((w) => w.kind === 'WORD' || w.kind === 'PHRASE')
     .map((w) => ({ id: w.id, term: w.term, translations: translationsOf(w), transcription: w.transcription, example: w.example }))
     .filter((w) => w.term && w.translations.some(Boolean))
   const words: VocabTestWord[] = fromUnitWords.length > 0 ? fromUnitWords : (body.words ?? [])
@@ -2917,8 +2919,22 @@ export function LessonStepper({
         // + живые ответы заданий блочных шагов (диктант, ввод, сборка, пары…)
         runCorrect += attemptTallyRef.current.correct
         runWrong += attemptTallyRef.current.wrong
+        // ── Разбор ошибок попытки: клик по плашке юнита в «Истории» покажет,
+        // что спрашивали, что ученик ответил и что было правильно.
+        // Источники: ошибки вопросов юнита (quizMistakes) и ошибённые слова
+        // (wordMistakes) этого юнита из «Работы над ошибками»
+        const state = usePlayer.getState()
+        const mistakeRows: { prompt: string; your: string; correct: string }[] = []
+        for (const m of state.quizMistakes) {
+          if (m.unitId && m.unitId !== unit.id) continue
+          mistakeRows.push({ prompt: m.prompt, your: m.your, correct: m.correct })
+        }
+        for (const m of state.wordMistakes) {
+          if (m.unitId && m.unitId !== unit.id) continue
+          mistakeRows.push({ prompt: `Слово: ${m.term}`, your: '', correct: m.translation })
+        }
         void api
-          .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong })
+          .saveUnitAttempt({ playerId: p.id, unitId: unit.id, correct: runCorrect, wrong: runWrong, mistakes: mistakeRows })
           .then((att) => {
             setAttemptStats({
               attempt: { correct: att.attempt.correct, wrong: att.attempt.wrong ?? 0, percent: att.attempt.percent },

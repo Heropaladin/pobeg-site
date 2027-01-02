@@ -616,6 +616,9 @@ export interface StudyStatsDto {
     wrong: number
     percent: number
     repeat: boolean // юнит уже был пройден раньше
+    // Разбор ошибок попытки (клик по плашке в «Истории»): что спрашивали,
+    // что ответил ученик, что было правильно
+    mistakes: { prompt: string; your: string; correct: string }[]
   }[]
   totals: {
     seconds: number // время занятий всего
@@ -678,6 +681,8 @@ export interface PublicProfile {
   demotionShield: number
   isTest: boolean // тестовый профиль (god-режим)
   studyStreakRaw: number // «сырой» стрик без учёта пропуска дня (для god-панели)
+  /** Последний учебный день игрока (YYYY-MM-DD): чип «⚡1/0» — бипка за сегодня */
+  lastStudyDay: string
   promo: PromoState | null
   frogs?: import('./frog').FrogSummary[] // все лягушки игрока (имя, язык, сколько слов скормлено)
   lastSeen: string

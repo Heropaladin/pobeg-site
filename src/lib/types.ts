@@ -59,6 +59,13 @@ export interface CourseWordsDto {
     subtitle: string
     words: CourseWordRow[]
   }[]
+  // Папка «Вопросы курса»: предложения (kind QUESTION), снятые со словаря.
+  // Слова — apple, cold, dog; предложения — «I'm scared of dogs» и т.п.
+  sentences: {
+    id: string
+    title: string
+    items: { id: string; term: string; translation: string; audioUrl: string }[]
+  }[]
 }
 
 export interface GrammarExample {

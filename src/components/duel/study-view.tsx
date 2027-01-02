@@ -34,6 +34,7 @@ import { isGodAccount } from '@/lib/god-mode'
 import { UnitView } from './unit-view'
 import { UnitExamRunner } from './unit-exam-runner'
 import { WordsDeckDialog } from './words-deck-dialog'
+import { CourseQuestionsDialog } from './course-questions-dialog'
 import { WordMistakesDialog } from './word-mistakes-dialog'
 import { LangExamsView } from './lang-exams-view'
 import { GameLogo } from './game-logo'
@@ -109,6 +110,8 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   const [courseWords, setCourseWords] = useState<CourseWordsDto | null>(null)
   const [courseWordsLoading, setCourseWordsLoading] = useState(false)
   const [wordsOpen, setWordsOpen] = useState(false)
+  // Папка «Вопросы курса»: предложения, перенесённые из словаря (kind QUESTION)
+  const [questionsOpen, setQuestionsOpen] = useState(false)
   const { toast } = useToast()
 
   // ── Прогресс по юнитам (пройден / ошибки / слова 43/72) + работа над ошибками ──
@@ -164,12 +167,11 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
   // эффекта сброса больше НЕТ: он перебивал выбор «Экзамены», мгновенно
   // возвращая игрока на «Юниты» сразу после клика.
 
-  // Слова выбранного курса (для кнопки «N слов» и экспорта в Anki)
-  useEffect(() => {
-    if (!courseId) {
-      setCourseWords(null)
-      return
-    }
+  // Слова выбранного курса (для кнопки «N слов» и экспорта в Anki).
+  // reloadCourseWords вызывается и после переноса «словарь ↔ вопросы» —
+  // счётчики на чипах обновляются сразу
+  const reloadCourseWords = useCallback(() => {
+    if (!courseId) return
     let alive = true
     setCourseWordsLoading(true)
     api
@@ -187,6 +189,15 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
       alive = false
     }
   }, [courseId])
+
+  useEffect(() => {
+    if (!courseId) {
+      setCourseWords(null)
+      return
+    }
+    const cleanup = reloadCourseWords()
+    return cleanup
+  }, [courseId, reloadCourseWords])
 
   const openCreateCourse = () => {
     setEditingCourse(null)
@@ -504,6 +515,7 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
           {(() => {
             const totalWords = courseWords ? courseWords.units.reduce((n, u) => n + u.words.length, 0) : null
             const fallbackWords = course.units.reduce((n, u) => n + (u.wordsCount ?? 0), 0)
+            const sentences = courseWords ? courseWords.sentences.reduce((n, g) => n + g.items.length, 0) : 0
             const mistakes = wordMistakesCount + quizMistakesCount
             return (
               <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -515,6 +527,17 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
                 >
                   <BookMarked className="h-4 w-4" aria-hidden />
                   Слова · {totalWords ?? fallbackWords}
+                </button>
+                {/* Папка «Вопросы»: предложения курса, перенесённые из словаря.
+                    Видна ВСЕГДА (папка есть у курса), даже пока пустая */}
+                <button
+                  onClick={() => setQuestionsOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3.5 text-xs font-black text-violet-700 transition hover:bg-violet-100"
+                  aria-label="Открыть папку «Вопросы» курса — предложения, перенесённые из словаря"
+                  title="Вопросы курса — предложения (в словаре только слова)"
+                >
+                  <ListChecks className="hidden h-4 w-4" aria-hidden />
+                  Вопросы · {sentences}
                 </button>
                 {mistakes > 0 && (
                   <button
@@ -539,6 +562,19 @@ export function StudyView({ courseId, setCourseId, unitId, setUnitId, onStartPra
             data={courseWords}
             loading={courseWordsLoading}
             language={langFromSpeechLang(course.speechLang)}
+            isGod={isGod}
+            onRefresh={reloadCourseWords}
+          />
+          {/* Папка «Вопросы курса»: предложения, снятые со словаря */}
+          <CourseQuestionsDialog
+            open={questionsOpen}
+            onOpenChange={setQuestionsOpen}
+            courseId={course.id}
+            courseName={course.name}
+            data={courseWords}
+            loading={courseWordsLoading}
+            isGod={isGod}
+            onRefresh={reloadCourseWords}
           />
           <WordMistakesDialog open={mistakesOpen} onOpenChange={setMistakesOpen} />
 

@@ -22,7 +22,7 @@ import {
 import { useToast } from '@/hooks/use-toast'
 import { api, type ExamDto } from '@/lib/api'
 import { languageLevelLabel, LANGUAGE_LEVELS } from '@/lib/language-levels'
-import { Award, GraduationCap, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Award, ChevronDown, ChevronRight, GraduationCap, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { LangExamRunner } from './lang-exam-runner'
 import { ExamEditor } from './exam-editor'
 
@@ -54,6 +54,9 @@ export function LangExamsView({
   const [editorOpen, setEditorOpen] = useState(false)
   const [editorExamId, setEditorExamId] = useState<string | null>(null)
   const [deleteExamId, setDeleteExamId] = useState<string | null>(null)
+  // Свёрнутые детали карточки экзамена: формат секций («9 из пула 40…»)
+  // скрыт по умолчанию — по клику на строку-сводку разворачивается
+  const [detailsExamId, setDetailsExamId] = useState<string | null>(null)
 
   const load = useCallback(() => {
     api
@@ -79,7 +82,9 @@ export function LangExamsView({
     }
   }
 
-  // ── Прохождение экзамена: ранер заменяет собой список ──
+  // ── Прохождение экзамена: ранер заменяет собой список. autoStart: клик
+  // «Начать экзамен» СРАЗУ начинает попытку — без повторной плашки и второго
+  // «Начать» (жалоба: «нажимаешь начать — показывает ту же плашку») ──
   if (runningExamId) {
     return (
       <LangExamRunner
@@ -87,6 +92,7 @@ export function LangExamsView({
         playerId={playerId}
         language={language}
         speechLang={speechLang}
+        autoStart
         onExit={(refresh) => {
           setRunningExamId(null)
           if (refresh) load()
@@ -156,33 +162,39 @@ export function LangExamsView({
         </div>
       )}
 
-      {/* Карточки экзаменов */}
-      <div className="space-y-3">
+      {/* Карточки экзаменов — КОМПАКТНЫЕ (запрос: «насколько огромная плашка,
+          всего 2 штуки поместится на весь экран»): одна строка-сводка, детали
+          секций и правила попыток скрыты за кликом, допуск в одну строку */}
+      <div className="space-y-2">
         {sorted.map((exam) => {
           const adm = exam.admission
           const levelLabel = languageLevelLabel(exam.code)
           const sectionsMeta = exam.sections ?? []
-          const totalOnAttempt = sectionsMeta.length > 0
-            ? sectionsMeta.reduce((acc, s) => acc + Math.max(0, Math.min(s.pick, s.poolSize)), 0)
+          const activeSections = sectionsMeta.filter((s) => s.poolSize > 0)
+          const totalOnAttempt = activeSections.length > 0
+            ? activeSections.reduce((acc, s) => acc + Math.max(0, Math.min(s.pick, s.poolSize)), 0)
             : exam.questionCount
+          const detailsOpen = detailsExamId === exam.id
+          const passPercent = exam.passPercent ?? 80
           return (
-            <div key={exam.id} className="rounded-3xl border border-[#EFECE6] bg-white p-4 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-teal-50 px-3 py-1 text-sm font-black text-teal-700">{levelLabel}</span>
-                  {adm.passedAlready && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-700">
-                      <Award className="h-3 w-3" aria-hidden /> уровень получен
-                    </span>
-                  )}
-                  {adm.myLevelLabel && (
-                    <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[11px] font-black text-gray-500">
-                      ваш уровень: {adm.myLevelLabel}
-                    </span>
-                  )}
-                </div>
+            <div key={exam.id} className="rounded-2xl border border-[#EFECE6] bg-white px-3.5 py-2.5 shadow-sm">
+              {/* Строка 1: уровень + статус допуска + god-кнопки */}
+              <div className="flex items-center gap-2">
+                <span className="shrink-0 rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-black text-teal-700">{levelLabel}</span>
+                {adm.passedAlready && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-black text-violet-700">
+                    <Award className="h-3 w-3" aria-hidden /> уровень получен
+                  </span>
+                )}
+                {adm.myLevelLabel && (
+                  <span className="hidden shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-black text-gray-500 sm:inline">
+                    ваш: {adm.myLevelLabel}
+                  </span>
+                )}
+                {exam.title.trim() && <span className="min-w-0 truncate text-xs font-bold text-gray-500">{exam.title}</span>}
+                <span className="flex-1" />
                 {isGod && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -191,68 +203,73 @@ export function LangExamsView({
                       }}
                       aria-label="Редактировать экзамен"
                       title="Редактировать экзамен"
-                      className="inline-flex items-center gap-1 rounded-full p-1.5 text-gray-300 transition hover:bg-teal-50 hover:text-teal-600"
+                      className="rounded-full p-1 text-gray-300 transition hover:bg-teal-50 hover:text-teal-600"
                     >
-                      <Pencil className="h-4 w-4" />
+                      <Pencil className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteExamId(exam.id)}
                       aria-label="Удалить экзамен"
                       title="Удалить экзамен"
-                      className="rounded-full p-1.5 text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
+                      className="rounded-full p-1 text-gray-300 transition hover:bg-rose-50 hover:text-rose-500"
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 )}
               </div>
-              {exam.title.trim() && <div className="mt-1.5 font-black text-gray-900">{exam.title}</div>}
-              {exam.description.trim() && <p className="mt-0.5 text-xs font-semibold leading-snug text-gray-400">{exam.description}</p>}
 
-              {/* Формат: секции с пулами и минимумами */}
-              {sectionsMeta.length > 0 ? (
-                <div className="mt-3 space-y-1.5">
-                  {sectionsMeta.filter((s) => s.poolSize > 0).map((s) => (
-                    <div key={s.key} className="flex items-center gap-2 text-xs font-bold text-gray-600">
+              {/* Строка 2: сводка формата — клик раскрывает детали секций.
+                  По умолчанию свернуто: «9 из пула 40, аудирование…» не занимает экран */}
+              <button
+                type="button"
+                onClick={() => setDetailsExamId(detailsOpen ? null : exam.id)}
+                aria-expanded={detailsOpen}
+                className="mt-1.5 flex w-full items-center gap-1.5 text-left text-[11px] font-bold text-gray-400 transition hover:text-gray-600"
+              >
+                {detailsOpen ? <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />}
+                {activeSections.length > 0 ? (
+                  <span className="min-w-0 truncate">
+                    {activeSections.length} {activeSections.length === 1 ? 'секция' : 'секций'} · {totalOnAttempt} вопр. · порог {passPercent}%
+                  </span>
+                ) : (
+                  <span className="min-w-0 truncate">Вопросов: {exam.questionCount} (формат без секций)</span>
+                )}
+              </button>
+
+              {/* Детали (свернуто по умолчанию): секции с пулами и минимумами + правила попыток */}
+              {detailsOpen && (
+                <div className="mt-2 space-y-1 rounded-xl bg-[#FAF6EC]/60 p-2.5">
+                  {activeSections.map((s) => (
+                    <div key={s.key} className="flex items-center gap-2 text-[11px] font-bold text-gray-600">
                       <span aria-hidden>{SECTION_ICONS[s.key] ?? '•'}</span>
                       <span className="min-w-0 flex-1 truncate">{s.title}</span>
-                      <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-black text-gray-500">
-                        {Math.min(s.pick, s.poolSize)} из пула {s.poolSize}
+                      <span className="rounded-full bg-white px-1.5 py-0.5 text-[10px] font-black text-gray-500">
+                        {Math.min(s.pick, s.poolSize)} из {s.poolSize}
                       </span>
-                      <span className="rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-black text-teal-600">мин. {s.minCorrect}</span>
+                      <span className="rounded-full bg-teal-50 px-1.5 py-0.5 text-[10px] font-black text-teal-600">мин. {s.minCorrect}</span>
                     </div>
                   ))}
+                  <p className="pt-0.5 text-[10px] font-semibold text-gray-400">
+                    Попытки: 1-я и 2-я сразу, 3-я через час, далее раз в 6 часов. Сдал — пересдача всегда открыта.
+                  </p>
                 </div>
-              ) : (
-                <p className="mt-3 text-xs font-semibold text-gray-400">Вопросов: {exam.questionCount} (формат без секций)</p>
               )}
 
-              {/* Допуск: жёстких требований нет — только предыдущий экзамен лестницы */}
-              <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl bg-[#FAF6EC]/70 p-3 text-xs font-bold text-gray-600">
-                <span>Допуск к экзамену</span>
+              {/* Строка 3: допуск + кнопка старта в один ряд */}
+              <div className="mt-2 flex items-center gap-2">
                 {adm.eligible ? (
-                  <span className="text-emerald-600">получен</span>
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-emerald-600">Допуск получен</span>
                 ) : (
-                  <span className="text-rose-500">не получен — сначала сдайте «{adm.prevLevelLabel || 'предыдущий'}»</span>
-                )}
-              </div>
-
-              {/* Статус + кнопка старта */}
-              <div className="mt-3 flex items-center justify-between gap-2">
-                {totalOnAttempt === 0 ? (
-                  <span className="text-xs font-semibold text-gray-400">Вопросы ещё не подобраны</span>
-                ) : adm.eligible ? (
-                  <span className="text-xs font-bold text-emerald-600">Допуск получен — можно приступить!</span>
-                ) : (
-                  <span className="text-xs font-semibold text-gray-400">
-                    Допуск не получен: сначала сдайте «{adm.prevLevelLabel || 'предыдущий уровень'}»
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-bold text-rose-500" title={`Сначала сдайте «${adm.prevLevelLabel || 'предыдущий'}»`}>
+                    Допуск не получен — сдайте «{adm.prevLevelLabel || 'предыдущий'}»
                   </span>
                 )}
                 <Button
                   onClick={() => setRunningExamId(exam.id)}
                   disabled={totalOnAttempt === 0}
-                  className="h-11 shrink-0 rounded-full bg-teal-500 px-6 font-black text-white hover:bg-teal-600 disabled:opacity-40"
+                  className="h-9 shrink-0 rounded-full bg-teal-500 px-4 text-xs font-black text-white hover:bg-teal-600 disabled:opacity-40"
                 >
                   Начать экзамен
                 </Button>
